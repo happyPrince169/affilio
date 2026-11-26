@@ -215,13 +215,33 @@ class Settings(BaseSettings):
     meta_comment_required_scopes: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["pages_manage_engagement"]
     )
-    link_automation_budget_seconds: int = 300  # automation must finish within 5 min of publish
-    link_task_sla_seconds: int = 900  # proposed human resolution SLA (15 min)
+    # automation must finish within 5 min of publish
+    link_automation_budget_seconds: int = Field(default=300, ge=30, le=3600)
+    link_task_sla_seconds: int = Field(default=900, ge=60, le=86_400)  # proposed SLA (15 min)
     link_verify_delays_seconds: Annotated[list[int], NoDecode] = Field(
         default_factory=lambda: [5, 15, 45, 120]
     )
-    link_max_comment_sends: int = 2  # never more than one resend, and only after read-backs
-    link_lease_seconds: int = 60
+    # never more than one resend, and only after read-backs
+    link_max_comment_sends: int = Field(default=2, ge=1, le=2)
+    link_lease_seconds: int = Field(default=60, ge=10, le=600)
+
+    @field_validator("meta_comment_required_scopes")
+    @classmethod
+    def _comment_scopes(cls, value: list[str]) -> list[str]:
+        # An empty list would switch the permission pre-check off: refuse it.
+        if not value or any(not scope.replace("_", "").isalnum() for scope in value):
+            msg = "META_COMMENT_REQUIRED_SCOPES must list at least one permission name"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("link_verify_delays_seconds")
+    @classmethod
+    def _verify_delays(cls, value: list[int]) -> list[int]:
+        if not 1 <= len(value) <= 10 or any(d < 0 or d > 3600 for d in value):
+            msg = "LINK_VERIFY_DELAYS_SECONDS must be 1-10 delays between 0 and 3600 seconds"
+            raise ValueError(msg)
+        return value
+
     publisher_poll_interval_seconds: float = 5.0
     publisher_max_concurrent_uploads: int = 2  # global step concurrency (thread pool size)
     publisher_lease_seconds: int = 120
