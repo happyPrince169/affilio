@@ -10,7 +10,14 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 from affilio.core.enums import (
     CampaignStatus,
+    CommentRequestStatus,
+    CommentTargetStrategy,
+    CommentVerification,
     EvidenceKind,
+    LinkDeliveryStatus,
+    LinkExceptionKind,
+    LinkPlacement,
+    PinStatus,
     Platform,
     PublicationAttemptStatus,
     PublicationStatus,
@@ -177,6 +184,9 @@ class PublicationContent(BaseModel):
     hashtags: list[str] = Field(default_factory=list, max_length=60)
     link_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_LINKS)
     content_notes: str | None = Field(default=None, max_length=5_000)
+    # D2.1 overrides of the Page's link defaults; None = use the Page's.
+    link_placement: LinkPlacement | None = None
+    pin_if_supported: bool | None = None
 
     @field_validator("hashtags")
     @classmethod
@@ -237,6 +247,8 @@ class PublicationContentUpdate(BaseModel):
     hashtags: list[str] | None = Field(default=None, max_length=60)
     link_ids: list[uuid.UUID] | None = Field(default=None, max_length=MAX_LINKS)
     content_notes: str | None = Field(default=None, max_length=5_000)
+    link_placement: LinkPlacement | None = None
+    pin_if_supported: bool | None = None
 
     @field_validator("hashtags")
     @classmethod
@@ -344,6 +356,7 @@ class PublicationSnapshotResponse(PubModel):
     links: list[dict[str, Any]]
     media: dict[str, Any]
     target: dict[str, Any]
+    link_delivery: dict[str, Any] | None = None
     approved_by_user_id: uuid.UUID | None
     approved_by_label: str
     approved_at: datetime
@@ -488,8 +501,92 @@ class PublicationSummary(PubModel):
     media_readiness_detail: str | None = None
 
 
+class LinkDeliveryResponse(PubModel):
+    """Delivery of a publication's affiliate link, independent of the Reel's own status."""
+
+    id: uuid.UUID
+    job_id: uuid.UUID
+    social_account_id: uuid.UUID
+    is_mock: bool
+    page_name: str | None
+    reel_url: str | None
+    reel_published_at: datetime
+    product: dict[str, Any] | None
+    affiliate_url: str | None
+    expected_comment: str | None
+    placement: LinkPlacement
+    pin_if_supported: bool
+    link_status: LinkDeliveryStatus
+    request_status: CommentRequestStatus
+    verification: CommentVerification
+    pin_status: PinStatus
+    caption_verified: bool | None
+    target_strategy: CommentTargetStrategy | None
+    target_object_id: str | None
+    comment_id: str | None
+    comment_url: str | None
+    send_count: int
+    posted_at: datetime | None
+    verified_at: datetime | None
+    failure_code: str | None
+    failure_reason: str | None
+    exception_kind: LinkExceptionKind | None
+    exception_opened_at: datetime | None
+    sla_due_at: datetime | None
+    sla_overdue: bool
+    automation_deadline_at: datetime
+    automation_stalled: bool
+    retry_eligible: bool
+    retry_requires_confirmation: bool
+    retry_blocked_reason: str | None
+    resolved_at: datetime | None
+    resolved_by_label: str | None
+    resolution_note: str | None
+
+
+class LinkWorkQueue(PubModel):
+    """Operator work queue for link deliveries. Nothing here notifies anyone: the queue has
+    to be looked at. The SLA figures are targets, not alarms."""
+
+    automation_enabled: bool
+    automation_budget_seconds: int
+    sla_seconds: int
+    target_strategy: CommentTargetStrategy
+    pinning_supported: bool
+    items: list[LinkDeliveryResponse]
+
+
+class LinkRetryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Required when the last outcome was uncertain: the operator looked at the Reel and it
+    # has no comment from the Page.
+    confirm_no_comment: bool = False
+
+
+class LinkManualCompletion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    comment_url: str | None = Field(default=None, max_length=2048)
+    note: str | None = Field(default=None, max_length=2_000)
+
+    @field_validator("comment_url")
+    @classmethod
+    def _https(cls, value: str | None) -> str | None:
+        value = (value or "").strip() or None
+        if value is not None and not value.lower().startswith("https://"):
+            msg = "comment_url must be an https URL"
+            raise ValueError(msg)
+        return value
+
+
 class PublicationDetail(PublicationSummary):
     uploads: list[UploadSummary] = Field(default_factory=list)
+    link_placement: LinkPlacement | None = None
+    pin_if_supported: bool | None = None
+    effective_link_placement: LinkPlacement | None = None
+    effective_pin_if_supported: bool | None = None
+    link_delivery: LinkDeliveryResponse | None = None
     caption: str | None
     cta: str | None
     hashtags: list[str]

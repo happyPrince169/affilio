@@ -24,6 +24,8 @@ import structlog
 from affilio.core.config import Settings
 from affilio.modules.accounts.providers.base import (
     AuthorizationRequest,
+    CommentInfo,
+    CommentResult,
     MetaProvider,
     MockCredentialRejectedError,
     PageInfo,
@@ -402,3 +404,71 @@ class LiveMetaProvider(MetaProvider):
             permalink_url=payload.get("permalink_url"),
             raw=payload,
         )
+
+    # ------------------------------------------------------------------ comments (D2.1)
+    def create_comment(self, *, page_token: str, object_id: str, message: str) -> CommentResult:
+        """`POST /{object-id}/comments`. A network failure or 5xx here means the outcome is
+        unknown: the caller must read comments back before considering another send."""
+        self._refuse_mock(page_token)
+        payload = self._request(
+            "POST",
+            f"/{object_id}/comments",
+            params={
+                "message": message,
+                "access_token": page_token,
+                "appsecret_proof": self._proof(page_token),
+            },
+        )
+        comment_id = payload.get("id")
+        if not comment_id:
+            # A 2xx without an id proves nothing either way.
+            raise ProviderUnavailableError(
+                "Meta did not return a comment id", is_transient=True, details={"raw": payload}
+            )
+        return CommentResult(comment_id=str(comment_id), raw=payload)
+
+    def list_comments(
+        self, *, page_token: str, object_id: str, limit: int = 100
+    ) -> list[CommentInfo]:
+        self._refuse_mock(page_token)
+        payload = self._request(
+            "GET",
+            f"/{object_id}/comments",
+            params={
+                "filter": "toplevel",
+                "order": "reverse_chronological",
+                "fields": "id,message,from,created_time,permalink_url",
+                "limit": limit,
+                "access_token": page_token,
+                "appsecret_proof": self._proof(page_token),
+            },
+        )
+        comments: list[CommentInfo] = []
+        for item in payload.get("data") or []:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            author = item.get("from") if isinstance(item.get("from"), dict) else {}
+            comments.append(
+                CommentInfo(
+                    id=str(item["id"]),
+                    message=str(item.get("message") or ""),
+                    from_id=str(author["id"]) if author.get("id") else None,
+                    created_time=item.get("created_time"),
+                    permalink_url=item.get("permalink_url"),
+                )
+            )
+        return comments
+
+    def reel_description(self, *, page_token: str, video_id: str) -> str | None:
+        self._refuse_mock(page_token)
+        payload = self._request(
+            "GET",
+            f"/{video_id}",
+            params={
+                "fields": "id,description",
+                "access_token": page_token,
+                "appsecret_proof": self._proof(page_token),
+            },
+        )
+        description = payload.get("description")
+        return str(description) if description is not None else None

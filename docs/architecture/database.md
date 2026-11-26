@@ -508,3 +508,35 @@ rolled back too.
 | M5         | `agent_runs`, `agent_tool_calls`, `approvals`                                                                  |
 
 Each milestone adds only the tables it needs and documents them here.
+
+## Affiliate link delivery (migration `0021_link_delivery`)
+
+D2.1 (`docs/distribution/D2.1-technical-design.md`).
+
+```
+social_accounts            + link_placement caption|first_comment|both (default first_comment),
+                             pin_if_supported (default true)            -- per-Page defaults
+publication_jobs           + link_placement NULL, pin_if_supported NULL -- overrides; NULL = Page's
+publication_snapshots      + link_delivery JSONB NULL                   -- frozen plan
+
+publication_link_deliveries (at most one per publication; UNIQUE job_id)
+  id, organization_id FK, job_id FK CASCADE, social_account_id FK, snapshot_id FK SET NULL,
+  is_mock,
+  placement, pin_if_supported, product_id FK SET NULL, product JSONB, affiliate_link_id FK
+  SET NULL, affiliate_url, expected_comment, page_external_id, page_name,   -- frozen plan
+  reel_video_id, reel_post_id, reel_url, reel_published_at,
+  link_status pending|posting|posted|link_incomplete,
+  request_status not_sent|intent|confirmed|rejected|unknown,
+  verification not_verified|api_read_back|operator_reported,
+  pin_status not_required|pending|pinned|unsupported|failed, caption_verified,
+  target_strategy video_id|post_id, target_object_id, comment_id, comment_url,
+  send_count, verify_count, retry_count, intent_at, posted_at, verified_at, evidence JSONB,
+  failure_code, failure_reason,
+  exception_kind link_incomplete|permission_failure|unsupported_target|reconciliation_required,
+  exception_opened_at, sla_due_at, resolved_at, resolved_by_label, resolution_note,
+  automation_deadline_at, next_action_at, lease_owner, lease_expires_at, timestamps
+```
+
+Existing rows are untouched: accounts take the defaults, jobs keep NULL overrides, and
+snapshots keep a NULL plan, so a publication approved before this revision never opens a
+delivery. The downgrade drops the table and the five columns.

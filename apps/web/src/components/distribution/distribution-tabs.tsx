@@ -9,6 +9,7 @@ const TABS = [
   { href: "/distribution/compose", label: "Composer" },
   { href: "/distribution/calendar", label: "Calendar" },
   { href: "/distribution/queue", label: "Queue" },
+  { href: "/distribution/link-tasks", label: "Link tasks" },
   { href: "/distribution/links", label: "Links" },
 ] as const;
 

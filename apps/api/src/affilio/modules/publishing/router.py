@@ -18,7 +18,7 @@ from affilio.api.deps import (
 )
 from affilio.core.audit import record_audit
 from affilio.core.enums import CampaignStatus, Platform, PublicationStatus
-from affilio.modules.publishing import service
+from affilio.modules.publishing import link_delivery, service
 from affilio.modules.publishing.schemas import (
     CalendarResponse,
     CampaignCreate,
@@ -29,6 +29,10 @@ from affilio.modules.publishing.schemas import (
     EngineStatus,
     EvidenceRequest,
     FailureRequest,
+    LinkDeliveryResponse,
+    LinkManualCompletion,
+    LinkRetryRequest,
+    LinkWorkQueue,
     PaginatedCampaigns,
     PaginatedPublications,
     PreparedPublicationResponse,
@@ -851,3 +855,108 @@ def reconcile_publication(
     job = service.reconcile(session, identity.organization.id, job_id, body, identity=identity)
     session.commit()
     return _detail(session, identity, request, settings.api_v1_prefix, job)
+
+
+# ====================================================================== link deliveries (D2.1)
+
+
+@router.get(
+    "/link-deliveries/queue",
+    response_model=LinkWorkQueue,
+    summary="Operator work queue: links that automation could not deliver (editor)",
+)
+def link_work_queue(
+    identity: RequireEditor, session: DbSession, settings: SettingsDep
+) -> LinkWorkQueue:
+    rows = link_delivery.work_queue(session, identity.organization.id)
+    return link_delivery.queue_response(settings, rows)
+
+
+@router.get(
+    "/link-deliveries/{delivery_id}",
+    response_model=LinkDeliveryResponse,
+    summary="One link delivery",
+)
+def get_link_delivery(
+    delivery_id: uuid.UUID, identity: RequireEditor, session: DbSession, settings: SettingsDep
+) -> LinkDeliveryResponse:
+    row = link_delivery.get(session, identity.organization.id, delivery_id)
+    return link_delivery.to_response(settings, row)
+
+
+@router.post(
+    "/link-deliveries/{delivery_id}/check",
+    response_model=LinkDeliveryResponse,
+    summary="Read the Reel's comments now; marks posted only if the Page's comment is found",
+)
+def check_link_delivery(
+    delivery_id: uuid.UUID, identity: RequireEditor, session: DbSession, settings: SettingsDep
+) -> LinkDeliveryResponse:
+    row = link_delivery.check(
+        session, settings, identity.organization.id, delivery_id, identity=identity
+    )
+    session.commit()
+    return link_delivery.to_response(settings, row)
+
+
+@router.post(
+    "/link-deliveries/{delivery_id}/retry",
+    response_model=LinkDeliveryResponse,
+    summary="Hand the link back to automation (starts with a read, never with a send)",
+)
+def retry_link_delivery(
+    delivery_id: uuid.UUID,
+    body: LinkRetryRequest,
+    identity: RequireEditor,
+    session: DbSession,
+    settings: SettingsDep,
+) -> LinkDeliveryResponse:
+    row = link_delivery.retry(
+        session,
+        settings,
+        identity.organization.id,
+        delivery_id,
+        identity=identity,
+        confirm_no_comment=body.confirm_no_comment,
+    )
+    session.commit()
+    return link_delivery.to_response(settings, row)
+
+
+@router.post(
+    "/link-deliveries/{delivery_id}/complete",
+    response_model=LinkDeliveryResponse,
+    summary="Record that an operator posted the link by hand (operator-reported evidence)",
+)
+def complete_link_delivery(
+    delivery_id: uuid.UUID,
+    body: LinkManualCompletion,
+    identity: RequireEditor,
+    session: DbSession,
+    settings: SettingsDep,
+) -> LinkDeliveryResponse:
+    row = link_delivery.complete_manually(
+        session,
+        identity.organization.id,
+        delivery_id,
+        identity=identity,
+        comment_url=body.comment_url,
+        note=body.note,
+    )
+    session.commit()
+    return link_delivery.to_response(settings, row)
+
+
+@router.post(
+    "/link-deliveries/{delivery_id}/confirm-pin",
+    response_model=LinkDeliveryResponse,
+    summary="Record that an operator pinned the comment in Facebook (no API exists)",
+)
+def confirm_link_pin(
+    delivery_id: uuid.UUID, identity: RequireEditor, session: DbSession, settings: SettingsDep
+) -> LinkDeliveryResponse:
+    row = link_delivery.confirm_pin(
+        session, identity.organization.id, delivery_id, identity=identity
+    )
+    session.commit()
+    return link_delivery.to_response(settings, row)

@@ -180,3 +180,11 @@ process-local: the publisher container and the API container do not share script
 status, finish with `video_state=PUBLISHED`, identity) but `eligibility.py` refuses real Pages
 while `META_LIVE_PUBLISHING_ENABLED=false`, and the compose file keeps it false. Activation:
 `docs/integrations/meta-live-publishing-activation.md`.
+
+## 9. Affiliate link delivery (D2.1)
+
+When the provider confirms a Reel, `_complete` opens a row in `publication_link_deliveries`
+(inside a savepoint: a failure there never undoes the publication). From then on the link has
+its own status, advanced by `link_delivery.run_due` at the end of each publisher tick. It is
+inert while `META_COMMENT_AUTOMATION_ENABLED=false`. Design, states and limits:
+`docs/distribution/D2.1-technical-design.md`.

@@ -30,7 +30,7 @@ from affilio.core.config import Settings, get_settings
 from affilio.core.logging import configure_logging
 from affilio.db.session import get_session_factory
 from affilio.modules.media.roots import MediaRootRegistry
-from affilio.modules.publishing import engine
+from affilio.modules.publishing import engine, link_delivery
 from affilio.modules.publishing.models import PublisherWorker
 
 log = structlog.get_logger("affilio.publisher")
@@ -135,7 +135,11 @@ class Publisher:
         for upload_id in claimed:
             with self._lock:
                 self.in_flight[upload_id] = self.pool.submit(self._run, upload_id)
-        return len(claimed)
+        # D2.1 link deliveries: short calls, run inline; a no-op while the feature is off.
+        delivered = link_delivery.run_due(
+            self.session_factory, self.settings, worker_id=self.worker_id
+        )
+        return len(claimed) + delivered
 
     def _run(self, upload_id: uuid.UUID) -> engine.StepResult:
         with self.session_factory() as session:

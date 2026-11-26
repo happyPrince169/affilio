@@ -312,6 +312,63 @@ class EvidenceKind(StrEnum):
     API_VERIFIED = "api_verified"
 
 
+class LinkPlacement(StrEnum):
+    """Where a publication's affiliate link is delivered (D2.1)."""
+
+    CAPTION = "caption"
+    FIRST_COMMENT = "first_comment"
+    BOTH = "both"
+
+
+class LinkDeliveryStatus(StrEnum):
+    """Delivery of the affiliate link, tracked independently of the Reel (D2.1)."""
+
+    PENDING = "pending"  # Reel published; nothing sent yet (or waiting to retry)
+    POSTING = "posting"  # intent persisted; request sent or being verified
+    POSTED = "posted"  # read back from the provider, or confirmed by an operator
+    LINK_INCOMPLETE = "link_incomplete"  # automation stopped; an operator task is open
+
+
+class CommentRequestStatus(StrEnum):
+    """What is known about the comment creation request."""
+
+    NOT_SENT = "not_sent"
+    INTENT = "intent"  # persisted before the call; no response recorded yet
+    CONFIRMED = "confirmed"  # the provider returned a comment id
+    REJECTED = "rejected"  # the provider answered with an explicit error: nothing was created
+    UNKNOWN = "unknown"  # sent, outcome undetermined (timeout, lost response, restart)
+
+
+class CommentVerification(StrEnum):
+    NOT_VERIFIED = "not_verified"
+    API_READ_BACK = "api_read_back"  # the Page's own comment with the exact link was read
+    OPERATOR_REPORTED = "operator_reported"
+
+
+class PinStatus(StrEnum):
+    NOT_REQUIRED = "not_required"
+    PENDING = "pending"
+    PINNED = "pinned"
+    UNSUPPORTED = "unsupported"  # no documented API; recorded, never attempted
+    FAILED = "failed"
+
+
+class LinkExceptionKind(StrEnum):
+    """Why a link delivery needs an operator."""
+
+    LINK_INCOMPLETE = "link_incomplete"
+    PERMISSION_FAILURE = "permission_failure"
+    UNSUPPORTED_TARGET = "unsupported_target"
+    RECONCILIATION_REQUIRED = "reconciliation_required"
+
+
+class CommentTargetStrategy(StrEnum):
+    """Which provider object receives the comment. Not interchangeable; unverified live."""
+
+    VIDEO_ID = "video_id"
+    POST_ID = "post_id"
+
+
 class AuditActorKind(StrEnum):
     USER = "user"
     SERVICE = "service"

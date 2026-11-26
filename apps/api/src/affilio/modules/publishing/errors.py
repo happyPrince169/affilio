@@ -74,3 +74,25 @@ class RevalidationRequiredError(AppError):
 
     status_code = status.HTTP_409_CONFLICT
     code = "revalidation_required"
+
+
+class LinkDeliveryNotFoundError(AppError):
+    status_code = status.HTTP_404_NOT_FOUND
+    code = "link_delivery_not_found"
+
+
+class LinkDeliveryStateError(AppError):
+    status_code = status.HTTP_409_CONFLICT
+    code = "link_delivery_state"
+
+
+class LinkDeliveryBusyError(AppError):
+    status_code = status.HTTP_409_CONFLICT
+    code = "link_delivery_busy"
+
+
+class CommentAutomationDisabledError(AppError):
+    """META_COMMENT_AUTOMATION_ENABLED is false: nothing is sent to or read from the provider."""
+
+    status_code = status.HTTP_409_CONFLICT
+    code = "comment_automation_disabled"

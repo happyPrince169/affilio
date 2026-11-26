@@ -26,8 +26,15 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from affilio.core.enums import (
     CampaignStatus,
+    CommentRequestStatus,
+    CommentTargetStrategy,
+    CommentVerification,
     ConnectionProvider,
     EvidenceKind,
+    LinkDeliveryStatus,
+    LinkExceptionKind,
+    LinkPlacement,
+    PinStatus,
     Platform,
     PublicationAttemptStatus,
     PublicationStatus,
@@ -222,6 +229,11 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     overdue_review_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # D2.1 per-publication overrides of the Page's link defaults (NULL = use the Page's).
+    link_placement: Mapped[LinkPlacement | None] = mapped_column(
+        str_enum(LinkPlacement, "link_placement"), nullable=True
+    )
+    pin_if_supported: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -249,6 +261,9 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     uploads: Mapped[list[PublicationUpload]] = relationship(
         back_populates="job", cascade="all, delete-orphan", order_by="PublicationUpload.created_at"
+    )
+    link_delivery: Mapped[PublicationLinkDelivery | None] = relationship(
+        back_populates="job", cascade="all, delete-orphan", uselist=False
     )
 
 
@@ -291,6 +306,9 @@ class PublicationSnapshot(UUIDPrimaryKeyMixin, Base):
     links: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     media: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     target: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    # D2.1: frozen link-delivery plan (product identity, official link, placement, expected
+    # comment, target Page). NULL on snapshots approved before D2.1: no delivery is tracked.
+    link_delivery: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -479,6 +497,151 @@ class PublicationUpload(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         if not self.bytes_total:
             return None
         return max(0, min(100, int(self.bytes_sent * 100 / self.bytes_total)))
+
+
+_OPEN_LINK_SQL = "link_status IN ('pending', 'posting')"
+
+
+class PublicationLinkDelivery(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Delivery of one publication's affiliate link, independent of the Reel (D2.1).
+
+    A published Reel is not a delivered link. This row is created when the provider confirms
+    the Reel and then moves on its own: `link_status` reaches `posted` only on evidence (the
+    Page's own comment containing the exact link read back from the provider, or an operator's
+    confirmation, which is labelled as such).
+
+    The comment request is persisted as `intent` and committed before it is sent. A request
+    whose outcome is unknown is never resent blindly: it is reconciled by reading comments.
+    The provider offers no idempotency key, so exactly-once delivery is not promised.
+    """
+
+    __tablename__ = "publication_link_deliveries"
+    __table_args__ = (
+        UniqueConstraint("job_id", name="uq_publication_link_deliveries_job_id"),
+        Index(
+            "ix_publication_link_deliveries_next_action",
+            "next_action_at",
+            postgresql_where=text(_OPEN_LINK_SQL),
+        ),
+        Index(
+            "ix_publication_link_deliveries_organization_id_link_status",
+            "organization_id",
+            "link_status",
+        ),
+        Index("ix_publication_link_deliveries_social_account_id", "social_account_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("publication_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    social_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("social_accounts.id", ondelete="CASCADE"), nullable=False
+    )
+    snapshot_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("publication_snapshots.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    is_mock: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    # --- frozen plan (copied from the approved snapshot; never edited afterwards) ---
+    placement: Mapped[LinkPlacement] = mapped_column(
+        str_enum(LinkPlacement, "link_placement"), nullable=False
+    )
+    pin_if_supported: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    product_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("products.id", ondelete="SET NULL"), nullable=True
+    )
+    product: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    affiliate_link_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("affiliate_links.id", ondelete="SET NULL"), nullable=True
+    )
+    affiliate_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    expected_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    page_external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    page_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # --- Reel facts at the time the delivery was opened ---
+    reel_video_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reel_post_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reel_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    reel_published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # --- independent states ---
+    link_status: Mapped[LinkDeliveryStatus] = mapped_column(
+        str_enum(LinkDeliveryStatus, "link_delivery_status"),
+        nullable=False,
+        default=LinkDeliveryStatus.PENDING,
+    )
+    request_status: Mapped[CommentRequestStatus] = mapped_column(
+        str_enum(CommentRequestStatus, "comment_request_status"),
+        nullable=False,
+        default=CommentRequestStatus.NOT_SENT,
+    )
+    verification: Mapped[CommentVerification] = mapped_column(
+        str_enum(CommentVerification, "comment_verification"),
+        nullable=False,
+        default=CommentVerification.NOT_VERIFIED,
+    )
+    pin_status: Mapped[PinStatus] = mapped_column(
+        str_enum(PinStatus, "pin_status"), nullable=False, default=PinStatus.NOT_REQUIRED
+    )
+    caption_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # --- the comment operation (durable before and after every call) ---
+    target_strategy: Mapped[CommentTargetStrategy | None] = mapped_column(
+        str_enum(CommentTargetStrategy, "comment_target_strategy"), nullable=True
+    )
+    target_object_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    comment_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    comment_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    send_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    verify_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    retry_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    intent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    evidence: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    # --- failure and the operator task ---
+    failure_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exception_kind: Mapped[LinkExceptionKind | None] = mapped_column(
+        str_enum(LinkExceptionKind, "link_exception_kind"), nullable=True
+    )
+    exception_opened_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_by_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # --- scheduling and leasing ---
+    automation_deadline_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    next_action_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    job: Mapped[PublicationJob] = relationship(back_populates="link_delivery")
+    social_account: Mapped[SocialAccount] = relationship()
+
+    @property
+    def is_open(self) -> bool:
+        return self.link_status in (LinkDeliveryStatus.PENDING, LinkDeliveryStatus.POSTING)
 
 
 class PublisherWorker(UUIDPrimaryKeyMixin, Base):

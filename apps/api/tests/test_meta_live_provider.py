@@ -199,3 +199,73 @@ def test_live_provider_refuses_mock_credentials(
         with pytest.raises(MockCredentialRejectedError):
             call()
     assert graph.calls == []  # never reached the network
+
+
+# ---------------------------------------------------------------- comments (D2.1)
+
+
+def _comment_provider(handler) -> LiveMetaProvider:
+    return LiveMetaProvider(SETTINGS, transport=httpx.MockTransport(handler))
+
+
+def test_create_comment_posts_the_message_to_the_object_edge():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _json({"id": "555_777"})
+
+    result = _comment_provider(handler).create_comment(
+        page_token="EAApage", object_id="555", message="Deal https://s.shopee.vn/x"
+    )
+    assert result.comment_id == "555_777"
+    [request] = seen
+    params = {k: v[0] for k, v in parse_qs(urlsplit(str(request.url)).query).items()}
+    assert request.method == "POST" and request.url.path == "/v26.0/555/comments"
+    assert params["message"] == "Deal https://s.shopee.vn/x"
+    assert params["appsecret_proof"] and "pin" not in "".join(params)
+
+
+def test_create_comment_server_error_is_an_unknown_outcome_not_a_rejection():
+    provider = _comment_provider(lambda request: httpx.Response(502, text="bad gateway"))
+    with pytest.raises(ProviderUnavailableError):
+        provider.create_comment(page_token="EAApage", object_id="555", message="x")
+
+
+def test_create_comment_without_an_id_is_not_treated_as_success():
+    provider = _comment_provider(lambda request: _json({"success": True}))
+    with pytest.raises(ProviderUnavailableError):
+        provider.create_comment(page_token="EAApage", object_id="555", message="x")
+
+
+def test_create_comment_permission_error_is_explicit():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _json({"error": {"code": 200, "message": "Requires pages_manage_engagement"}}, 403)
+
+    with pytest.raises(ProviderError) as caught:
+        _comment_provider(handler).create_comment(
+            page_token="EAApage", object_id="555", message="x"
+        )
+    assert caught.value.provider_code == 200 and not caught.value.is_transient
+
+
+def test_list_comments_reads_author_and_message():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and request.url.path == "/v26.0/555/comments"
+        return _json(
+            {
+                "data": [
+                    {"id": "c2", "message": "hi", "created_time": "2026-11-26T10:00:00+0000"},
+                    {"id": "c1", "message": "Deal", "from": {"id": "42", "name": "Page"}},
+                ]
+            }
+        )
+
+    comments = _comment_provider(handler).list_comments(page_token="EAApage", object_id="555")
+    assert [(c.id, c.from_id) for c in comments] == [("c2", None), ("c1", "42")]
+
+
+def test_comment_calls_refuse_a_mock_token():
+    provider = _comment_provider(lambda request: _json({}))
+    with pytest.raises(MockCredentialRejectedError):
+        provider.create_comment(page_token="mock:page:1:1", object_id="555", message="x")

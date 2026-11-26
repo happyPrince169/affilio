@@ -14,6 +14,7 @@ from affilio.core.enums import (
     ConnectionStatus,
     CredentialKind,
     CredentialStatus,
+    LinkPlacement,
     OAuthAttemptStatus,
     Platform,
     SocialAccountSource,
@@ -73,6 +74,9 @@ class SocialAccountUpdate(_AccountFieldRules):
     external_account_id: str | None = Field(default=None, max_length=255)
     profile_url: str | None = Field(default=None, max_length=2048)
     notes: str | None = Field(default=None, max_length=5_000)
+    # D2.1: this Page's defaults for affiliate-link delivery.
+    link_placement: LinkPlacement | None = None
+    pin_if_supported: bool | None = None
 
 
 class SocialAccountStatusChange(BaseModel):
@@ -105,6 +109,8 @@ class SocialAccountResponse(AccountModel):
     last_verified_at: datetime | None = None
     disconnect_reason: str | None = None
     page_tasks: list[str] | None = None
+    link_placement: LinkPlacement = LinkPlacement.FIRST_COMMENT
+    pin_if_supported: bool = True
     is_mock: bool = False
     can_publish: bool = False
     # ok | missing_page_task | missing_scopes | unknown | not_connected

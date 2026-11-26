@@ -29,6 +29,7 @@ from affilio.core.enums import (
     ConnectionStatus,
     CredentialKind,
     CredentialStatus,
+    LinkPlacement,
     OAuthAttemptStatus,
     Platform,
     SocialAccountSource,
@@ -129,6 +130,16 @@ class SocialAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     publish_hold_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # D2.1: this Page's default affiliate-link placement. A publication may override both.
+    link_placement: Mapped[LinkPlacement] = mapped_column(
+        str_enum(LinkPlacement, "link_placement"),
+        nullable=False,
+        default=LinkPlacement.FIRST_COMMENT,
+        server_default=text("'first_comment'"),
+    )
+    pin_if_supported: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
 
     organization: Mapped[Organization] = relationship(back_populates="social_accounts")
     connection: Mapped[PlatformConnection | None] = relationship(back_populates="accounts")

@@ -182,6 +182,25 @@ class ReelIdentity:
 
 
 @dataclass(frozen=True, slots=True)
+class CommentResult:
+    """`POST /{object-id}/comments` answered with an id."""
+
+    comment_id: str
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class CommentInfo:
+    """One comment read back from the provider. `from_id` may be absent (unverified live)."""
+
+    id: str
+    message: str
+    from_id: str | None = None
+    created_time: str | None = None
+    permalink_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AuthorizationRequest:
     url: str
     extra: dict[str, Any] = field(default_factory=dict)
@@ -249,6 +268,24 @@ class MetaProvider(ABC):
 
     @abstractmethod
     def reel_identity(self, *, page_token: str, video_id: str) -> ReelIdentity: ...
+
+    # ---- Comments (D2.1). Documented for Video and Post objects; not verified for Reels.
+    # There is no idempotency key: callers persist intent first and never resend blindly.
+    # Pinning a comment has no documented endpoint and is deliberately absent here.
+    supports_comment_pinning: bool = False
+
+    @abstractmethod
+    def create_comment(self, *, page_token: str, object_id: str, message: str) -> CommentResult: ...
+
+    @abstractmethod
+    def list_comments(
+        self, *, page_token: str, object_id: str, limit: int = 100
+    ) -> list[CommentInfo]:
+        """Top-level comments on the object, newest first (first page only)."""
+
+    @abstractmethod
+    def reel_description(self, *, page_token: str, video_id: str) -> str | None:
+        """The published Reel's description, to verify a caption-placed link."""
 
 
 def is_mock_token(token: str) -> bool:

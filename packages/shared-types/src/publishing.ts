@@ -342,8 +342,91 @@ export interface PublicationSummary {
 export type MediaReadiness =
   "export_ready" | "final_ready" | "export_stale" | "needs_export" | "not_final";
 
+// --- D2.1 affiliate link delivery (mirrors apps/api publishing/schemas.py) ---
+export type LinkPlacement = "caption" | "first_comment" | "both";
+export type LinkDeliveryStatus = "pending" | "posting" | "posted" | "link_incomplete";
+export type CommentRequestStatus = "not_sent" | "intent" | "confirmed" | "rejected" | "unknown";
+export type CommentVerification = "not_verified" | "api_read_back" | "operator_reported";
+export type PinStatus = "not_required" | "pending" | "pinned" | "unsupported" | "failed";
+export type LinkExceptionKind =
+  "link_incomplete" | "permission_failure" | "unsupported_target" | "reconciliation_required";
+export type CommentTargetStrategy = "video_id" | "post_id";
+
+export interface LinkDeliveryProduct {
+  id: string;
+  name: string;
+  platform: string;
+  platform_product_id: string | null;
+}
+
+/** Delivery of a publication's affiliate link. Independent of the Reel's own status. */
+export interface LinkDelivery {
+  id: string;
+  job_id: string;
+  social_account_id: string;
+  is_mock: boolean;
+  page_name: string | null;
+  reel_url: string | null;
+  reel_published_at: string;
+  product: LinkDeliveryProduct | null;
+  affiliate_url: string | null;
+  expected_comment: string | null;
+  placement: LinkPlacement;
+  pin_if_supported: boolean;
+  link_status: LinkDeliveryStatus;
+  request_status: CommentRequestStatus;
+  verification: CommentVerification;
+  pin_status: PinStatus;
+  caption_verified: boolean | null;
+  target_strategy: CommentTargetStrategy | null;
+  target_object_id: string | null;
+  comment_id: string | null;
+  comment_url: string | null;
+  send_count: number;
+  posted_at: string | null;
+  verified_at: string | null;
+  failure_code: string | null;
+  failure_reason: string | null;
+  exception_kind: LinkExceptionKind | null;
+  exception_opened_at: string | null;
+  sla_due_at: string | null;
+  sla_overdue: boolean;
+  automation_deadline_at: string;
+  automation_stalled: boolean;
+  retry_eligible: boolean;
+  retry_requires_confirmation: boolean;
+  retry_blocked_reason: string | null;
+  resolved_at: string | null;
+  resolved_by_label: string | null;
+  resolution_note: string | null;
+}
+
+/** Operator work queue. Nothing notifies anyone: the SLA figures are targets, not alarms. */
+export interface LinkWorkQueue {
+  automation_enabled: boolean;
+  automation_budget_seconds: number;
+  sla_seconds: number;
+  target_strategy: CommentTargetStrategy;
+  pinning_supported: boolean;
+  items: LinkDelivery[];
+}
+
+export interface LinkRetryRequest {
+  confirm_no_comment?: boolean;
+}
+
+export interface LinkManualCompletion {
+  comment_url?: string | null;
+  note?: string | null;
+}
+
 export interface PublicationDetail extends PublicationSummary {
   uploads: UploadSummary[];
+  link_placement: LinkPlacement | null;
+  pin_if_supported: boolean | null;
+  effective_link_placement: LinkPlacement | null;
+  effective_pin_if_supported: boolean | null;
+  link_delivery: LinkDelivery | null;
   caption: string | null;
   cta: string | null;
   hashtags: string[];

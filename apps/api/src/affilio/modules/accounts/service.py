@@ -74,6 +74,8 @@ def to_response(account: SocialAccount) -> SocialAccountResponse:
         last_verified_at=account.last_verified_at,
         disconnect_reason=account.disconnect_reason,
         page_tasks=list(account.page_tasks) if account.page_tasks is not None else None,
+        link_placement=account.link_placement,
+        pin_if_supported=account.pin_if_supported,
         is_mock=account.is_mock,
         can_publish=account.can_publish,
         permission_status=account.permission_status,
@@ -151,6 +153,8 @@ def update_account(
 ) -> SocialAccount:
     account = get_account(session, organization_id, account_id)
     for key, value in data.model_dump(exclude_unset=True).items():
+        if key in ("link_placement", "pin_if_supported") and value is None:
+            continue  # the Page always has a default; null means "leave as is"
         setattr(account, key, value)
     session.flush()
     return account

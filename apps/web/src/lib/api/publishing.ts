@@ -7,6 +7,10 @@ import type {
   EngineStatus,
   EvidenceRequest,
   FailureRequest,
+  LinkDelivery,
+  LinkManualCompletion,
+  LinkRetryRequest,
+  LinkWorkQueue,
   PaginatedCampaigns,
   PaginatedPublications,
   PreparedPublication,
@@ -114,8 +118,26 @@ export const failPublication = (id: string, body: FailureRequest) =>
 export const reconcilePublication = (id: string, body: ReconcileRequest) =>
   send<PublicationDetail>(`${pub(id)}/reconcile`, body);
 
+const linkDelivery = (id: string) => `${BASE}/link-deliveries/${encodeURIComponent(id)}`;
+export const fetchLinkWorkQueue = () => apiFetch<LinkWorkQueue>(`${BASE}/link-deliveries/queue`);
+export const checkLinkDelivery = (id: string) =>
+  apiFetch<LinkDelivery>(`${linkDelivery(id)}/check`, { method: "POST" });
+export const retryLinkDelivery = (id: string, body: LinkRetryRequest) =>
+  send<LinkDelivery>(`${linkDelivery(id)}/retry`, body);
+export const completeLinkDelivery = (id: string, body: LinkManualCompletion) =>
+  send<LinkDelivery>(`${linkDelivery(id)}/complete`, body);
+export const confirmLinkPin = (id: string) =>
+  apiFetch<LinkDelivery>(`${linkDelivery(id)}/confirm-pin`, { method: "POST" });
+
 export const publishingQueries = {
   all: () => ["publishing"] as const,
+  linkQueue: () =>
+    queryOptions({
+      queryKey: [...publishingQueries.all(), "link-queue"] as const,
+      queryFn: fetchLinkWorkQueue,
+      staleTime: 5_000,
+      refetchInterval: 15_000,
+    }),
   stats: () =>
     queryOptions({
       queryKey: [...publishingQueries.all(), "stats"] as const,

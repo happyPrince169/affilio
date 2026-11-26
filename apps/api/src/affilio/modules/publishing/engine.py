@@ -31,7 +31,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from affilio.core.audit import record_audit
-from affilio.core.config import Settings
+from affilio.core.config import Settings, get_settings
 from affilio.core.enums import (
     CredentialKind,
     EvidenceKind,
@@ -61,6 +61,7 @@ from affilio.modules.media.errors import InvalidMediaPathError
 from affilio.modules.media.fingerprint import quick_fingerprint
 from affilio.modules.media.models import MediaAsset
 from affilio.modules.media.roots import MediaRootRegistry
+from affilio.modules.publishing import link_delivery
 from affilio.modules.publishing import service as publishing_service
 from affilio.modules.publishing.adapters.assisted import compose_caption
 from affilio.modules.publishing.eligibility import job_api_eligibility, page_hold
@@ -685,7 +686,7 @@ def _timed_out(settings: Settings, upload: PublicationUpload) -> bool:
     return _now() - started > timedelta(minutes=settings.publisher_publish_timeout_minutes)
 
 
-def _caption(job: PublicationJob) -> tuple[str, str | None]:
+def _caption(job: PublicationJob, settings: Settings | None = None) -> tuple[str, str | None]:
     snapshot = job.approved_snapshot
     content = {
         "caption": snapshot.caption if snapshot else job.caption,
@@ -693,8 +694,10 @@ def _caption(job: PublicationJob) -> tuple[str, str | None]:
         "hashtags": snapshot.hashtags if snapshot else job.hashtags,
         "links": snapshot.links if snapshot else [],
     }
-    # Links in Reel captions are not clickable (capability false): caption, CTA, hashtags only.
-    return compose_caption(content, include_links=False), (
+    # Links stay out of the description unless the approved link plan places them there
+    # (D2.1 `caption` / `both`, feature flag on). Whether such a link is clickable is unknown.
+    include_links = settings is not None and link_delivery.caption_includes_links(settings, job)
+    return compose_caption(content, include_links=include_links), (
         snapshot.title if snapshot else job.title
     )
 
@@ -711,7 +714,7 @@ def _step_finalize(
         raise _AmbiguousError(
             "finish_outcome_unknown", "A publish request was already sent; outcome unknown"
         )
-    description, title = _caption(job)
+    description, title = _caption(job, get_settings())
     upload.publish_request_status = PublishRequestStatus.SENT
     upload.finish_requested_at = _now()
     _audit_phase(session, upload, previous=upload.phase, extra={"publish_request": "sent"})
@@ -850,6 +853,13 @@ def _complete(
             **({"outcome": "published"} if from_reconciliation else {}),
         },
     )
+    # D2.1: the Reel is published; the link is a separate delivery with its own status.
+    # Opening it must never undo the publication.
+    try:
+        with session.begin_nested():
+            link_delivery.open_for_published(session, get_settings(), job=job, upload=upload)
+    except Exception as exc:
+        log.error("link_delivery.open_failed", job_id=str(job.id), error=str(exc)[:300])
 
 
 def _record_error(

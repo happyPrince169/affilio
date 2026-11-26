@@ -49,7 +49,7 @@ from affilio.modules.media import service as media_service
 from affilio.modules.media.exports import readiness_from_db
 from affilio.modules.media.models import MediaAsset, MediaContentCategory
 from affilio.modules.products.urls import normalize_url
-from affilio.modules.publishing import lifecycle
+from affilio.modules.publishing import lifecycle, link_delivery
 from affilio.modules.publishing.adapters import get_adapter
 from affilio.modules.publishing.adapters.base import ValidationResult
 from affilio.modules.publishing.eligibility import (
@@ -410,6 +410,7 @@ def job_summary(job: PublicationJob, *, thumbnail_url_prefix: str) -> Publicatio
 
 def job_detail(job: PublicationJob, *, thumbnail_url_prefix: str, role) -> PublicationDetail:
     validation = validate_job(job)
+    effective = link_delivery.effective_settings(job)
     return PublicationDetail(
         uploads=[u for u in (upload_summary(x) for x in job.uploads) if u is not None],
         **_summary_fields(job, thumbnail_url_prefix=thumbnail_url_prefix),
@@ -443,6 +444,15 @@ def job_detail(job: PublicationJob, *, thumbnail_url_prefix: str, role) -> Publi
         ),
         allowed_actions=lifecycle.allowed_actions(job.status, role),
         capabilities=get_adapter(job.platform).capabilities().as_dict(),
+        link_placement=job.link_placement,
+        pin_if_supported=job.pin_if_supported,
+        effective_link_placement=effective[0],
+        effective_pin_if_supported=effective[1],
+        link_delivery=(
+            link_delivery.to_response(get_settings(), job.link_delivery)
+            if job.link_delivery is not None
+            else None
+        ),
     )
 
 
@@ -1048,6 +1058,8 @@ def create_job(
         cta=(data.cta or "").strip() or None,
         hashtags=list(data.hashtags),
         content_notes=(data.content_notes or "").strip() or None,
+        link_placement=data.link_placement,
+        pin_if_supported=data.pin_if_supported,
         scheduled_at=data.scheduled_at,
         created_by_user_id=identity.user_id,
         status_changed_at=_now(),
@@ -1268,6 +1280,7 @@ def approve(
         links=_links_dicts(job),
         media=_media_dict(job.media_asset),
         target=_target_dict(job.social_account),
+        link_delivery=link_delivery.build_plan(job),
         approved_by_user_id=identity.user_id,
         approved_by_label=identity.label,
         approved_at=_now(),

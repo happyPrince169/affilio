@@ -206,6 +206,22 @@ class Settings(BaseSettings):
     # has been run; the engine fails closed for non-mock Pages while this is False.
     meta_live_publishing_enabled: bool = False
     meta_reels_daily_quota: int = 30  # documented: 30 API-published Reels per 24 h per Page
+    # D2.1 affiliate comment automation. Off by default: nothing is created, sent or read.
+    # Requires `pages_manage_engagement` on the Page token (not requested by default scopes).
+    meta_comment_automation_enabled: bool = False
+    # Which object id receives the comment. The comments edge is documented for Video and
+    # Post, not for Reels by name; neither is verified live. No automatic fallback.
+    meta_comment_target_strategy: Literal["video_id", "post_id"] = "video_id"
+    meta_comment_required_scopes: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["pages_manage_engagement"]
+    )
+    link_automation_budget_seconds: int = 300  # automation must finish within 5 min of publish
+    link_task_sla_seconds: int = 900  # proposed human resolution SLA (15 min)
+    link_verify_delays_seconds: Annotated[list[int], NoDecode] = Field(
+        default_factory=lambda: [5, 15, 45, 120]
+    )
+    link_max_comment_sends: int = 2  # never more than one resend, and only after read-backs
+    link_lease_seconds: int = 60
     publisher_poll_interval_seconds: float = 5.0
     publisher_max_concurrent_uploads: int = 2  # global step concurrency (thread pool size)
     publisher_lease_seconds: int = 120
@@ -266,6 +282,8 @@ class Settings(BaseSettings):
         "media_proxy_patterns",
         "media_temp_name_markers",
         "meta_oauth_scopes",
+        "meta_comment_required_scopes",
+        "link_verify_delays_seconds",
         mode="before",
     )
     @classmethod

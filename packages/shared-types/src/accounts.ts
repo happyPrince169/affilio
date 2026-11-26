@@ -38,6 +38,9 @@ export interface SocialAccount {
   last_verified_at: string | null;
   disconnect_reason: string | null;
   page_tasks: string[] | null;
+  /** D2.1: this Page's defaults for affiliate-link delivery. */
+  link_placement: "caption" | "first_comment" | "both";
+  pin_if_supported: boolean;
   /** True when the connection came from the mock provider: never a real Facebook Page. */
   is_mock: boolean;
   can_publish: boolean;
@@ -60,6 +63,8 @@ export interface SocialAccountUpdate {
   external_account_id?: string | null;
   profile_url?: string | null;
   notes?: string | null;
+  link_placement?: "caption" | "first_comment" | "both";
+  pin_if_supported?: boolean;
 }
 
 export interface SocialAccountStatusChange {

@@ -32,6 +32,8 @@ from affilio.modules.accounts.crypto import fingerprint
 from affilio.modules.accounts.providers.base import (
     MOCK_TOKEN_PREFIX,
     AuthorizationRequest,
+    CommentInfo,
+    CommentResult,
     MetaProvider,
     MockCredentialRejectedError,
     PageInfo,
@@ -67,7 +69,13 @@ MOCK_PAGES: tuple[tuple[str, str, str, list[str]], ...] = (
     ("100000000000002", "Mock Page Beta", "Community", ["ANALYZE", "MODERATE"]),
     ("100000000000003", "Mock Page Gamma", "Brand", ALL_TASKS),
 )
-FULL_SCOPES = ["public_profile", "pages_show_list", "pages_read_engagement", "pages_manage_posts"]
+FULL_SCOPES = [
+    "public_profile",
+    "pages_show_list",
+    "pages_read_engagement",
+    "pages_manage_posts",
+    "pages_manage_engagement",
+]
 
 # Scripted faults for Reels publishing, consumed per Page in order by the matching call
 # (see `script_fault`). Everything else behaves like a healthy provider.
@@ -84,6 +92,18 @@ REEL_FAULTS: tuple[str, ...] = (
     "finish_timeout_lost",  # finish_reel: NOT applied, response lost
     "finish_reject",  # finish_reel: code 368 (permanent)
     "identity_missing",  # reel_identity: no post id / permalink yet
+)
+# Scripted faults for comments (D2.1), consumed per Page like the Reel faults.
+COMMENT_FAULTS: tuple[str, ...] = (
+    "comment_permission_denied",  # create_comment: code 200 (nothing created)
+    "comment_unsupported_target",  # create_comment: code 100 (object cannot take comments)
+    "comment_rate_limit",  # create_comment: code 80001 (nothing created)
+    "comment_policy_block",  # create_comment: code 368 (nothing created)
+    "comment_timeout_applied",  # create_comment: created by the provider, response lost
+    "comment_timeout_lost",  # create_comment: NOT created, response lost
+    "comment_invisible",  # create_comment: id returned, but the comment is never listed
+    "comments_read_outage",  # list_comments: transient outage
+    "comments_read_denied",  # list_comments: code 283 (permission)
 )
 MOCK_PERMALINK_SCHEME = "mock://facebook/reel/"
 
@@ -102,6 +122,10 @@ class MockMetaProvider(MetaProvider):
     _videos: dict[str, dict[str, Any]] = {}
     _faults: dict[str, deque[str]] = {}
     _video_sequence = count(1)
+    # Comments by object id (video id or post id), newest last; create calls are counted.
+    _comments: dict[str, list[dict[str, Any]]] = {}
+    _comment_calls: dict[str, int] = {}
+    _comment_sequence = count(1)
 
     def __init__(self, settings: Settings) -> None:
         if settings.meta_provider_mode != "mock" or not settings.is_development:
@@ -116,11 +140,14 @@ class MockMetaProvider(MetaProvider):
         cls._videos = {}
         cls._faults = {}
         cls._video_sequence = count(1)
+        cls._comments = {}
+        cls._comment_calls = {}
+        cls._comment_sequence = count(1)
 
     # ---- Reels scripting / inspection (tests and mock actions)
     @classmethod
     def script_fault(cls, page_id: str, fault: str) -> None:
-        if fault not in REEL_FAULTS:
+        if fault not in REEL_FAULTS and fault not in COMMENT_FAULTS:
             raise ProviderError(f"Unknown mock fault {fault!r}")
         cls._faults.setdefault(page_id, deque()).append(fault)
 
@@ -455,3 +482,98 @@ class MockMetaProvider(MetaProvider):
             permalink_url=f"{MOCK_PERMALINK_SCHEME}{video_id}",
             raw={"mock": True},
         )
+
+    # ------------------------------------------------------------------ comments (D2.1)
+    @classmethod
+    def comments_on(cls, object_id: str) -> list[dict[str, Any]]:
+        return list(cls._comments.get(object_id, ()))
+
+    @classmethod
+    def comment_calls(cls, object_id: str) -> int:
+        return cls._comment_calls.get(object_id, 0)
+
+    @classmethod
+    def add_foreign_comment(cls, object_id: str, message: str, from_id: str = "999") -> str:
+        """A comment by someone else (tests: it must never be adopted as the Page's own)."""
+        comment_id = f"{object_id}_c{next(cls._comment_sequence)}"
+        cls._comments.setdefault(object_id, []).append(
+            {"id": comment_id, "message": message, "from_id": from_id, "visible": True}
+        )
+        return comment_id
+
+    def _commentable(self, object_id: str, page_id: str) -> None:
+        """A published Reel of this Page, addressed by its video id or its post id."""
+        for video_id, video in self._videos.items():
+            if video["page_id"] != page_id or not video["published"]:
+                continue
+            if object_id in (video_id, video.get("post_id")):
+                return
+        raise ProviderError("Mock: unsupported object for comments", provider_code=100)
+
+    def create_comment(self, *, page_token: str, object_id: str, message: str) -> CommentResult:
+        self._check(page_token)
+        page_id = self._page_of_token(page_token)
+        self._comment_calls[object_id] = self._comment_calls.get(object_id, 0) + 1
+        fault = self._take_fault(
+            page_id,
+            "comment_permission_denied",
+            "comment_unsupported_target",
+            "comment_rate_limit",
+            "comment_policy_block",
+            "comment_timeout_applied",
+            "comment_timeout_lost",
+            "comment_invisible",
+        )
+        if fault == "comment_permission_denied":
+            raise ProviderError(
+                "Mock: (#200) Requires pages_manage_engagement permission", provider_code=200
+            )
+        if fault == "comment_unsupported_target":
+            raise ProviderError("Mock: unsupported object for comments", provider_code=100)
+        if fault == "comment_rate_limit":
+            raise RateLimitedError("Mock: too many calls to this Page", provider_code=80001)
+        if fault == "comment_policy_block":
+            raise ProviderError("Mock: Temporarily blocked for policies", provider_code=368)
+        if fault == "comment_timeout_lost":
+            raise ProviderUnavailableError("Mock: comment timed out (not created)")
+        self._commentable(object_id, page_id)
+        comment_id = f"{object_id}_c{next(self._comment_sequence)}"
+        self._comments.setdefault(object_id, []).append(
+            {
+                "id": comment_id,
+                "message": message,
+                "from_id": page_id,
+                "visible": fault != "comment_invisible",
+                "created_time": datetime.now(UTC).isoformat(),
+            }
+        )
+        if fault == "comment_timeout_applied":
+            raise ProviderUnavailableError("Mock: comment timed out (created by the provider)")
+        return CommentResult(comment_id=comment_id, raw={"id": comment_id, "mock": True})
+
+    def list_comments(
+        self, *, page_token: str, object_id: str, limit: int = 100
+    ) -> list[CommentInfo]:
+        self._check(page_token)
+        page_id = self._page_of_token(page_token)
+        fault = self._take_fault(page_id, "comments_read_outage", "comments_read_denied")
+        if fault == "comments_read_outage":
+            raise ProviderUnavailableError("Mock: comments unavailable", is_transient=True)
+        if fault == "comments_read_denied":
+            raise ProviderError("Mock: (#283) Requires pages_read_engagement", provider_code=283)
+        self._commentable(object_id, page_id)
+        rows = [c for c in self._comments.get(object_id, ()) if c["visible"]]
+        return [
+            CommentInfo(
+                id=c["id"],
+                message=c["message"],
+                from_id=c["from_id"],
+                created_time=c.get("created_time"),
+                permalink_url=f"{MOCK_PERMALINK_SCHEME}comment/{c['id']}",
+            )
+            for c in reversed(rows[-limit:])
+        ]
+
+    def reel_description(self, *, page_token: str, video_id: str) -> str | None:
+        self._check(page_token)
+        return self._reel_video(video_id, self._page_of_token(page_token)).get("description")
