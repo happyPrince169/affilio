@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from affilio.core.enums import AffiliateLinkStatus, Platform
+from affilio.core.enums import AffiliateLinkSource, AffiliateLinkStatus, Platform
 from affilio.core.errors import ConflictError, NotFoundError
 from affilio.modules.content.models import AffiliateLink
 from affilio.modules.content.schemas import (
@@ -135,4 +135,46 @@ def update_link(
             session.flush()
     except IntegrityError as exc:
         raise ConflictError("This URL is already in the library") from exc
+    return link
+
+
+def ensure_product_link(
+    session: Session, organization_id: uuid.UUID, product, *, actor: str
+) -> AffiliateLink | None:
+    """The active library link for a product's own affiliate URL, created when missing (R1).
+
+    An existing active link with the same URL is reused; if it is not yet tied to a product it
+    is tied to this one. Returns None when the product has no affiliate URL.
+    """
+    url = (product.affiliate_url or "").strip()
+    if not url:
+        return None
+    normalized = normalize_url(url)
+    existing = session.scalar(
+        select(AffiliateLink).where(
+            AffiliateLink.organization_id == organization_id,
+            AffiliateLink.url_normalized == normalized,
+            AffiliateLink.status == AffiliateLinkStatus.ACTIVE,
+        )
+    )
+    if existing is not None:
+        if existing.product_id is None:
+            existing.product_id = product.id
+            session.flush()
+        return existing
+    link = AffiliateLink(
+        id=uuid.uuid4(),
+        organization_id=organization_id,
+        platform=product.platform,
+        product_id=product.id,
+        label=(product.name or "Shopee")[:200],
+        url=url,
+        url_normalized=normalized,
+        source=AffiliateLinkSource.IMPORT,
+        status=AffiliateLinkStatus.ACTIVE,
+        notes="Created by autopilot from the product's affiliate link",
+        created_by=actor,
+    )
+    session.add(link)
+    session.flush()
     return link

@@ -623,6 +623,7 @@ def test_live_accounts_are_never_api_eligible_in_this_milestone() -> None:
         is_connected = True
         can_publish = True
         permission_status = "ok"
+        autopilot_enabled = True
 
     real = Acc()
     real.is_mock = False
@@ -648,6 +649,10 @@ def test_live_accounts_are_never_api_eligible_in_this_milestone() -> None:
         meta_oauth_redirect_uri="http://x/cb",
     )
     assert account_api_eligibility(real, live_on).eligible
+    # R1.2: a Page with autopilot off is never published by the engine, live flags or not.
+    real.autopilot_enabled = False
+    assert account_api_eligibility(real, live_on).reason == "autopilot_off"
+    real.autopilot_enabled = True
     assert account_api_eligibility(mock, live_on).reason == "mock_account_in_live_mode"
     mock_mode = Settings(app_env="development", meta_provider_mode="mock")
     assert account_api_eligibility(mock, mock_mode).eligible

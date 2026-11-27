@@ -16,7 +16,7 @@ from affilio.db.session import get_session_factory
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.publishing import engine
 from affilio.modules.publishing.models import PublicationJob, PublicationUpload
-from tests.connection_helpers import connect, link, mock_env
+from tests.connection_helpers import connect, enable_autopilot, link, mock_env
 from tests.publishing_helpers import act, approve_flow, create_publication
 
 ALPHA, GAMMA = "100000000000001", "100000000000003"
@@ -41,7 +41,7 @@ def engine_env(monkeypatch: pytest.MonkeyPatch, media_dirs, organization) -> Non
 
 def connect_pages(client: TestClient, page_ids: list[str] | None = None) -> dict[str, dict]:
     connection_id = connect(client, "success")
-    linked = link(client, connection_id, page_ids or [ALPHA, GAMMA])
+    linked = enable_autopilot(client, link(client, connection_id, page_ids or [ALPHA, GAMMA]))
     return {a["external_account_id"]: a for a in linked}
 
 

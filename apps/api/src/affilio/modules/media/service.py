@@ -842,3 +842,25 @@ def thumbnail_path(
     if not path.is_file():
         raise NotFoundError("Thumbnail file missing")
     return path
+
+
+def list_approved_finals(session: Session, organization_id: uuid.UUID) -> list[MediaAsset]:
+    """Final videos approved for distribution and present on disk (R1 autopilot candidates),
+    newest first, with category assignments loaded for channel routing."""
+    return list(
+        session.scalars(
+            select(MediaAsset)
+            .options(
+                selectinload(MediaAsset.category_assignments).selectinload(
+                    MediaContentCategory.category
+                )
+            )
+            .where(
+                MediaAsset.organization_id == organization_id,
+                MediaAsset.asset_kind == MediaAssetKind.FINAL,
+                MediaAsset.handoff_status == HandoffStatus.APPROVED,
+                MediaAsset.status == MediaAssetStatus.ACTIVE,
+            )
+            .order_by(MediaAsset.created_at.desc())
+        )
+    )

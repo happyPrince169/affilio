@@ -2276,3 +2276,72 @@ def engine_status(session: Session, organization_id: uuid.UUID, settings: Settin
         pages=pages,
         generated_at=now,
     )
+
+
+# ====================================================================== autopilot support (R1)
+
+
+def get_or_create_campaign(
+    session: Session, organization_id: uuid.UUID, name: str, *, identity: Identity
+) -> Campaign:
+    """An open campaign with this exact name, created when missing (weekly autopilot files)."""
+    existing = session.scalar(
+        select(Campaign).where(
+            Campaign.organization_id == organization_id,
+            Campaign.name == name,
+            Campaign.status.not_in([CampaignStatus.COMPLETED, CampaignStatus.ARCHIVED]),
+        )
+    )
+    if existing is not None:
+        return existing
+    return create_campaign(
+        session,
+        organization_id,
+        CampaignCreate(name=name, description="Created by autopilot"),
+        identity=identity,
+    )
+
+
+def jobs_for_planning(
+    session: Session,
+    organization_id: uuid.UUID,
+    account_ids: list[uuid.UUID],
+    *,
+    start: datetime,
+    end: datetime,
+) -> list[PublicationJob]:
+    """Live (not cancelled or failed) jobs on these Pages scheduled in [start, end)."""
+    if not account_ids:
+        return []
+    return list(
+        session.scalars(
+            select(PublicationJob).where(
+                PublicationJob.organization_id == organization_id,
+                PublicationJob.social_account_id.in_(account_ids),
+                PublicationJob.scheduled_at >= start,
+                PublicationJob.scheduled_at < end,
+                PublicationJob.status.not_in(
+                    [PublicationStatus.CANCELLED, PublicationStatus.FAILED]
+                ),
+            )
+        )
+    )
+
+
+def placements(
+    session: Session, organization_id: uuid.UUID
+) -> list[tuple[uuid.UUID, uuid.UUID, datetime | None]]:
+    """(video, Page, scheduled_at) of every publication that is not cancelled."""
+    return [
+        (row.media_asset_id, row.social_account_id, row.scheduled_at)
+        for row in session.execute(
+            select(
+                PublicationJob.media_asset_id,
+                PublicationJob.social_account_id,
+                PublicationJob.scheduled_at,
+            ).where(
+                PublicationJob.organization_id == organization_id,
+                PublicationJob.status != PublicationStatus.CANCELLED,
+            )
+        )
+    ]

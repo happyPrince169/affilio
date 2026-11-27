@@ -185,6 +185,7 @@ def test_no_publishing_without_explicit_authorization(db_session: Session) -> No
         can_publish = True
         permission_status = "ok"
         is_mock = False
+        autopilot_enabled = True  # R1.2 allowlist; this test is about the live flag
 
     from affilio.core.enums import Platform
 

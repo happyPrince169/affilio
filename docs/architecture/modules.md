@@ -173,6 +173,19 @@ Order in `DOMAIN_MODULES`: identity, **taxonomy**, accounts, media, …, publish
 `taxonomy` imports nothing domain-specific; `media` and `accounts` import `taxonomy`;
 `routing` reads `accounts`, `media`, `publishing` and `taxonomy` services and writes nothing.
 
+### autopilot (R1.2)
+
+```
+autopilot/   planner.py (daily plan: Pages, slots, candidates, placement, captions), daily.py
+             (once-a-day run from the publisher worker), router (POST /autopilot/plan)
+```
+
+Placed after `routing` in `DOMAIN_MODULES`. It uses only service functions of `accounts`,
+`media`, `products`, `content`, `publishing` and `taxonomy` (`list_approved_finals`,
+`products_by_media`, `ensure_product_link`, `get_or_create_campaign`, `jobs_for_planning`,
+`placements`, `organizations_with_autopilot`) and creates publications through the publishing
+service, so approval snapshots, audit and link plans are exactly those of hand-made posts.
+
 ## Rules
 
 1. **Tables belong to one module.** Another module reads them only through that module's

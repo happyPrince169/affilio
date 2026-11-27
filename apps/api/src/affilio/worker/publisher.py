@@ -29,6 +29,7 @@ from affilio import __version__
 from affilio.core.config import Settings, get_settings
 from affilio.core.logging import configure_logging
 from affilio.db.session import get_session_factory
+from affilio.modules.autopilot import daily as autopilot_daily
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.publishing import engine, link_delivery
 from affilio.modules.publishing.models import PublisherWorker
@@ -139,6 +140,11 @@ class Publisher:
         delivered = link_delivery.run_due(
             self.session_factory, self.settings, worker_id=self.worker_id
         )
+        # R1.2 daily planning; a no-op unless AUTOPILOT_DAILY_PLAN_ENABLED. Never blocks publishing.
+        try:
+            autopilot_daily.maybe_run(self.session_factory, self.settings)
+        except Exception as exc:  # pragma: no cover - defensive
+            log.error("publisher.autopilot_failed", error=str(exc)[:300])
         return len(claimed) + delivered
 
     def _run(self, upload_id: uuid.UUID) -> engine.StepResult:

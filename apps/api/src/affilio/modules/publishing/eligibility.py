@@ -27,6 +27,10 @@ def account_api_eligibility(account: SocialAccount, settings: Settings) -> Eligi
         return Eligibility(False, "platform_not_supported")
     if not account.is_connected:
         return Eligibility(False, "account_not_connected")
+    # R1 allowlist: the engine publishes only on Pages an admin switched autopilot on for, so
+    # the global live flags can stay on without exposing every connected Page.
+    if not account.autopilot_enabled:
+        return Eligibility(False, "autopilot_off")
     if not account.can_publish:
         return Eligibility(False, f"permission_{account.permission_status}")
     if account.is_mock:

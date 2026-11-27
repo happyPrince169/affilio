@@ -554,3 +554,24 @@ def list_imports(
             .limit(min(max(limit, 1), 100))
         )
     )
+
+
+def products_by_media(
+    session: Session, organization_id: uuid.UUID, asset_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, list[Product]]:
+    """The products each video is linked to (R1: a video autopilot uses has exactly one)."""
+    result: dict[uuid.UUID, list[Product]] = {asset_id: [] for asset_id in asset_ids}
+    if not asset_ids:
+        return result
+    rows = session.execute(
+        select(ProductMediaLink.media_asset_id, Product)
+        .join(Product, Product.id == ProductMediaLink.product_id)
+        .where(
+            ProductMediaLink.organization_id == organization_id,
+            ProductMediaLink.media_asset_id.in_(asset_ids),
+        )
+        .order_by(ProductMediaLink.created_at)
+    )
+    for asset_id, product in rows:
+        result[asset_id].append(product)
+    return result

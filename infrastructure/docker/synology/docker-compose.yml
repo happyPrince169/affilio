@@ -83,6 +83,12 @@ x-api-env: &api-env
   LINK_VERIFY_DELAYS_SECONDS: ${LINK_VERIFY_DELAYS_SECONDS:-5,15,45,120}
   LINK_MAX_COMMENT_SENDS: ${LINK_MAX_COMMENT_SENDS:-2}
   LINK_LEASE_SECONDS: ${LINK_LEASE_SECONDS:-60}
+  # Autopilot planner (R1.2). The daily run is OFF unless .env says otherwise. It only prepares
+  # posts for review; the engine publishes only on Pages with autopilot switched on.
+  AUTOPILOT_DAILY_PLAN_ENABLED: ${AUTOPILOT_DAILY_PLAN_ENABLED:-false}
+  AUTOPILOT_PLAN_HOUR: ${AUTOPILOT_PLAN_HOUR:-6}
+  AUTOPILOT_TIMEZONE: ${AUTOPILOT_TIMEZONE:-Asia/Ho_Chi_Minh}
+  AUTOPILOT_LEAD_MINUTES: ${AUTOPILOT_LEAD_MINUTES:-30}
   MEDIA_ORIGINALS_PATH: /media/originals
   MEDIA_PROXIES_PATH: /media/proxies
   MEDIA_FINALS_PATH: /media/finals

@@ -348,3 +348,14 @@ def evaluate_target(
     return routing_engine.evaluate_account(
         account, primary_id=primary_id, secondary_ids=secondary_ids, tree=tree
     )
+
+
+def organizations_with_autopilot(session: Session) -> list[uuid.UUID]:
+    """Organizations that have at least one Page with autopilot switched on (R1)."""
+    return list(
+        session.scalars(
+            select(SocialAccount.organization_id)
+            .where(SocialAccount.autopilot_enabled.is_(True))
+            .distinct()
+        )
+    )

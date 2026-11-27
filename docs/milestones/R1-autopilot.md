@@ -1,6 +1,7 @@
 # R1 — Autopilot: one simple workflow
 
-- **Status:** In progress. R1.1 implemented locally (not deployed); R1.2–R1.5 not started.
+- **Status:** In progress. R1.1 and R1.2 implemented locally (not deployed); R1.3–R1.5 not
+  started.
 - **Date:** 2026-11-27
 - **Depends on:** D2.1 / D2.2B.1 (deployed). The paused single-Page live test must pass before
   autopilot is allowed to publish in production.
@@ -178,3 +179,27 @@ Each step is committed and verified separately.
   explaining whether autopilot can use the video.
 - Not yet: the product field on the upload screen (videos are linked on their page after
   upload); the per-Page publishing allowlist (R1.2, with the planner).
+
+### R1.2 — done (local)
+
+- **Engine allowlist.** API publishing is refused with `autopilot_off` on any Page whose
+  autopilot is off, whatever the live flags say. Manual publishing through the API now needs the
+  Page's autopilot switch too; assisted publishing is unchanged. The paused live test therefore
+  needs autopilot switched on for ANTOR Men first.
+- **Automatic links.** A product's `affiliate_url` becomes its library link when first planned;
+  an existing link with the same URL is reused and tied to the product.
+- **Planner** (`modules/autopilot/planner.py`), `POST /autopilot/plan` (admin; `day`,
+  `dry_run`). Per Page: posts per day spread over the posting window, the minimum gap, never in
+  the past (plus `AUTOPILOT_LEAD_MINUTES`). Candidates: approved finals with exactly one product
+  that has an affiliate URL and is not paused or archived. Fewer posts per product first, then
+  newer videos. Pages ranked by channel routing (a BLOCK rule keeps a video off a Page); one Page
+  per video per day; never the same video twice on a Page. Each post is submitted for review in
+  the week's "Autopilot YYYY-Www" campaign with a caption from the Page template (default:
+  product name, price, "Link sản phẩm ở bình luận đầu tiên 👇 (link tiếp thị liên kết)").
+  Fully automatic Pages are approved (as "autopilot") and scheduled at once. Every skipped video
+  is reported with a reason. Running twice adds nothing.
+- **Daily run** from the publisher worker at `AUTOPILOT_PLAN_HOUR` in `AUTOPILOT_TIMEZONE`,
+  only when `AUTOPILOT_DAILY_PLAN_ENABLED=true` (default false). All four settings pass through
+  the Synology compose file.
+- Not yet: the Today screen with approve-all (R1.3); media readiness is checked when the engine
+  uploads, not when planning.

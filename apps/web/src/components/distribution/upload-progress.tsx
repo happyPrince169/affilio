@@ -62,6 +62,7 @@ const PHASE_CLASS: Record<UploadPhase, string> = {
 export const ELIGIBILITY_LABEL: Record<string, string> = {
   account_not_connected: "Page not connected: assisted publishing",
   platform_not_supported: "Platform has no API publishing",
+  autopilot_off: "Autopilot is off for this Page: switch it on in Accounts to publish via API",
   mock_account_in_live_mode: "Mock Page cannot publish in live mode",
   real_account_in_mock_mode: "Real Page cannot publish in mock mode",
   live_publishing_disabled: "Live publishing is disabled (activation pending)",

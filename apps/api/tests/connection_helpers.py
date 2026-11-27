@@ -81,3 +81,15 @@ def assert_no_secret(payload: object) -> None:
     for marker in ("mock:user:", "mock:page:", "access_token"):
         assert marker not in text, f"a mock token leaked into a response ({marker})"
     assert "ciphertext" not in text and "nonce" not in text
+
+
+def enable_autopilot(client: TestClient, accounts: list[dict]) -> list[dict]:
+    """R1.2: the engine publishes only on Pages with autopilot on (admin client)."""
+    updated = []
+    for account in accounts:
+        response = client.patch(
+            f"/api/v1/accounts/{account['id']}", json={"autopilot_enabled": True}
+        )
+        assert response.status_code == 200, response.text
+        updated.append(response.json())
+    return updated

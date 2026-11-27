@@ -28,7 +28,7 @@ from affilio.modules.accounts.providers.mock import MockMetaProvider
 from affilio.modules.publishing import link_delivery
 from affilio.modules.publishing.models import PublicationLinkDelivery
 from tests.auth_helpers import sign_in
-from tests.connection_helpers import connect, link
+from tests.connection_helpers import connect, enable_autopilot, link
 from tests.engine_helpers import ALPHA, drive, engine_env, refresh, start_job
 from tests.publishing_helpers import (
     add_link,
@@ -148,7 +148,7 @@ def _connection(api: TestClient, connection_id: str) -> dict:
 
 def _connect_alpha(api: TestClient, scenario: str) -> tuple[str, dict]:
     connection_id = connect(api, scenario)
-    [account] = link(api, connection_id, [ALPHA])
+    [account] = enable_autopilot(api, link(api, connection_id, [ALPHA]))
     return connection_id, account
 
 

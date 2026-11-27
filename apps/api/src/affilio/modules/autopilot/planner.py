@@ -1,0 +1,551 @@
+"""Daily autopilot planner (R1.2).
+
+For one organization and one local day it turns approved videos into publications:
+
+1. Pages: Facebook Pages with autopilot on that are connected and allowed to publish.
+2. Slots: per Page, `daily_post_limit` evenly spread over its posting window, never closer than
+   the minimum gap to anything already scheduled on that Page, never in the past.
+3. Candidates: approved finals linked to exactly one product that has an affiliate URL and is
+   not paused or archived. Products with fewer posts come first, then newer videos.
+4. Placement: channel routing ranks the Pages for each video (a BLOCK rule keeps a video off a
+   Page). A video goes to at most one Page per day and never twice to the same Page.
+5. Each placement becomes a publication submitted for review, filed in the week's autopilot
+   campaign, with the product's link attached and a caption from the Page's template. Pages set
+   to fully automatic are approved and scheduled at once.
+
+It never publishes: the engine does that later, and only on Pages with autopilot on. Running it
+twice for the same day adds nothing new (slots and placements are re-read from the database).
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+import uuid
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import structlog
+from sqlalchemy.orm import Session
+
+from affilio.api.deps import Identity
+from affilio.core.audit import record_audit
+from affilio.core.config import Settings
+from affilio.core.enums import (
+    LinkPlacement,
+    MembershipRole,
+    PlannedBy,
+    Platform,
+    ProductStatus,
+)
+from affilio.core.errors import AppError
+from affilio.modules.accounts import autopilot as page_rules
+from affilio.modules.accounts import routing_engine
+from affilio.modules.accounts import service as accounts_service
+from affilio.modules.accounts.models import SocialAccount
+from affilio.modules.content import service as content_service
+from affilio.modules.identity.models import Organization
+from affilio.modules.media import classification
+from affilio.modules.media import service as media_service
+from affilio.modules.media.models import MediaAsset
+from affilio.modules.products import service as products_service
+from affilio.modules.products.models import Product
+from affilio.modules.publishing import service as publishing_service
+from affilio.modules.publishing.schemas import PublicationCreate, ScheduleRequest
+from affilio.modules.taxonomy import service as taxonomy_service
+
+log = structlog.get_logger("affilio.autopilot.planner")
+
+ACTOR = "autopilot"
+EXCLUDED_PRODUCT_STATUSES = frozenset({ProductStatus.PAUSED, ProductStatus.ARCHIVED})
+PLACEHOLDER = re.compile(r"\{(\w+)\}")
+
+DEFAULT_TEMPLATE_COMMENT = (
+    "{product_name}\n"
+    "Giá tham khảo: {price}đ\n"
+    "Link sản phẩm ở bình luận đầu tiên 👇 (link tiếp thị liên kết)"
+)
+DEFAULT_TEMPLATE_CAPTION = (
+    "{product_name}\nGiá tham khảo: {price}đ\nLink sản phẩm bên dưới 👇 (link tiếp thị liên kết)"
+)
+
+
+class AutopilotIdentity(Identity):
+    """The planner acting inside one organization. Recorded as "autopilot" in audit trails."""
+
+    @property
+    def label(self) -> str:
+        return ACTOR
+
+
+def system_identity(organization: Organization) -> Identity:
+    return AutopilotIdentity(kind="service", organization=organization, role=MembershipRole.ADMIN)
+
+
+# ============================================================================ results
+
+
+@dataclass(slots=True)
+class PlannedPost:
+    publication_id: uuid.UUID
+    media_asset_id: uuid.UUID
+    media_title: str
+    product_id: uuid.UUID
+    product_name: str
+    social_account_id: uuid.UUID
+    page_name: str
+    scheduled_at: datetime
+    status: str
+    auto_approved: bool
+
+
+@dataclass(slots=True)
+class SkippedVideo:
+    media_asset_id: uuid.UUID
+    media_title: str
+    reason: str
+    detail: str | None = None
+
+
+@dataclass(slots=True)
+class PageSummary:
+    social_account_id: uuid.UUID
+    page_name: str
+    usable: bool
+    reason: str | None
+    daily_limit: int
+    already_scheduled: int
+    free_slots: int
+    planned: int = 0
+
+
+@dataclass(slots=True)
+class PlanResult:
+    day: date
+    timezone: str
+    dry_run: bool
+    planned: list[PlannedPost] = field(default_factory=list)
+    skipped: list[SkippedVideo] = field(default_factory=list)
+    pages: list[PageSummary] = field(default_factory=list)
+
+
+# ============================================================================ helpers
+
+
+def local_day_bounds(day: date, tz: ZoneInfo, start_hour: int, end_hour: int):
+    start = datetime.combine(day, time(start_hour), tzinfo=tz)
+    end = datetime.combine(day, time(0), tzinfo=tz) + timedelta(hours=end_hour)
+    return start, end
+
+
+def slot_times(
+    *,
+    day: date,
+    tz: ZoneInfo,
+    account: SocialAccount,
+    taken: list[datetime],
+    min_gap: timedelta,
+    not_before: datetime,
+) -> list[datetime]:
+    """Free posting times for a Page on a day, earliest first, at most `daily_post_limit`."""
+    start, end = local_day_bounds(
+        day, tz, account.posting_window_start_hour, account.posting_window_end_hour
+    )
+    limit = account.daily_post_limit
+    spacing = max(min_gap, (end - start) / limit)
+    candidates = [start + spacing * i for i in range(limit)]
+    free: list[datetime] = []
+    for when in candidates:
+        if when < not_before or when >= end:
+            continue
+        if any(abs(when - other) < min_gap for other in [*taken, *free]):
+            continue
+        free.append(when)
+    room = max(limit - len(taken), 0)
+    return free[:room]
+
+
+def _slug_tag(text: str) -> str:
+    ascii_text = (
+        unicodedata.normalize("NFKD", text.replace("đ", "d").replace("Đ", "D"))
+        .encode("ascii", "ignore")
+        .decode()
+    )
+    return re.sub(r"[^a-z0-9]", "", ascii_text.lower())
+
+
+def hashtags_for(product: Product) -> list[str]:
+    tags = ["shopee"]
+    if product.category:
+        slug = _slug_tag(product.category)
+        if slug and slug not in tags:
+            tags.append(slug)
+    return tags
+
+
+def format_price(value: Decimal | None) -> str:
+    if value is None:
+        return ""
+    return f"{int(value):,}".replace(",", ".")
+
+
+def render_caption(template: str, values: dict[str, str]) -> str:
+    """Fill placeholders; a line whose placeholders all came out empty is dropped."""
+    lines: list[str] = []
+    for line in template.splitlines():
+        names = PLACEHOLDER.findall(line)
+        if names and not any(values.get(name) for name in names):
+            continue
+        lines.append(PLACEHOLDER.sub(lambda m: values.get(m.group(1), ""), line).rstrip())
+    text = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", text)
+
+
+def caption_for(account: SocialAccount, product: Product) -> tuple[str, list[str]]:
+    """(caption, hashtags). With `{hashtags}` in the template they go inline, not appended."""
+    tags = hashtags_for(product)
+    template = account.caption_template or (
+        DEFAULT_TEMPLATE_CAPTION
+        if account.link_placement == LinkPlacement.CAPTION
+        else DEFAULT_TEMPLATE_COMMENT
+    )
+    values = {
+        "product_name": (product.name or "").strip(),
+        "price": format_price(product.observed_price),
+        "category": (product.category or "").strip(),
+        "hashtags": " ".join(f"#{t}" for t in tags),
+    }
+    inline = "hashtags" in page_rules.template_placeholders(template)
+    return render_caption(template, values), ([] if inline else tags)
+
+
+def week_campaign_name(day: date) -> str:
+    year, week, _ = day.isocalendar()
+    return f"Autopilot {year}-W{week:02d}"
+
+
+# ============================================================================ the plan
+
+
+def plan_day(
+    session: Session,
+    settings: Settings,
+    organization: Organization,
+    *,
+    day: date | None = None,
+    now: datetime | None = None,
+    dry_run: bool = False,
+) -> PlanResult:
+    tz = ZoneInfo(settings.autopilot_timezone)
+    now = now or datetime.now(tz)
+    day = day or now.astimezone(tz).date()
+    result = PlanResult(day=day, timezone=settings.autopilot_timezone, dry_run=dry_run)
+    savepoint = session.begin_nested()
+    try:
+        _plan(session, settings, organization, result, tz=tz, now=now)
+    except Exception:
+        savepoint.rollback()
+        raise
+    if dry_run:
+        savepoint.rollback()
+        # Ids of rows that were rolled back mean nothing to a caller.
+        for post in result.planned:
+            post.publication_id = uuid.UUID(int=0)
+    else:
+        savepoint.commit()
+        record_audit(
+            session,
+            organization_id=organization.id,
+            identity=None,
+            action="autopilot.planned",
+            entity_type="organization",
+            entity_id=organization.id,
+            data={
+                "day": day.isoformat(),
+                "planned": len(result.planned),
+                "skipped": len(result.skipped),
+                "auto_approved": sum(1 for p in result.planned if p.auto_approved),
+            },
+        )
+    log.info(
+        "autopilot.plan",
+        organization=str(organization.id),
+        day=day.isoformat(),
+        planned=len(result.planned),
+        skipped=len(result.skipped),
+        dry_run=dry_run,
+    )
+    return result
+
+
+def _usable(account: SocialAccount) -> str | None:
+    if account.platform != Platform.FACEBOOK:
+        return "not_facebook"
+    if not account.is_connected:
+        return "not_connected"
+    if not account.can_publish:
+        return f"permission_{account.permission_status}"
+    return None
+
+
+def _plan(
+    session: Session,
+    settings: Settings,
+    organization: Organization,
+    result: PlanResult,
+    *,
+    tz: ZoneInfo,
+    now: datetime,
+) -> None:
+    org_id = organization.id
+    min_gap = timedelta(minutes=settings.publication_min_gap_minutes)
+    not_before = now + timedelta(minutes=settings.autopilot_lead_minutes)
+
+    # ---- Pages and their free slots
+    accounts = [
+        a
+        for a in accounts_service.list_accounts_with_routing(session, org_id)
+        if a.autopilot_enabled
+    ]
+    day_start = datetime.combine(result.day, time(0), tzinfo=tz)
+    existing = publishing_service.jobs_for_planning(
+        session,
+        org_id,
+        [a.id for a in accounts],
+        start=day_start,
+        end=day_start + timedelta(days=1),
+    )
+    pages: list[SocialAccount] = []
+    free: dict[uuid.UUID, list[datetime]] = {}
+    for account in accounts:
+        taken = [j.scheduled_at for j in existing if j.social_account_id == account.id]
+        reason = _usable(account)
+        slots = (
+            []
+            if reason
+            else slot_times(
+                day=result.day,
+                tz=tz,
+                account=account,
+                taken=[t for t in taken if t is not None],
+                min_gap=min_gap,
+                not_before=not_before,
+            )
+        )
+        result.pages.append(
+            PageSummary(
+                social_account_id=account.id,
+                page_name=account.display_name,
+                usable=reason is None,
+                reason=reason,
+                daily_limit=account.daily_post_limit,
+                already_scheduled=len(taken),
+                free_slots=len(slots),
+            )
+        )
+        if reason is None and slots:
+            pages.append(account)
+            free[account.id] = slots
+    summary = {p.social_account_id: p for p in result.pages}
+
+    # ---- Candidate videos
+    assets = media_service.list_approved_finals(session, org_id)
+    linked = products_service.products_by_media(session, org_id, [a.id for a in assets])
+    placed = publishing_service.placements(session, org_id)
+    on_page = {(asset_id, page_id) for asset_id, page_id, _ in placed}
+    today_assets = {
+        asset_id
+        for asset_id, _, when in placed
+        if when is not None and when.astimezone(tz).date() == result.day
+    }
+    posts_per_asset: dict[uuid.UUID, int] = {}
+    for asset_id, _, _ in placed:
+        posts_per_asset[asset_id] = posts_per_asset.get(asset_id, 0) + 1
+
+    candidates: list[tuple[MediaAsset, Product]] = []
+    for asset in assets:
+        products = linked.get(asset.id, [])
+        if not products:
+            result.skipped.append(SkippedVideo(asset.id, asset.title, "no_product"))
+            continue
+        if len(products) > 1:
+            result.skipped.append(SkippedVideo(asset.id, asset.title, "multiple_products"))
+            continue
+        product = products[0]
+        if product.status in EXCLUDED_PRODUCT_STATUSES:
+            result.skipped.append(
+                SkippedVideo(asset.id, asset.title, "product_inactive", product.status.value)
+            )
+            continue
+        if not (product.affiliate_url or "").strip():
+            result.skipped.append(SkippedVideo(asset.id, asset.title, "no_affiliate_link"))
+            continue
+        if asset.id in today_assets:
+            result.skipped.append(SkippedVideo(asset.id, asset.title, "already_planned_today"))
+            continue
+        candidates.append((asset, product))
+
+    product_posts: dict[uuid.UUID, int] = {}
+    for asset, product in candidates:
+        product_posts[product.id] = product_posts.get(product.id, 0) + posts_per_asset.get(
+            asset.id, 0
+        )
+    # Fewer posts for the product first, then newer videos (assets come newest first).
+    candidates.sort(key=lambda pair: product_posts.get(pair[1].id, 0))
+
+    if not candidates:
+        return
+    if not pages:
+        for asset, _ in candidates:
+            result.skipped.append(SkippedVideo(asset.id, asset.title, "no_page_capacity"))
+        return
+
+    # ---- Placement
+    identity = system_identity(organization)
+    tree = taxonomy_service.load_tree(session, org_id)
+    campaign = None
+    for asset, product in candidates:
+        open_pages = [p for p in pages if free.get(p.id) and (asset.id, p.id) not in on_page]
+        if not open_pages:
+            reason = (
+                "already_on_every_page"
+                if all((asset.id, p.id) in on_page for p in pages)
+                else "no_page_capacity"
+            )
+            result.skipped.append(SkippedVideo(asset.id, asset.title, reason))
+            continue
+        klass = classification.classification_of(asset)
+        ranked = routing_engine.rank(
+            open_pages,
+            primary_id=klass.primary.category_id if klass.primary else None,
+            secondary_ids=[a.category_id for a in klass.secondary],
+            tree=tree,
+        )
+        choice = next((r for r in ranked if r.eligible), None)
+        if choice is None:
+            result.skipped.append(
+                SkippedVideo(
+                    asset.id, asset.title, "blocked_by_page_rules", ranked[0].blocking_reason
+                )
+            )
+            continue
+        page = next(p for p in open_pages if p.id == choice.account_id)
+        when = free[page.id].pop(0)
+        link = content_service.ensure_product_link(session, org_id, product, actor=ACTOR)
+        if campaign is None:
+            campaign = publishing_service.get_or_create_campaign(
+                session, org_id, week_campaign_name(result.day), identity=identity
+            )
+        try:
+            post = _create(
+                session,
+                settings,
+                identity,
+                organization,
+                campaign_id=campaign.id,
+                asset=asset,
+                product=product,
+                page=page,
+                link_id=link.id,
+                when=when,
+                day=result.day,
+            )
+        except AppError as exc:
+            free[page.id].insert(0, when)
+            result.skipped.append(
+                SkippedVideo(asset.id, asset.title, "could_not_create", exc.message[:200])
+            )
+            continue
+        on_page.add((asset.id, page.id))
+        summary[page.id].planned += 1
+        result.planned.append(post)
+
+
+def _create(
+    session: Session,
+    settings: Settings,
+    identity: Identity,
+    organization: Organization,
+    *,
+    campaign_id: uuid.UUID,
+    asset: MediaAsset,
+    product: Product,
+    page: SocialAccount,
+    link_id: uuid.UUID,
+    when: datetime,
+    day: date,
+) -> PlannedPost:
+    caption, tags = caption_for(page, product)
+    data = PublicationCreate(
+        campaign_id=campaign_id,
+        media_asset_id=asset.id,
+        social_account_id=page.id,
+        title=(product.name or asset.title)[:255],
+        caption=caption,
+        hashtags=tags,
+        link_ids=[link_id],
+        scheduled_at=when,
+        idempotency_key=f"autopilot:{day.isoformat()}:{page.id}:{asset.id}",
+    )
+    # A savepoint per post, so one failure leaves the others intact.
+    with session.begin_nested():
+        job, _created = publishing_service.create_job(
+            session, organization.id, data, identity=identity
+        )
+        job.planned_by = PlannedBy.AUTOPILOT
+        job.planned_for = day
+        session.flush()  # submit() re-reads the row with a lock; persist these first
+        job = publishing_service.submit(
+            session, organization.id, job.id, version=job.version, note=None, identity=identity
+        )
+        auto = page.auto_approve
+        if auto:
+            job = publishing_service.approve(
+                session,
+                organization.id,
+                job.id,
+                version=job.version,
+                note="fully automatic Page",
+                identity=identity,
+            )
+            job = publishing_service.schedule(
+                session,
+                organization.id,
+                job.id,
+                ScheduleRequest(version=job.version, scheduled_at=when),
+                identity=identity,
+                min_gap=timedelta(minutes=settings.publication_min_gap_minutes),
+            )
+    return PlannedPost(
+        publication_id=job.id,
+        media_asset_id=asset.id,
+        media_title=asset.title,
+        product_id=product.id,
+        product_name=product.name,
+        social_account_id=page.id,
+        page_name=page.display_name,
+        scheduled_at=when,
+        status=job.status.value,
+        auto_approved=auto,
+    )
+
+
+def as_dict(result: PlanResult) -> dict[str, Any]:
+    return {
+        "day": result.day,
+        "timezone": result.timezone,
+        "dry_run": result.dry_run,
+        "planned": [vars_(p) for p in result.planned],
+        "skipped": [vars_(s) for s in result.skipped],
+        "pages": [vars_(p) for p in result.pages],
+    }
+
+
+def vars_(obj: Any) -> dict[str, Any]:
+    return {name: getattr(obj, name) for name in obj.__slots__}
+
+
+__all__ = ["PlanResult", "as_dict", "plan_day"]
