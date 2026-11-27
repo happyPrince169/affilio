@@ -41,7 +41,6 @@ D21 = {
     "LINK_LEASE_SECONDS": ("link_lease_seconds", "60"),
     "AUTOPILOT_DAILY_PLAN_ENABLED": ("autopilot_daily_plan_enabled", "false"),
     "AUTOPILOT_PLAN_HOUR": ("autopilot_plan_hour", "6"),
-    "AUTOPILOT_TIMEZONE": ("autopilot_timezone", "Asia/Ho_Chi_Minh"),
     "AUTOPILOT_LEAD_MINUTES": ("autopilot_lead_minutes", "30"),
 }
 API_IMAGE_SERVICES = ("api", "worker", "publisher", "exporter")
@@ -204,7 +203,6 @@ def test_application_receives_operator_values(clean_env):
         ("LINK_LEASE_SECONDS", "1"),
         ("AUTOPILOT_DAILY_PLAN_ENABLED", "sometimes"),
         ("AUTOPILOT_PLAN_HOUR", "24"),
-        ("AUTOPILOT_TIMEZONE", "Mars/Olympus"),
         ("AUTOPILOT_LEAD_MINUTES", "-5"),
     ],
 )

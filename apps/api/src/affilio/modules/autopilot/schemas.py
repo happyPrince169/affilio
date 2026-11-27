@@ -5,13 +5,15 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from affilio.modules.publishing.schemas import PublicationSummary
 
 
 class PlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Local day in AUTOPILOT_TIMEZONE; today when omitted.
+    # Day in the organization's time zone; today when omitted.
     day: date | None = None
     # Compute the plan and report it without creating anything.
     dry_run: bool = False
@@ -58,3 +60,76 @@ class PlanResponse(BaseModel):
     planned: list[PlannedPostResponse]
     skipped: list[SkippedVideoResponse]
     pages: list[PageSummaryResponse]
+
+
+# ---------------------------------------------------------------------------- Today (R1.3)
+
+
+class TodayCard(BaseModel):
+    publication: PublicationSummary
+    caption: str | None
+    hashtags: list[str]
+    affiliate_url: str | None
+    product_id: uuid.UUID | None
+    product_name: str | None
+    # Waiting for review (draft or ready for review): editable and approvable.
+    pending: bool
+
+
+class TodayCounts(BaseModel):
+    to_review: int
+    approved: int
+    published: int
+    skipped: int
+    problems: int
+    link_tasks: int
+
+
+class TodayPage(BaseModel):
+    social_account_id: uuid.UUID
+    page_name: str
+    auto_approve: bool
+    daily_post_limit: int
+    posting_window_start_hour: int
+    posting_window_end_hour: int
+    usable: bool
+
+
+class TodayBoard(BaseModel):
+    day: date
+    timezone: str
+    daily_plan_enabled: bool
+    plan_hour: int
+    live_publishing_enabled: bool
+    comment_automation_enabled: bool
+    counts: TodayCounts
+    pages: list[TodayPage]
+    cards: list[TodayCard]
+
+
+class ApproveItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    version: int = Field(ge=1)
+
+
+class ApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ApproveItem] = Field(min_length=1, max_length=200)
+
+
+class ApproveResult(BaseModel):
+    id: uuid.UUID
+    ok: bool
+    status: str | None = None
+    scheduled_at: datetime | None = None
+    error: str | None = None
+
+
+class MoveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    scheduled_at: AwareDatetime

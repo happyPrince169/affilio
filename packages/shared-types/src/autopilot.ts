@@ -1,0 +1,121 @@
+import type { PublicationSummary } from "./publishing";
+
+// Mirrors apps/api/src/affilio/modules/autopilot/schemas.py (R1.2, R1.3).
+
+export interface PlanRequest {
+  /** Day in the organization's time zone (YYYY-MM-DD); today when omitted. */
+  day?: string;
+  /** Compute and report the plan without creating anything. */
+  dry_run?: boolean;
+}
+
+export interface PlannedPost {
+  publication_id: string;
+  media_asset_id: string;
+  media_title: string;
+  product_id: string;
+  product_name: string;
+  social_account_id: string;
+  page_name: string;
+  scheduled_at: string;
+  status: string;
+  auto_approved: boolean;
+}
+
+export type SkipReason =
+  | "no_product"
+  | "multiple_products"
+  | "product_inactive"
+  | "no_affiliate_link"
+  | "already_planned_today"
+  | "already_on_every_page"
+  | "no_page_capacity"
+  | "blocked_by_page_rules"
+  | "could_not_create";
+
+export interface SkippedVideo {
+  media_asset_id: string;
+  media_title: string;
+  reason: SkipReason;
+  detail: string | null;
+}
+
+export interface PagePlanSummary {
+  social_account_id: string;
+  page_name: string;
+  usable: boolean;
+  reason: string | null;
+  daily_limit: number;
+  already_scheduled: number;
+  free_slots: number;
+  planned: number;
+}
+
+export interface PlanResponse {
+  day: string;
+  timezone: string;
+  dry_run: boolean;
+  planned: PlannedPost[];
+  skipped: SkippedVideo[];
+  pages: PagePlanSummary[];
+}
+
+export interface TodayCard {
+  publication: PublicationSummary;
+  caption: string | null;
+  hashtags: string[];
+  affiliate_url: string | null;
+  product_id: string | null;
+  product_name: string | null;
+  /** Waiting for review: editable and approvable on Today. */
+  pending: boolean;
+}
+
+export interface TodayCounts {
+  to_review: number;
+  approved: number;
+  published: number;
+  skipped: number;
+  problems: number;
+  link_tasks: number;
+}
+
+export interface TodayPage {
+  social_account_id: string;
+  page_name: string;
+  auto_approve: boolean;
+  daily_post_limit: number;
+  posting_window_start_hour: number;
+  posting_window_end_hour: number;
+  usable: boolean;
+}
+
+export interface TodayBoard {
+  day: string;
+  timezone: string;
+  daily_plan_enabled: boolean;
+  plan_hour: number;
+  live_publishing_enabled: boolean;
+  comment_automation_enabled: boolean;
+  counts: TodayCounts;
+  pages: TodayPage[];
+  cards: TodayCard[];
+}
+
+export interface ApproveItem {
+  id: string;
+  version: number;
+}
+
+export interface ApproveResult {
+  id: string;
+  ok: boolean;
+  status: string | null;
+  scheduled_at: string | null;
+  error: string | null;
+}
+
+export interface MoveRequest {
+  version: number;
+  scheduled_at: string;
+}

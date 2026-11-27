@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Select, func, select
@@ -28,6 +28,7 @@ from affilio.core.enums import (
     HandoffStatus,
     MediaAssetKind,
     MediaAssetStatus,
+    PlannedBy,
     Platform,
     PublicationAttemptStatus,
     PublicationStatus,
@@ -2345,3 +2346,69 @@ def placements(
             )
         )
     ]
+
+
+def autopilot_jobs(session: Session, organization_id: uuid.UUID, day: date) -> list[PublicationJob]:
+    """Publications the autopilot planned for a day, in posting order (R1.3 Today board)."""
+    return list(
+        session.scalars(
+            _job_query()
+            .where(
+                PublicationJob.organization_id == organization_id,
+                PublicationJob.planned_by == PlannedBy.AUTOPILOT,
+                PublicationJob.planned_for == day,
+            )
+            .order_by(PublicationJob.scheduled_at.asc().nulls_last(), PublicationJob.created_at)
+        )
+    )
+
+
+def set_proposed_time(
+    session: Session,
+    organization_id: uuid.UUID,
+    job_id: uuid.UUID,
+    *,
+    version: int,
+    when: datetime,
+    min_gap: timedelta,
+    identity: Identity,
+) -> PublicationJob:
+    """Move a not-yet-approved post to another time (R1.3). Approved posts use `schedule`."""
+    job = _lock_job(session, organization_id, job_id, expected_version=version)
+    if job.status not in (PublicationStatus.DRAFT, PublicationStatus.READY_FOR_REVIEW):
+        raise InvalidPublicationTransitionError(
+            "Only posts waiting for review can be moved here; reschedule approved posts instead",
+            details={"status": job.status.value},
+        )
+    _assert_schedulable(when)
+    conflicts = find_conflicts(
+        session,
+        organization_id,
+        account_id=job.social_account_id,
+        when=when,
+        gap=min_gap,
+        exclude_id=job.id,
+    )
+    if conflicts:
+        raise ScheduleConflictError(
+            "Another publication for this Page is within "
+            f"{int(min_gap.total_seconds() // 60)} minutes",
+            details={"conflicts": [str(c.id) for c in conflicts]},
+        )
+    previous = job.scheduled_at
+    job.scheduled_at = when
+    _bump(job)
+    record_audit(
+        session,
+        organization_id=organization_id,
+        identity=identity,
+        action="publication.time_proposed",
+        entity_type="publication_job",
+        entity_id=job.id,
+        data={
+            "from": previous.isoformat() if previous else None,
+            "to": when.isoformat(),
+        },
+    )
+    session.flush()
+    return job

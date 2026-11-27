@@ -1,0 +1,37 @@
+import type { PlanResponse } from "@affilio/shared-types";
+import { describe, expect, it } from "vitest";
+
+import { formatTime, groupSkips, localDay } from "@/components/autopilot/today-board";
+
+describe("localDay", () => {
+  it("returns the day in the given time zone and shifts it", () => {
+    const late = new Date("2026-11-27T20:30:00Z"); // 03:30 on the 28th in Hanoi
+    expect(localDay(late, "Asia/Ho_Chi_Minh")).toBe("2026-11-28");
+    expect(localDay(late, "UTC")).toBe("2026-11-27");
+    expect(localDay(late, "Asia/Ho_Chi_Minh", 1)).toBe("2026-11-29");
+    expect(localDay(new Date("2026-12-31T20:00:00Z"), "Asia/Ho_Chi_Minh", 1)).toBe("2027-01-02");
+  });
+});
+
+describe("formatTime", () => {
+  it("shows the time in the organization's zone", () => {
+    expect(formatTime("2026-11-28T01:00:00Z", "Asia/Ho_Chi_Minh")).toBe("08:00");
+    expect(formatTime(null, "UTC")).toBe("no time");
+  });
+});
+
+describe("groupSkips", () => {
+  it("groups skipped videos by reason, largest first", () => {
+    const plan = {
+      skipped: [
+        { media_asset_id: "1", media_title: "A", reason: "no_product", detail: null },
+        { media_asset_id: "2", media_title: "B", reason: "no_affiliate_link", detail: null },
+        { media_asset_id: "3", media_title: "C", reason: "no_product", detail: null },
+      ],
+    } as unknown as PlanResponse;
+    expect(groupSkips(plan)).toEqual([
+      { reason: "no_product", titles: ["A", "C"] },
+      { reason: "no_affiliate_link", titles: ["B"] },
+    ]);
+  });
+});

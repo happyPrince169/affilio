@@ -1,5 +1,6 @@
 import {
   Bot,
+  CalendarCheck,
   ChartColumn,
   Clapperboard,
   ClipboardList,
@@ -28,6 +29,14 @@ export interface NavItem {
 }
 
 export const mainNavigation: NavItem[] = [
+  {
+    title: "Today",
+    href: "/today",
+    icon: CalendarCheck,
+    description: "The day's planned posts: check them and approve them all at once.",
+    milestone: "M3",
+    available: true,
+  },
   {
     title: "Dashboard",
     href: "/",

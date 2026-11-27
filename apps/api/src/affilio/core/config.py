@@ -15,7 +15,6 @@ import ipaddress
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -234,12 +233,12 @@ class Settings(BaseSettings):
     # never more than one resend, and only after read-backs
     link_max_comment_sends: int = Field(default=2, ge=1, le=2)
     link_lease_seconds: int = Field(default=60, ge=10, le=600)
-    # R1 autopilot planner. The daily run is OFF by default; an admin can still plan on demand.
+    # R1 autopilot planner, in the organization's time zone (Settings). The daily run is OFF by
+    # default; an admin can still plan on demand.
     # It only prepares posts for review (or, on Pages set to fully automatic, schedules them);
     # publishing itself still needs the live flags and the Page's autopilot switch.
     autopilot_daily_plan_enabled: bool = False
     autopilot_plan_hour: int = Field(default=6, ge=0, le=23)
-    autopilot_timezone: str = "Asia/Ho_Chi_Minh"
     autopilot_lead_minutes: int = Field(default=30, ge=0, le=720)
 
     @field_validator("meta_comment_required_scopes", "meta_comment_oauth_scopes")
@@ -263,16 +262,6 @@ class Settings(BaseSettings):
             )
             raise ValueError(msg)
         return self
-
-    @field_validator("autopilot_timezone")
-    @classmethod
-    def _autopilot_timezone(cls, value: str) -> str:
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            msg = f"AUTOPILOT_TIMEZONE must be an IANA time zone (Asia/Ho_Chi_Minh), got {value!r}"
-            raise ValueError(msg) from exc
-        return value
 
     @field_validator("link_verify_delays_seconds")
     @classmethod

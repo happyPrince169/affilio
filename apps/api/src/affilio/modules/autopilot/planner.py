@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import structlog
 from sqlalchemy.orm import Session
@@ -79,6 +79,14 @@ class AutopilotIdentity(Identity):
     @property
     def label(self) -> str:
         return ACTOR
+
+
+def organization_zone(organization: Organization) -> ZoneInfo:
+    """The organization's own time zone (Settings); UTC if it is somehow not a valid zone."""
+    try:
+        return ZoneInfo(organization.timezone or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
 
 
 def system_identity(organization: Organization) -> Identity:
@@ -239,10 +247,10 @@ def plan_day(
     now: datetime | None = None,
     dry_run: bool = False,
 ) -> PlanResult:
-    tz = ZoneInfo(settings.autopilot_timezone)
+    tz = organization_zone(organization)
     now = now or datetime.now(tz)
     day = day or now.astimezone(tz).date()
-    result = PlanResult(day=day, timezone=settings.autopilot_timezone, dry_run=dry_run)
+    result = PlanResult(day=day, timezone=tz.key, dry_run=dry_run)
     savepoint = session.begin_nested()
     try:
         _plan(session, settings, organization, result, tz=tz, now=now)

@@ -1,6 +1,6 @@
 # R1 — Autopilot: one simple workflow
 
-- **Status:** In progress. R1.1 and R1.2 implemented locally (not deployed); R1.3–R1.5 not
+- **Status:** In progress. R1.1–R1.3 implemented locally (not deployed); R1.4–R1.5 not
   started.
 - **Date:** 2026-11-27
 - **Depends on:** D2.1 / D2.2B.1 (deployed). The paused single-Page live test must pass before
@@ -198,8 +198,29 @@ Each step is committed and verified separately.
   product name, price, "Link sản phẩm ở bình luận đầu tiên 👇 (link tiếp thị liên kết)").
   Fully automatic Pages are approved (as "autopilot") and scheduled at once. Every skipped video
   is reported with a reason. Running twice adds nothing.
-- **Daily run** from the publisher worker at `AUTOPILOT_PLAN_HOUR` in `AUTOPILOT_TIMEZONE`,
-  only when `AUTOPILOT_DAILY_PLAN_ENABLED=true` (default false). All four settings pass through
+- **Daily run** from the publisher worker at `AUTOPILOT_PLAN_HOUR` in the organization's time zone (Settings),
+  only when `AUTOPILOT_DAILY_PLAN_ENABLED=true` (default false). The settings pass through
   the Synology compose file.
 - Not yet: the Today screen with approve-all (R1.3); media readiness is checked when the engine
   uploads, not when planning.
+
+### R1.3 — done (local)
+
+- **Today** (`/today`, first item in the menu): the day's autopilot posts as cards (video
+  thumbnail, time, Page, status, product, affiliate link, caption, hashtags), switchable between
+  today and tomorrow in the organization's time zone.
+- **Approve all** (admin): approves and schedules the posts the page showed, by id and version,
+  each on its own. A post edited after the page loaded is refused, not approved blindly. A post
+  whose planned time has passed moves to the next free time in its Page's window; if none is
+  left today, that card reports it.
+- On each waiting card: edit the caption (the post returns to draft and is still approved by
+  Approve all), change the time (refused within the minimum gap of an approved post), skip
+  (cancels it), open the full publication.
+- **Plan now** (admin) runs the planner for the shown day and lists unused videos by reason.
+- Notices when no Page has autopilot on, when live publishing is off, and when the daily run is
+  off. Counts link to the link tasks when something needs attention.
+- The planner now uses the organization's time zone (Settings) instead of a separate
+  `AUTOPILOT_TIMEZONE`, which was removed before it was ever deployed. Organizations created
+  before timezones were set default to UTC: set Asia/Ho_Chi_Minh in Settings.
+- API: `GET /autopilot/today`, `POST /autopilot/today/approve`,
+  `POST /autopilot/today/{id}/time`.

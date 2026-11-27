@@ -19,3 +19,4 @@ export * from "./content";
 export * from "./publishing";
 export * from "./taxonomy";
 export * from "./routing";
+export * from "./autopilot";
