@@ -1,0 +1,164 @@
+# R1 — Autopilot: one simple workflow
+
+- **Status:** Proposed (spec only; nothing implemented)
+- **Date:** 2026-11-27
+- **Depends on:** D2.1 / D2.2B.1 (deployed). The paused single-Page live test must pass before
+  autopilot is allowed to publish in production.
+- **Unlocks:** R2 (exceptions inbox and notifications), R3 (Claude-written captions, product
+  selection, commission tracking)
+
+## 1. Why
+
+AFFILIO has many modules but no single path from "a product arrived" to "a post is live with its
+link". Publishing one Reel today takes: create an affiliate link, create a campaign, open the
+composer, pick a video, pick Pages, write a caption per Page, submit, approve, start, and watch.
+Each step is a separate screen. The operator becomes the workflow.
+
+R1 makes AFFILIO run the workflow and leaves the operator three jobs: tag each finished video with
+the product it shows, approve the day's posts with one tap, and handle exceptions.
+
+## 2. Decisions (operator, 2026-11-27)
+
+| Question | Decision |
+| --- | --- |
+| Rework approach | Refocus the existing app; keep what works, hide what is not needed |
+| Kept in the core flow | Buying product samples (procurement); campaigns |
+| Hidden from the main flow (not deleted) | Production job planning; commission tracking (until Shopee reports exist, see M4A.0) |
+| Approval | One-tap daily review; a Page can be switched to fully automatic later |
+| Live test | Paused; resumes with the new flow |
+
+## 3. The workflow after R1
+
+| # | Who | What |
+| --- | --- | --- |
+| 1 | AffiScout | Sends products with their official Shopee affiliate links (exists) |
+| 2 | Operator, optional | Buys a sample (Purchases, unchanged) |
+| 3 | Editor | Uploads the finished video and picks the product it shows (one field) |
+| 4 | AFFILIO | Every day: plans posts, writes captions, picks Pages and times, prepares the link |
+| 5 | Operator | Opens **Today**, reviews the cards, taps **Approve all** (or skips some) |
+| 6 | AFFILIO | Publishes each Reel on time, posts the link as the first comment, reads it back |
+| 7 | Operator | Only when something fails: fixes it from **Exceptions** |
+
+## 4. What AFFILIO does automatically
+
+### 4.1 Links from products
+
+A product's `affiliate_url` becomes its `AffiliateLink` automatically (linked to the product).
+No manual "add link" step. A product without an affiliate URL is never planned.
+
+### 4.2 The daily planner
+
+Runs once a day (and on demand). For each **candidate**:
+
+- an approved final video (`handoff_status = approved`), passing the Reel media check;
+- linked to exactly one product (`ProductMediaLink`); that product has an affiliate link and is
+  not `archived` or `paused`;
+- not yet published or planned on the Page being considered.
+
+It chooses Pages with the existing channel routing rules (category match), limited to Pages with
+**autopilot on**, and respects per Page:
+
+- a daily post limit (default 3; never above Meta's 30 API Reels per 24 h);
+- the existing minimum gap between posts (`PUBLICATION_MIN_GAP_MINUTES`);
+- posting windows (default 08:00–22:00 local).
+
+Order: products with fewer posts first, then newer videos. A video is not placed on two Pages the
+same day.
+
+### 4.3 Campaigns
+
+Kept, but automatic: the planner files its posts into a campaign per week ("Autopilot 2026-W48").
+The operator can still create campaigns by hand; nothing requires it.
+
+### 4.4 Captions
+
+R1 uses templates per Page, filled from the product: name, short benefits from the product
+record, hashtags from its category, and the fixed line "Link sản phẩm ở bình luận đầu tiên 👇
+(link tiếp thị liên kết)". Each Page has its own template so captions differ between Pages. The
+operator can edit any caption on its card before approving. Claude-written captions are R3.
+
+### 4.5 Approval and scheduling
+
+The planner creates publications already submitted for review, each with a proposed time.
+**Approve all** approves and schedules every card in one action, through the existing approval
+snapshot (so the link plan is frozen exactly as today). From then on the existing engine releases
+each post at its time, publishes it through the API and posts the comment (D2.1).
+
+A Page marked **fully automatic** skips the review: its posts are approved and scheduled when
+planned. Off by default.
+
+### 4.6 Safety
+
+- **Autopilot switch per Page.** Only Pages with autopilot on can be planned or published by the
+  engine. This is the per-Page allowlist proposed in D2.2C, so the global live flags can stay on.
+- Nothing posts without an approved snapshot, as today.
+- The planner never changes a post the operator edited or skipped.
+- Pausing a Page, or the whole autopilot, stops all its unpublished posts.
+
+## 5. Screens
+
+| Screen | Change |
+| --- | --- |
+| **Today** (new, home) | The day's planned posts as cards: video thumbnail, product, Page, time, caption, link. **Approve all**, skip, edit caption, move time. Counts: planned, published today, exceptions |
+| **Exceptions** (new) | One list for everything that needs a person: link tasks, failed or uncertain publications, Pages that lost permissions. Replaces hunting across Queue, Link tasks and Accounts |
+| **Products** | Shows each product's link and how many videos and posts it has |
+| **Videos** (Content Library) | Upload and finished-video views get a **Product** field |
+| **Pages** (Accounts) | Per Page: autopilot on/off, fully automatic on/off, daily limit, caption template, posting window |
+| Purchases, Campaigns | Unchanged |
+| Composer, Queue, Calendar, Link tasks, Links | Kept under **Distribution → Advanced**; not needed day to day |
+| Production, Production report | Moved under **More** |
+| Analytics, AI Assistant placeholders | Removed from navigation until they do something |
+
+Main navigation after R1: **Today · Exceptions · Products · Videos · Pages · Purchases ·
+Campaigns · More**.
+
+## 6. Data changes (expected)
+
+- `social_accounts`: `autopilot_enabled`, `auto_approve`, `daily_post_limit`,
+  `posting_window_start`, `posting_window_end`, `caption_template`.
+- `publication_jobs`: `planned_by` (`autopilot` or a user), `planned_for` (the planning day).
+- Upload/finished video → product: uses the existing `product_media_links`.
+- One Alembic migration with a working downgrade; existing rows keep autopilot **off**.
+
+## 7. Acceptance criteria
+
+1. An approved final linked to a product with an affiliate URL, and one Page with autopilot on,
+   produce a card on **Today** without any manual step.
+2. **Approve all** schedules every card; at the scheduled time the engine publishes and the link
+   delivery completes (mock provider in tests; live after the paused test passes).
+3. A Page with autopilot off never receives a planned or published post, even with the global
+   live flags on.
+4. Daily limits, minimum gap and posting windows are never exceeded.
+5. A video without a product, or a product without an affiliate URL, is never planned; the reason
+   is visible on the video.
+6. Every failure appears on **Exceptions** with what to do next.
+7. Existing publications, campaigns and Pages behave exactly as before.
+8. Tests: planner selection, limits, windows, approve-all, autopilot switch isolation, migration
+   round trip; full regression, typecheck, lint, build.
+
+## 8. Out of scope for R1
+
+Notifications outside AFFILIO (R2), Claude-written captions and product selection (R3), Shopee
+commission import (M4A, blocked on report files), other platforms, deleting any module.
+
+## 9. Risks
+
+- **Honest matching depends on the video's product tag.** The planner trusts it; a wrong tag
+  posts a wrong link. Mitigation: the product is shown on every card.
+- **Repeated affiliate links across Pages** may draw Meta's spam enforcement. Mitigation: low
+  default limits, one Page per video per day, unique captions, stop on policy errors.
+- **No notifications in R1.** Exceptions are visible only in AFFILIO until R2.
+- **Unproven live path.** Autopilot must not publish in production before the paused live test
+  passes.
+
+## 10. Plan
+
+| Step | Content |
+| --- | --- |
+| R1.1 | Data model and migration; Page autopilot settings UI; video → product field |
+| R1.2 | Automatic affiliate links from products; planner service with limits and windows |
+| R1.3 | **Today** screen with approve-all; weekly auto-campaigns |
+| R1.4 | **Exceptions** screen; navigation simplification |
+| R1.5 | Tests, docs, deployment readiness |
+
+Each step is committed and verified separately.
