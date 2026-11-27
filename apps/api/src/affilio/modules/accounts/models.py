@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -65,6 +66,15 @@ class SocialAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="uq_social_accounts_org_platform_external_id",
         ),
         Index("ix_social_accounts_organization_id_platform", "organization_id", "platform"),
+        CheckConstraint("daily_post_limit BETWEEN 1 AND 30", name="daily_post_limit_range"),
+        CheckConstraint(
+            "posting_window_start_hour >= 0 AND posting_window_end_hour <= 24 "
+            "AND posting_window_start_hour < posting_window_end_hour",
+            name="posting_window_order",
+        ),
+        CheckConstraint(
+            "NOT auto_approve OR autopilot_enabled", name="auto_approve_needs_autopilot"
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -140,6 +150,24 @@ class SocialAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     pin_if_supported: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true()
     )
+    # R1 autopilot. Off by default; only an admin switches a Page on.
+    autopilot_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    # Publish planned posts without the daily review. Requires autopilot_enabled.
+    auto_approve: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    daily_post_limit: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3, server_default=text("3")
+    )
+    posting_window_start_hour: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=8, server_default=text("8")
+    )
+    posting_window_end_hour: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=22, server_default=text("22")
+    )
+    caption_template: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     organization: Mapped[Organization] = relationship(back_populates="social_accounts")
     connection: Mapped[PlatformConnection | None] = relationship(back_populates="accounts")

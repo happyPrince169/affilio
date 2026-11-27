@@ -540,3 +540,12 @@ publication_link_deliveries (at most one per publication; UNIQUE job_id)
 Existing rows are untouched: accounts take the defaults, jobs keep NULL overrides, and
 snapshots keep a NULL plan, so a publication approved before this revision never opens a
 delivery. The downgrade drops the table and the five columns.
+
+## Autopilot settings (migration `0022_autopilot_settings`)
+
+R1.1 (`docs/milestones/R1-autopilot.md`). `social_accounts` gains `autopilot_enabled` (false),
+`auto_approve` (false), `daily_post_limit` (3, CHECK 1–30), `posting_window_start_hour` (8) and
+`posting_window_end_hour` (22) with CHECK start < end within 0–24, `caption_template` (NULL), and
+CHECK `NOT auto_approve OR autopilot_enabled`. `publication_jobs` gains `planned_by` (NULL or
+`autopilot`) and `planned_for` (date) with a partial index on (social_account_id, planned_for).
+Existing rows: autopilot off, planning fields NULL. The downgrade drops all of them.

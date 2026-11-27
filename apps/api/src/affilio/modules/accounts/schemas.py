@@ -21,6 +21,7 @@ from affilio.core.enums import (
     SocialAccountStatus,
     SocialAccountType,
 )
+from affilio.modules.accounts import autopilot
 from affilio.modules.products.urls import validate_http_url
 from affilio.modules.taxonomy.schemas import CategoryRef
 
@@ -77,6 +78,21 @@ class SocialAccountUpdate(_AccountFieldRules):
     # D2.1: this Page's defaults for affiliate-link delivery.
     link_placement: LinkPlacement | None = None
     pin_if_supported: bool | None = None
+    # R1 autopilot (admin). Omitted fields are left as they are.
+    autopilot_enabled: bool | None = None
+    auto_approve: bool | None = None
+    daily_post_limit: int | None = Field(default=None, ge=1, le=autopilot.MAX_DAILY_POST_LIMIT)
+    posting_window_start_hour: int | None = Field(default=None, ge=0, le=23)
+    posting_window_end_hour: int | None = Field(default=None, ge=1, le=24)
+    caption_template: str | None = Field(
+        default=None, max_length=autopilot.MAX_CAPTION_TEMPLATE_CHARS
+    )
+
+    @field_validator("caption_template")
+    @classmethod
+    def _template(cls, value: str | None) -> str | None:
+        value = (value or "").strip() or None
+        return autopilot.validate_caption_template(value) if value else None
 
 
 class SocialAccountStatusChange(BaseModel):
@@ -111,6 +127,12 @@ class SocialAccountResponse(AccountModel):
     page_tasks: list[str] | None = None
     link_placement: LinkPlacement = LinkPlacement.FIRST_COMMENT
     pin_if_supported: bool = True
+    autopilot_enabled: bool = False
+    auto_approve: bool = False
+    daily_post_limit: int = autopilot.DEFAULT_DAILY_POST_LIMIT
+    posting_window_start_hour: int = autopilot.DEFAULT_WINDOW_START_HOUR
+    posting_window_end_hour: int = autopilot.DEFAULT_WINDOW_END_HOUR
+    caption_template: str | None = None
     is_mock: bool = False
     can_publish: bool = False
     # D2.2B.1: comment automation, independent of publishing.

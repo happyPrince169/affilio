@@ -362,6 +362,12 @@ class LinkExceptionKind(StrEnum):
     RECONCILIATION_REQUIRED = "reconciliation_required"
 
 
+class PlannedBy(StrEnum):
+    """Who put a publication on the schedule (R1). NULL on rows created by a person."""
+
+    AUTOPILOT = "autopilot"
+
+
 class CommentTargetStrategy(StrEnum):
     """Which provider object receives the comment. Not interchangeable; unverified live."""
 

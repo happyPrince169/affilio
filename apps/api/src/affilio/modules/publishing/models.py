@@ -35,6 +35,7 @@ from affilio.core.enums import (
     LinkExceptionKind,
     LinkPlacement,
     PinStatus,
+    PlannedBy,
     Platform,
     PublicationAttemptStatus,
     PublicationStatus,
@@ -154,6 +155,12 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "scheduled_at",
         ),
         Index("ix_publication_jobs_media_asset_id", "media_asset_id"),
+        Index(
+            "ix_publication_jobs_social_account_id_planned_for",
+            "social_account_id",
+            "planned_for",
+            postgresql_where=text("planned_for IS NOT NULL"),
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -229,6 +236,11 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     overdue_review_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # R1: set when the autopilot planner created the publication, with the day it planned for.
+    planned_by: Mapped[PlannedBy | None] = mapped_column(
+        str_enum(PlannedBy, "planned_by"), nullable=True
+    )
+    planned_for: Mapped[date | None] = mapped_column(Date, nullable=True)
     # D2.1 per-publication overrides of the Page's link defaults (NULL = use the Page's).
     link_placement: Mapped[LinkPlacement | None] = mapped_column(
         str_enum(LinkPlacement, "link_placement"), nullable=True

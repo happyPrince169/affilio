@@ -45,6 +45,14 @@ export interface SocialAccount {
   is_mock: boolean;
   can_publish: boolean;
   permission_status: PermissionStatus;
+  /** R1 autopilot. Off by default; admins switch it on per Page. */
+  autopilot_enabled: boolean;
+  /** Publish planned posts without the daily review (requires autopilot). */
+  auto_approve: boolean;
+  daily_post_limit: number;
+  posting_window_start_hour: number;
+  posting_window_end_hour: number;
+  caption_template: string | null;
   /** D2.2B.1: comment automation, independent of publishing. */
   can_comment: boolean;
   comment_permission_status: CommentPermissionStatus;
@@ -73,6 +81,12 @@ export interface SocialAccountUpdate {
   notes?: string | null;
   link_placement?: "caption" | "first_comment" | "both";
   pin_if_supported?: boolean;
+  autopilot_enabled?: boolean;
+  auto_approve?: boolean;
+  daily_post_limit?: number;
+  posting_window_start_hour?: number;
+  posting_window_end_hour?: number;
+  caption_template?: string | null;
 }
 
 export interface SocialAccountStatusChange {

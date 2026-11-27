@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session, selectinload
 from affilio.core.config import get_settings
 from affilio.core.enums import Platform, SocialAccountSource, SocialAccountStatus
 from affilio.core.errors import ConflictError, NotFoundError
-from affilio.modules.accounts import permissions
+from affilio.modules.accounts import autopilot, permissions
+from affilio.modules.accounts.errors import AutopilotSettingsError
 from affilio.modules.accounts.models import ChannelCategoryRule, ChannelProfile, SocialAccount
 from affilio.modules.accounts.schemas import (
     ChannelCategoryRuleResponse,
@@ -79,6 +80,12 @@ def to_response(account: SocialAccount) -> SocialAccountResponse:
         page_tasks=list(account.page_tasks) if account.page_tasks is not None else None,
         link_placement=account.link_placement,
         pin_if_supported=account.pin_if_supported,
+        autopilot_enabled=account.autopilot_enabled,
+        auto_approve=account.auto_approve,
+        daily_post_limit=account.daily_post_limit,
+        posting_window_start_hour=account.posting_window_start_hour,
+        posting_window_end_hour=account.posting_window_end_hour,
+        caption_template=account.caption_template,
         is_mock=account.is_mock,
         can_publish=account.can_publish,
         permission_status=account.permission_status,
@@ -158,12 +165,39 @@ def update_account(
     session: Session, organization_id: uuid.UUID, account_id: uuid.UUID, data: SocialAccountUpdate
 ) -> SocialAccount:
     account = get_account(session, organization_id, account_id)
-    for key, value in data.model_dump(exclude_unset=True).items():
-        if key in ("link_placement", "pin_if_supported") and value is None:
-            continue  # the Page always has a default; null means "leave as is"
+    always_set = (
+        "link_placement",
+        "pin_if_supported",
+        "autopilot_enabled",
+        "auto_approve",
+        "daily_post_limit",
+        "posting_window_start_hour",
+        "posting_window_end_hour",
+    )
+    changes = data.model_dump(exclude_unset=True)
+    for key, value in changes.items():
+        if key in always_set and value is None:
+            continue  # these always have a value; null means "leave as is"
         setattr(account, key, value)
+    if changes.get("autopilot_enabled") is False and "auto_approve" not in changes:
+        account.auto_approve = False  # switching autopilot off also ends automatic approval
+    _check_autopilot(account)
     session.flush()
     return account
+
+
+def _check_autopilot(account: SocialAccount) -> None:
+    """Rules that span fields, checked on the merged result so partial updates are safe."""
+    try:
+        autopilot.validate_window(
+            account.posting_window_start_hour, account.posting_window_end_hour
+        )
+    except ValueError as exc:
+        raise AutopilotSettingsError(str(exc)) from exc
+    if account.auto_approve and not account.autopilot_enabled:
+        raise AutopilotSettingsError("Fully automatic needs autopilot switched on")
+    if account.autopilot_enabled and account.platform != Platform.FACEBOOK:
+        raise AutopilotSettingsError("Autopilot is available for Facebook Pages only")
 
 
 def change_status(

@@ -1,6 +1,6 @@
 # R1 — Autopilot: one simple workflow
 
-- **Status:** Proposed (spec only; nothing implemented)
+- **Status:** In progress. R1.1 implemented locally (not deployed); R1.2–R1.5 not started.
 - **Date:** 2026-11-27
 - **Depends on:** D2.1 / D2.2B.1 (deployed). The paused single-Page live test must pass before
   autopilot is allowed to publish in production.
@@ -162,3 +162,19 @@ commission import (M4A, blocked on report files), other platforms, deleting any 
 | R1.5 | Tests, docs, deployment readiness |
 
 Each step is committed and verified separately.
+
+### R1.1 — done (local)
+
+- Migration `0022_autopilot_settings`: per-Page `autopilot_enabled`, `auto_approve`,
+  `daily_post_limit` (1–30, default 3), posting window hours (default 8–22), `caption_template`;
+  `publication_jobs.planned_by` / `planned_for`. Database CHECKs enforce the limit range, the
+  window order and "fully automatic needs autopilot". Every existing Page starts with autopilot
+  off.
+- `PATCH /accounts/{id}` (admin, audited) accepts the settings; partial updates are merged and
+  checked as a whole. Switching autopilot off also ends fully automatic. Facebook Pages only.
+  Caption templates accept `{product_name}`, `{price}`, `{category}`, `{hashtags}`.
+- Accounts page: an **Autopilot** button per Facebook Page and an "autopilot:" badge.
+- Video page: **Product in this video** — pick the product by search, remove it, and a hint
+  explaining whether autopilot can use the video.
+- Not yet: the product field on the upload screen (videos are linked on their page after
+  upload); the per-Page publishing allowlist (R1.2, with the planner).

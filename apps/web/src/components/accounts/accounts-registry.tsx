@@ -25,6 +25,7 @@ import {
   ConnectionConfigNotice,
 } from "@/components/accounts/connect-facebook-button";
 import { ConnectionsPanel } from "@/components/accounts/connections-panel";
+import { AutopilotSettingsDialog } from "@/components/accounts/autopilot-settings-dialog";
 import { RegisterAccountDialog } from "@/components/accounts/register-account-dialog";
 import { useAuth } from "@/components/auth/auth-provider";
 import { PageHeader } from "@/components/layout/page-header";
@@ -192,6 +193,23 @@ function AccountCard({ account, mock }: { account: SocialAccount; mock: boolean 
               permissions: {PERMISSION_LABELS[account.permission_status]}
             </Badge>
           ) : null}
+          {account.platform === "facebook" ? (
+            <Badge
+              variant={account.autopilot_enabled ? "default" : "outline"}
+              title={
+                account.autopilot_enabled
+                  ? `${account.daily_post_limit}/day, ${account.posting_window_start_hour}:00–${account.posting_window_end_hour}:00`
+                  : "AFFILIO does not plan posts for this Page"
+              }
+            >
+              autopilot:{" "}
+              {account.autopilot_enabled
+                ? account.auto_approve
+                  ? "fully automatic"
+                  : "on, daily review"
+                : "off"}
+            </Badge>
+          ) : null}
           {oauth && account.platform === "facebook" ? (
             <Badge
               variant="outline"
@@ -234,6 +252,9 @@ function AccountCard({ account, mock }: { account: SocialAccount; mock: boolean 
             ) : null}
             {can("manage_accounts") ? (
               <>
+                {account.platform === "facebook" ? (
+                  <AutopilotSettingsDialog account={account} />
+                ) : null}
                 {connected ? (
                   <Button
                     variant="outline"
