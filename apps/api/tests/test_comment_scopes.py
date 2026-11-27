@@ -359,3 +359,33 @@ def test_permission_verdict_order():
     assert permissions.comment_permission(s, Acct()).status == "unknown"
     Acct.page_tasks = ["CREATE_CONTENT", "MODERATE"]
     assert permissions.comment_permission(s, Acct()).ok
+
+
+@pytestmark_db
+def test_permission_failures_never_loop(api, db_session, organization, media_dirs):
+    """Worker ticks never resend after a permission failure, and an operator retry costs at
+    most one call, or none when the pre-check already knows the permission is missing."""
+    # 1. The grant looks complete, but Meta refuses (e.g. a grant limited to other Pages).
+    _, account = _connect_alpha(api, "success")
+    job = _publish(api, db_session, organization, media_dirs, account["id"])
+    MockMetaProvider.script_fault(ALPHA, "comment_permission_denied")
+    _run_links()
+    first = _delivery(db_session, job["id"])
+    assert first.link_status == "link_incomplete" and first.failure_code == "permission_denied"
+    assert MockMetaProvider.comment_calls(first.reel_video_id) == 1
+    for _ in range(5):  # the worker keeps ticking
+        assert link_delivery.run_due(get_session_factory(), get_settings(), worker_id="w") == 0
+    assert MockMetaProvider.comment_calls(first.reel_video_id) == 1
+
+    # 2. The scope is missing: retries by an operator make no call at all.
+    row = db_session.get(SocialAccount, uuid.UUID(account["id"]))
+    row.connection.granted_scopes = PUBLISHING
+    db_session.commit()
+    path = f"/api/v1/publishing/link-deliveries/{first.id}/retry"
+    for _ in range(3):
+        assert api.post(path, json={}).status_code == 200
+        _run_links()
+        again = _delivery(db_session, job["id"])
+        assert again.link_status == "link_incomplete"
+        assert again.failure_code == "permission_missing"
+    assert MockMetaProvider.comment_calls(first.reel_video_id) == 1  # still only the first
