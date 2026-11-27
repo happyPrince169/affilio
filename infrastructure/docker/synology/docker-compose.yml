@@ -73,6 +73,11 @@ x-api-env: &api-env
   META_COMMENT_AUTOMATION_ENABLED: ${META_COMMENT_AUTOMATION_ENABLED:-false}
   META_COMMENT_TARGET_STRATEGY: ${META_COMMENT_TARGET_STRATEGY:-video_id}
   META_COMMENT_REQUIRED_SCOPES: ${META_COMMENT_REQUIRED_SCOPES:-pages_manage_engagement}
+  # Comment permissions are optional per Page and never block publishing (D2.2B.1). Asked for
+  # at standard Facebook Login only when META_COMMENT_REQUEST_ON_LOGIN=true; turn it on only
+  # after the Meta app has the permission, or the login fails. Ignored with META_LOGIN_CONFIG_ID.
+  META_COMMENT_OAUTH_SCOPES: ${META_COMMENT_OAUTH_SCOPES:-pages_manage_engagement,pages_read_user_content}
+  META_COMMENT_REQUEST_ON_LOGIN: ${META_COMMENT_REQUEST_ON_LOGIN:-false}
   LINK_AUTOMATION_BUDGET_SECONDS: ${LINK_AUTOMATION_BUDGET_SECONDS:-300}
   LINK_TASK_SLA_SECONDS: ${LINK_TASK_SLA_SECONDS:-900}
   LINK_VERIFY_DELAYS_SECONDS: ${LINK_VERIFY_DELAYS_SECONDS:-5,15,45,120}

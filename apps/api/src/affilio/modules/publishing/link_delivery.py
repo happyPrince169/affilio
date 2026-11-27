@@ -43,7 +43,7 @@ from affilio.core.enums import (
     Platform,
 )
 from affilio.core.redaction import redact_message
-from affilio.modules.accounts import vault
+from affilio.modules.accounts import permissions, vault
 from affilio.modules.accounts.crypto import CredentialUndecryptableError, CredentialVaultError
 from affilio.modules.accounts.models import SocialAccount
 from affilio.modules.accounts.providers import get_provider
@@ -372,14 +372,6 @@ def _page_token(session: Session, settings: Settings, delivery: PublicationLinkD
     account: SocialAccount = delivery.social_account
     if account.connection is None or not account.external_account_id:
         raise _StopError(K.PERMISSION_FAILURE, "account_not_connected", "The Page is not connected")
-    required = set(settings.meta_comment_required_scopes)
-    missing = sorted(required - set(account.connection.granted_scopes or []))
-    if missing:
-        raise _StopError(
-            K.PERMISSION_FAILURE,
-            "permission_missing",
-            f"The Page connection lacks {', '.join(missing)}; reconnect with this permission",
-        )
     credential = vault.active_credential(
         session,
         connection=account.connection,
@@ -392,6 +384,39 @@ def _page_token(session: Session, settings: Settings, delivery: PublicationLinkD
         return vault.open_token(vault.ensure_vault(settings), credential)
     except (CredentialVaultError, CredentialUndecryptableError) as exc:
         raise _StopError(K.PERMISSION_FAILURE, "credential_unavailable", exc.message) from exc
+
+
+# Comment permission verdicts -> (failure code, operator-facing reason). Nothing is sent when
+# any of these applies; the Reel itself is unaffected (publishing has its own requirements).
+_COMMENT_REFUSALS = {
+    permissions.COMMENT_NOT_CONNECTED: (
+        "account_not_connected",
+        "The Page is not connected",
+    ),
+    permissions.COMMENT_MISSING_SCOPES: (
+        "permission_missing",
+        "The Page connection lacks {scopes}; reconnect the Page and grant this permission",
+    ),
+    permissions.COMMENT_TASKS_UNKNOWN: (
+        "page_tasks_unknown",
+        "AFFILIO does not know this Page's tasks; reconnect the Page so they are recorded",
+    ),
+    permissions.COMMENT_MISSING_MODERATE: (
+        "moderate_task_missing",
+        "The person who connected this Page lacks the MODERATE task on it; grant it in the "
+        "Page's settings, then reconnect",
+    ),
+}
+
+
+def _require_comment_permission(settings: Settings, delivery: PublicationLinkDelivery) -> None:
+    verdict = permissions.comment_permission(settings, delivery.social_account)
+    if verdict.ok:
+        return
+    code, reason = _COMMENT_REFUSALS[verdict.status]
+    raise _StopError(
+        K.PERMISSION_FAILURE, code, reason.format(scopes=", ".join(verdict.missing_scopes))
+    )
 
 
 def _resolve_target(settings: Settings, delivery: PublicationLinkDelivery) -> None:
@@ -618,6 +643,9 @@ def _advance(
     # --- comment placement ---------------------------------------------------------------
     if not delivery.affiliate_url or not delivery.expected_comment:
         raise _StopError(K.LINK_INCOMPLETE, "missing_affiliate_link", "No affiliate link")
+    # Checked on every step, before any comment call: a permission revoked between steps stops
+    # automation instead of producing an unauthorized request.
+    _require_comment_permission(settings, delivery)
     if not delivery.target_object_id:
         _resolve_target(settings, delivery)
 

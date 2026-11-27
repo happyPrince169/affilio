@@ -45,7 +45,15 @@ export interface SocialAccount {
   is_mock: boolean;
   can_publish: boolean;
   permission_status: PermissionStatus;
+  /** D2.2B.1: comment automation, independent of publishing. */
+  can_comment: boolean;
+  comment_permission_status: CommentPermissionStatus;
+  missing_comment_scopes: string[];
 }
+
+/** Why automation may or may not comment as this Page. Never affects publishing. */
+export type CommentPermissionStatus =
+  "ok" | "not_connected" | "unknown" | "missing_comment_scopes" | "missing_moderate_task";
 
 export interface SocialAccountCreate {
   platform?: Platform;
@@ -84,6 +92,11 @@ export interface ConnectionConfig {
   scopes: string[];
   mock_scenarios: string[];
   graph_api_version: string;
+  /** With Login for Business the Meta configuration decides the permissions, not `scopes`. */
+  login_mode: "standard" | "login_for_business";
+  publishing_scopes: string[];
+  comment_scopes: string[];
+  comment_scopes_requested_on_login: boolean;
 }
 
 export interface ConnectStartRequest {
@@ -104,7 +117,10 @@ export interface PlatformConnection {
   external_user_name: string | null;
   status: ConnectionStatus;
   granted_scopes: string[];
+  /** Missing for publishing. */
   missing_scopes: string[];
+  /** Missing for comment automation only; optional, never blocks publishing. */
+  missing_comment_scopes: string[];
   token_expires_at: string | null;
   data_access_expires_at: string | null;
   is_mock: boolean;
@@ -125,6 +141,8 @@ export interface DiscoveredPage {
   tasks: string[];
   has_publish_task: boolean;
   can_publish: boolean;
+  has_moderate_task: boolean;
+  can_comment: boolean;
   linked_account_id: string | null;
   linked_status: string | null;
   linked_source: string | null;

@@ -29,6 +29,11 @@ D21 = {
     "META_COMMENT_AUTOMATION_ENABLED": ("meta_comment_automation_enabled", "false"),
     "META_COMMENT_TARGET_STRATEGY": ("meta_comment_target_strategy", "video_id"),
     "META_COMMENT_REQUIRED_SCOPES": ("meta_comment_required_scopes", "pages_manage_engagement"),
+    "META_COMMENT_OAUTH_SCOPES": (
+        "meta_comment_oauth_scopes",
+        "pages_manage_engagement,pages_read_user_content",
+    ),
+    "META_COMMENT_REQUEST_ON_LOGIN": ("meta_comment_request_on_login", "false"),
     "LINK_AUTOMATION_BUDGET_SECONDS": ("link_automation_budget_seconds", "300"),
     "LINK_TASK_SLA_SECONDS": ("link_task_sla_seconds", "900"),
     "LINK_VERIFY_DELAYS_SECONDS": ("link_verify_delays_seconds", "5,15,45,120"),
@@ -133,6 +138,8 @@ def test_default_configuration_is_safe(clean_env):
     assert settings.meta_comment_automation_enabled is False
     assert settings.meta_comment_target_strategy == "video_id"
     assert settings.meta_comment_required_scopes == ["pages_manage_engagement"]
+    assert settings.meta_comment_request_on_login is False
+    assert settings.meta_login_scopes == settings.meta_oauth_scopes  # login unchanged
     assert settings.link_max_comment_sends == 2
 
 
@@ -172,6 +179,9 @@ def test_application_receives_operator_values(clean_env):
         ("META_COMMENT_TARGET_STRATEGY", "VIDEO_ID"),
         ("META_COMMENT_TARGET_STRATEGY", ""),
         ("META_COMMENT_REQUIRED_SCOPES", ""),
+        ("META_COMMENT_OAUTH_SCOPES", ""),
+        ("META_COMMENT_OAUTH_SCOPES", "pages_read_user_content"),  # lacks the required scope
+        ("META_COMMENT_REQUEST_ON_LOGIN", "perhaps"),
         ("META_COMMENT_REQUIRED_SCOPES", "pages manage; drop"),
         ("LINK_AUTOMATION_BUDGET_SECONDS", "0"),
         ("LINK_AUTOMATION_BUDGET_SECONDS", "soon"),

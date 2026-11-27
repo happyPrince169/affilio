@@ -14,6 +14,7 @@ Scenarios (chosen when the admin starts a connection; stored on the OAuth attemp
 | denied                | the person cancels at the consent screen (`error=access_denied`)    |
 | outage                | the token exchange fails like a Meta outage (503)                   |
 | invalid_app           | the token belongs to another app (debug_token.app_id mismatch)      |
+| publishing_only       | publishing scopes granted, comment permission declined (D2.2B.1)    |
 
 Runtime switches (admin-only mock actions): revoke a stored token (validation then reports
 190-style invalidity), toggle an outage, reset.
@@ -61,6 +62,7 @@ SCENARIOS: tuple[str, ...] = (
     "denied",
     "outage",
     "invalid_app",
+    "publishing_only",
 )
 DEFAULT_SCENARIO = "success"
 ALL_TASKS = ["ANALYZE", "ADVERTISE", "MODERATE", "CREATE_CONTENT", "MANAGE"]
@@ -262,6 +264,8 @@ class MockMetaProvider(MetaProvider):
         scopes = list(FULL_SCOPES)
         if scenario == "missing_permissions":
             scopes.remove("pages_manage_posts")
+        if scenario == "publishing_only":
+            scopes.remove("pages_manage_engagement")
         now = datetime.now(UTC)
         return TokenInfo(
             app_id="other-app" if scenario == "invalid_app" else MOCK_APP_ID,

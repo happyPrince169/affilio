@@ -18,7 +18,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from affilio.core.audit import record_audit
-from affilio.core.config import Settings
+from affilio.core.config import Settings, get_settings
 from affilio.core.enums import (
     ConnectionProvider,
     ConnectionStatus,
@@ -31,7 +31,7 @@ from affilio.core.enums import (
     SocialAccountType,
 )
 from affilio.core.errors import AppError, ConflictError, NotFoundError
-from affilio.modules.accounts import vault
+from affilio.modules.accounts import permissions, vault
 from affilio.modules.accounts.crypto import CredentialUndecryptableError, CredentialVaultError
 from affilio.modules.accounts.models import (
     PUBLISH_TASK,
@@ -140,9 +140,15 @@ def config_response(settings: Settings) -> ConnectionConfigResponse:
         configured=settings.is_meta_configured and vault_ready,
         vault_ready=vault_ready,
         missing=missing,
-        scopes=list(settings.meta_oauth_scopes),
+        scopes=settings.meta_login_scopes,
         mock_scenarios=scenarios,
         graph_api_version=settings.meta_graph_api_version,
+        login_mode=settings.meta_login_mode,
+        publishing_scopes=settings.meta_publishing_scopes,
+        comment_scopes=list(settings.meta_comment_required_scopes),
+        comment_scopes_requested_on_login=(
+            settings.meta_comment_request_on_login and settings.meta_login_mode == "standard"
+        ),
     )
 
 
@@ -167,7 +173,9 @@ def start_oauth(
     provider = _provider(settings)  # 503 meta_not_configured in live mode without settings
     raw_state = secrets.token_urlsafe(32)
     redirect_uri = _redirect_uri(settings)
-    scopes = list(settings.meta_oauth_scopes)
+    # Standard Facebook Login asks for these; with Login for Business the configuration decides
+    # and this list is recorded only as what AFFILIO would have asked for.
+    scopes = settings.meta_login_scopes
     attempt = OAuthState(
         id=uuid.uuid4(),
         organization_id=identity.organization.id,
@@ -193,7 +201,13 @@ def start_oauth(
         action="account.connect_started",
         entity_type="oauth_state",
         entity_id=attempt.id,
-        data={"provider": PROVIDER.value, "mock": provider.is_mock, "scopes": scopes},
+        data={
+            "provider": PROVIDER.value,
+            "mock": provider.is_mock,
+            "scopes": scopes,
+            "login_mode": settings.meta_login_mode,
+            "comment_scopes_requested": settings.meta_comment_request_on_login,
+        },
     )
     return attempt, request.url
 
@@ -241,7 +255,9 @@ def _consume_state(session: Session, identity: Any, raw_state: str | None) -> OA
 
 
 def _missing_scopes(settings: Settings, granted: list[str]) -> list[str]:
-    return [scope for scope in settings.meta_oauth_scopes if scope not in granted]
+    """Scopes missing for PUBLISHING. Comment permissions are optional per Page and are
+    never recorded here, so asking for them can never take publishing away (D2.2B.1)."""
+    return [scope for scope in settings.meta_publishing_scopes if scope not in granted]
 
 
 def _upsert_connection(
@@ -475,6 +491,7 @@ def connection_response(connection: PlatformConnection) -> PlatformConnectionRes
         status=connection.status,
         granted_scopes=list(connection.granted_scopes),
         missing_scopes=list(connection.missing_scopes),
+        missing_comment_scopes=permissions.missing_comment_scopes(get_settings(), connection),
         token_expires_at=connection.token_expires_at,
         data_access_expires_at=connection.data_access_expires_at,
         is_mock=connection.is_mock,
@@ -517,6 +534,9 @@ def discovered_pages(
                 tasks=tasks,
                 can_publish=PUBLISH_TASK in tasks and not connection.missing_scopes,
                 has_publish_task=PUBLISH_TASK in tasks,
+                has_moderate_task=permissions.MODERATE_TASK in tasks,
+                can_comment=permissions.MODERATE_TASK in tasks
+                and not permissions.missing_comment_scopes(get_settings(), connection),
                 linked_account_id=linked.id if linked else None,
                 linked_status=linked.status.value if linked else None,
                 linked_source=linked.source.value if linked else None,

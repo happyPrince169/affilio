@@ -7,8 +7,10 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from affilio.core.config import get_settings
 from affilio.core.enums import Platform, SocialAccountSource, SocialAccountStatus
 from affilio.core.errors import ConflictError, NotFoundError
+from affilio.modules.accounts import permissions
 from affilio.modules.accounts.models import ChannelCategoryRule, ChannelProfile, SocialAccount
 from affilio.modules.accounts.schemas import (
     ChannelCategoryRuleResponse,
@@ -52,6 +54,7 @@ PLATFORM_CAPABILITIES: dict[Platform, dict[str, object]] = {
 
 
 def to_response(account: SocialAccount) -> SocialAccountResponse:
+    comment = permissions.comment_permission(get_settings(), account)
     return SocialAccountResponse(
         id=account.id,
         platform=account.platform,
@@ -79,6 +82,9 @@ def to_response(account: SocialAccount) -> SocialAccountResponse:
         is_mock=account.is_mock,
         can_publish=account.can_publish,
         permission_status=account.permission_status,
+        can_comment=comment.ok,
+        comment_permission_status=comment.status,
+        missing_comment_scopes=list(comment.missing_scopes),
     )
 
 

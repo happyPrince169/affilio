@@ -113,6 +113,10 @@ class SocialAccountResponse(AccountModel):
     pin_if_supported: bool = True
     is_mock: bool = False
     can_publish: bool = False
+    # D2.2B.1: comment automation, independent of publishing.
+    can_comment: bool = False
+    comment_permission_status: str = "not_connected"
+    missing_comment_scopes: list[str] = Field(default_factory=list)
     # ok | missing_page_task | missing_scopes | unknown | not_connected
     permission_status: str = "not_connected"
 
@@ -131,6 +135,12 @@ class ConnectionConfigResponse(AccountModel):
     scopes: list[str]
     mock_scenarios: list[str]
     graph_api_version: str
+    # D2.2B.1. `scopes` is what standard login asks for; with Login for Business the Meta
+    # configuration decides. Comment scopes are optional per Page and never block publishing.
+    login_mode: Literal["standard", "login_for_business"] = "standard"
+    publishing_scopes: list[str] = Field(default_factory=list)
+    comment_scopes: list[str] = Field(default_factory=list)
+    comment_scopes_requested_on_login: bool = False
 
 
 class ConnectStartRequest(BaseModel):
@@ -154,7 +164,8 @@ class PlatformConnectionResponse(AccountModel):
     external_user_name: str | None
     status: ConnectionStatus
     granted_scopes: list[str]
-    missing_scopes: list[str]
+    missing_scopes: list[str]  # for publishing only
+    missing_comment_scopes: list[str] = Field(default_factory=list)  # optional; never blocks
     token_expires_at: datetime | None
     data_access_expires_at: datetime | None
     is_mock: bool
@@ -175,6 +186,8 @@ class DiscoveredPageResponse(AccountModel):
     tasks: list[str]
     has_publish_task: bool
     can_publish: bool
+    has_moderate_task: bool = False
+    can_comment: bool = False
     linked_account_id: uuid.UUID | None
     linked_status: str | None
     linked_source: str | None

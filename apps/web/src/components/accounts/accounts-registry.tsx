@@ -101,6 +101,14 @@ const PERMISSION_LABELS: Record<SocialAccount["permission_status"], string> = {
   not_connected: "not connected",
 };
 
+const COMMENT_LABELS: Record<SocialAccount["comment_permission_status"], string> = {
+  ok: "can comment",
+  not_connected: "not connected",
+  unknown: "Page tasks unknown",
+  missing_comment_scopes: "comment permission not granted",
+  missing_moderate_task: "no MODERATE on this Page",
+};
+
 function AccountCard({ account, mock }: { account: SocialAccount; mock: boolean }) {
   const { can } = useAuth();
   const queryClient = useQueryClient();
@@ -182,6 +190,15 @@ function AccountCard({ account, mock }: { account: SocialAccount; mock: boolean 
               className="gap-1"
             >
               permissions: {PERMISSION_LABELS[account.permission_status]}
+            </Badge>
+          ) : null}
+          {oauth && account.platform === "facebook" ? (
+            <Badge
+              variant="outline"
+              className="gap-1"
+              title="Affiliate comments are optional per Page and never affect publishing."
+            >
+              comments: {COMMENT_LABELS[account.comment_permission_status]}
             </Badge>
           ) : null}
         </div>

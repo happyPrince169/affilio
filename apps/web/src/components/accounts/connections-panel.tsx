@@ -94,6 +94,12 @@ function ConnectionRow({ connection, mock }: { connection: PlatformConnection; m
               · missing: {connection.missing_scopes.join(", ")}
             </span>
           ) : null}
+          {connection.missing_comment_scopes.length ? (
+            <span>
+              {" "}
+              · comments not enabled (optional): {connection.missing_comment_scopes.join(", ")}
+            </span>
+          ) : null}
         </p>
         <p className="text-xs text-muted-foreground">
           User token expires {formatDateTime(connection.token_expires_at)} · last checked{" "}

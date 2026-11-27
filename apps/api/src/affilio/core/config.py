@@ -215,6 +215,15 @@ class Settings(BaseSettings):
     meta_comment_required_scopes: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["pages_manage_engagement"]
     )
+    # D2.2B.1: comment permissions are OPTIONAL per Page and never count against publishing.
+    # Asked for at login (standard Facebook Login only) when META_COMMENT_REQUEST_ON_LOGIN is
+    # true. Off by default: asking for a permission the Meta app does not have breaks the
+    # login, so it is switched on only after the app has the permission (gate B). With
+    # Facebook Login for Business (META_LOGIN_CONFIG_ID) the configuration decides instead.
+    meta_comment_oauth_scopes: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["pages_manage_engagement", "pages_read_user_content"]
+    )
+    meta_comment_request_on_login: bool = False
     # automation must finish within 5 min of publish
     link_automation_budget_seconds: int = Field(default=300, ge=30, le=3600)
     link_task_sla_seconds: int = Field(default=900, ge=60, le=86_400)  # proposed SLA (15 min)
@@ -225,14 +234,27 @@ class Settings(BaseSettings):
     link_max_comment_sends: int = Field(default=2, ge=1, le=2)
     link_lease_seconds: int = Field(default=60, ge=10, le=600)
 
-    @field_validator("meta_comment_required_scopes")
+    @field_validator("meta_comment_required_scopes", "meta_comment_oauth_scopes")
     @classmethod
-    def _comment_scopes(cls, value: list[str]) -> list[str]:
+    def _comment_scopes(cls, value: list[str], info) -> list[str]:
         # An empty list would switch the permission pre-check off: refuse it.
         if not value or any(not scope.replace("_", "").isalnum() for scope in value):
-            msg = "META_COMMENT_REQUIRED_SCOPES must list at least one permission name"
+            msg = f"{info.field_name.upper()} must list at least one permission name"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def _comment_scope_sets(self) -> Settings:
+        # Asking at login for less than the comment check requires would make every new
+        # connection fail the check: refuse the configuration instead.
+        missing = set(self.meta_comment_required_scopes) - set(self.meta_comment_oauth_scopes)
+        if missing:
+            msg = (
+                "META_COMMENT_OAUTH_SCOPES must include every META_COMMENT_REQUIRED_SCOPES entry; "
+                f"missing: {', '.join(sorted(missing))}"
+            )
+            raise ValueError(msg)
+        return self
 
     @field_validator("link_verify_delays_seconds")
     @classmethod
@@ -303,6 +325,7 @@ class Settings(BaseSettings):
         "media_temp_name_markers",
         "meta_oauth_scopes",
         "meta_comment_required_scopes",
+        "meta_comment_oauth_scopes",
         "link_verify_delays_seconds",
         mode="before",
     )
@@ -504,6 +527,31 @@ class Settings(BaseSettings):
             "META_OAUTH_REDIRECT_URI": bool(self.meta_oauth_redirect_uri),
         }
         return [name for name in META_LIVE_REQUIRED if not present[name]]
+
+    @property
+    def meta_comment_scopes(self) -> frozenset[str]:
+        """Every permission that belongs to comment automation (requested or required)."""
+        return frozenset(self.meta_comment_oauth_scopes) | frozenset(
+            self.meta_comment_required_scopes
+        )
+
+    @property
+    def meta_publishing_scopes(self) -> list[str]:
+        """The scopes a connection must hold to publish. Comment permissions never count here,
+        even if an operator lists them in META_OAUTH_SCOPES."""
+        return [s for s in self.meta_oauth_scopes if s not in self.meta_comment_scopes]
+
+    @property
+    def meta_login_scopes(self) -> list[str]:
+        """What standard Facebook Login asks for (ignored with Login for Business)."""
+        scopes = list(self.meta_oauth_scopes)
+        if self.meta_comment_request_on_login:
+            scopes += [s for s in self.meta_comment_oauth_scopes if s not in scopes]
+        return scopes
+
+    @property
+    def meta_login_mode(self) -> str:
+        return "login_for_business" if self.meta_login_config_id else "standard"
 
     @property
     def is_meta_configured(self) -> bool:
