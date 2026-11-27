@@ -1,6 +1,7 @@
 import type {
   ApproveItem,
   ApproveResult,
+  ExceptionList,
   MoveRequest,
   PlanRequest,
   PlanResponse,
@@ -24,8 +25,17 @@ export const approveAll = (items: ApproveItem[]) =>
 export const movePost = (id: string, body: MoveRequest) =>
   send<TodayCard>(`${BASE}/today/${encodeURIComponent(id)}/time`, body);
 
+export const fetchExceptions = () => apiFetch<ExceptionList>(`${BASE}/exceptions`);
+
 export const autopilotQueries = {
   all: () => ["autopilot"] as const,
+  exceptions: () =>
+    queryOptions({
+      queryKey: [...autopilotQueries.all(), "exceptions"] as const,
+      queryFn: fetchExceptions,
+      staleTime: 5_000,
+      refetchInterval: 30_000,
+    }),
   today: (day?: string) =>
     queryOptions({
       queryKey: [...autopilotQueries.all(), "today", day ?? "today"] as const,

@@ -27,9 +27,13 @@ TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 DAY = (datetime.now(TZ) + timedelta(days=3)).date()  # always in the future: every slot is free
 
 
-def autopilot_client(monkeypatch, media_dirs, organization, db_session) -> Iterator[TestClient]:
+def autopilot_client(
+    monkeypatch, media_dirs, organization, db_session, **env: str
+) -> Iterator[TestClient]:
     engine_env(monkeypatch, media_dirs, organization)
     monkeypatch.setenv("PUBLICATION_MIN_GAP_MINUTES", "30")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
     MockMetaProvider.reset()
     get_settings.cache_clear()
     daily.reset()

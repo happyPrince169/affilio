@@ -9,10 +9,11 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from affilio.api.deps import CurrentIdentity, DbSession, RequireAdmin, RequireEditor, SettingsDep
-from affilio.modules.autopilot import planner, today
+from affilio.modules.autopilot import exceptions, planner, today
 from affilio.modules.autopilot.schemas import (
     ApproveRequest,
     ApproveResult,
+    ExceptionList,
     MoveRequest,
     PlanRequest,
     PlanResponse,
@@ -94,3 +95,14 @@ def move_post(
     return today.card_for(
         session, identity.organization, job.id, thumbnail_url_prefix=_thumbs(settings)
     )
+
+
+@router.get(
+    "/exceptions",
+    response_model=ExceptionList,
+    summary="Everything that needs a person, most urgent first",
+)
+def list_exceptions(
+    identity: CurrentIdentity, session: DbSession, settings: SettingsDep
+) -> ExceptionList:
+    return exceptions.collect(session, settings, identity.organization)

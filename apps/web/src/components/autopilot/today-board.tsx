@@ -391,7 +391,7 @@ export function TodayView() {
             <Badge variant="outline">{board.data.counts.published} published</Badge>
             <Badge variant="outline">{board.data.counts.skipped} skipped</Badge>
             {board.data.counts.problems + board.data.counts.link_tasks > 0 ? (
-              <Link href="/distribution/link-tasks">
+              <Link href="/exceptions">
                 <Badge variant="destructive">
                   {board.data.counts.problems + board.data.counts.link_tasks} need attention
                 </Badge>

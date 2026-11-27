@@ -87,7 +87,7 @@ export function PlaceholderPage({
               ))}
             </ul>
             <Button asChild variant="outline" size="sm">
-              <Link href="/">Back to dashboard</Link>
+              <Link href="/today">Back to Today</Link>
             </Button>
           </CardContent>
         </Card>

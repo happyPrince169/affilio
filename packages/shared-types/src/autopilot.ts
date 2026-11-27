@@ -119,3 +119,29 @@ export interface MoveRequest {
   version: number;
   scheduled_at: string;
 }
+
+// ---- Exceptions (R1.4)
+
+export type ExceptionKind = "link" | "publication" | "approval" | "page";
+export type ExceptionSeverity = "critical" | "warning" | "info";
+
+export interface ExceptionItem {
+  kind: ExceptionKind;
+  severity: ExceptionSeverity;
+  title: string;
+  detail: string;
+  page_name: string | null;
+  since: string | null;
+  due_at: string | null;
+  overdue: boolean;
+  /** Where to fix it in the app. */
+  href: string;
+  ref_id: string;
+}
+
+export interface ExceptionList {
+  items: ExceptionItem[];
+  counts: { critical: number; warning: number; info: number };
+  /** No message leaves AFFILIO yet (R2): the list has to be watched. */
+  notifications_enabled: boolean;
+}

@@ -1,7 +1,6 @@
 # R1 — Autopilot: one simple workflow
 
-- **Status:** In progress. R1.1–R1.3 implemented locally (not deployed); R1.4–R1.5 not
-  started.
+- **Status:** In progress. R1.1–R1.4 implemented locally (not deployed); R1.5 not started.
 - **Date:** 2026-11-27
 - **Depends on:** D2.1 / D2.2B.1 (deployed). The paused single-Page live test must pass before
   autopilot is allowed to publish in production.
@@ -224,3 +223,18 @@ Each step is committed and verified separately.
   before timezones were set default to UTC: set Asia/Ho_Chi_Minh in Settings.
 - API: `GET /autopilot/today`, `POST /autopilot/today/approve`,
   `POST /autopilot/today/{id}/time`.
+
+### R1.4 — done (local)
+
+- **Exceptions** (`/exceptions`, `GET /autopilot/exceptions`): one read-only list, most urgent
+  first, of link tasks, publications that failed or have an uncertain outcome, missed schedules
+  held for review, autopilot posts still waiting for approval after their time, disconnected
+  Pages and autopilot Pages that cannot publish. Each item names the Page, since when, any
+  deadline (overdue shown) and links to the screen where it is fixed. States plainly that no
+  notification is sent yet (R2).
+- **Menu**: daily work first (Today, Exceptions, Products, Videos, Pages, Purchases, Campaigns),
+  the rest under **More** (Distribution, Uploads, Production, Production report, Overview,
+  Settings). Analytics and AI Assistant keep their pages but leave the menu. The highlighted
+  item is the most specific match, so Campaigns and Distribution no longer light up together.
+- **Home is Today**: `/` redirects to `/today`; the former dashboard is **Overview**
+  (`/overview`). Today's "need attention" count links to Exceptions.

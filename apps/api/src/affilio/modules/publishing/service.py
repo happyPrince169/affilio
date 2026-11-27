@@ -2412,3 +2412,32 @@ def set_proposed_time(
     )
     session.flush()
     return job
+
+
+def attention_jobs(
+    session: Session, organization_id: uuid.UUID, *, now: datetime
+) -> list[PublicationJob]:
+    """Publications a person must look at (R1.4 Exceptions): failed, uncertain, held for review
+    after a missed schedule, and autopilot posts still waiting for approval past their time."""
+    pending_late = (
+        (PublicationJob.planned_by == PlannedBy.AUTOPILOT)
+        & PublicationJob.status.in_([PublicationStatus.DRAFT, PublicationStatus.READY_FOR_REVIEW])
+        & (PublicationJob.scheduled_at < now)
+    )
+    return list(
+        session.scalars(
+            _job_query()
+            .where(
+                PublicationJob.organization_id == organization_id,
+                PublicationJob.status.in_(
+                    [PublicationStatus.FAILED, PublicationStatus.NEEDS_RECONCILIATION]
+                )
+                | (
+                    (PublicationJob.status == PublicationStatus.SCHEDULED)
+                    & PublicationJob.overdue_review_at.is_not(None)
+                )
+                | pending_late,
+            )
+            .order_by(PublicationJob.status_changed_at)
+        )
+    )

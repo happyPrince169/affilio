@@ -133,3 +133,35 @@ class MoveRequest(BaseModel):
 
     version: int = Field(ge=1)
     scheduled_at: AwareDatetime
+
+
+# ---------------------------------------------------------------------------- Exceptions (R1.4)
+
+
+class ExceptionItem(BaseModel):
+    # link | publication | approval | page
+    kind: str
+    # critical | warning | info
+    severity: str
+    title: str
+    detail: str
+    page_name: str | None
+    since: datetime | None
+    due_at: datetime | None
+    overdue: bool = False
+    # Where to fix it in the app.
+    href: str
+    ref_id: uuid.UUID
+
+
+class ExceptionCounts(BaseModel):
+    critical: int
+    warning: int
+    info: int
+
+
+class ExceptionList(BaseModel):
+    items: list[ExceptionItem]
+    counts: ExceptionCounts
+    # No message is sent outside AFFILIO yet (R2); this screen has to be watched.
+    notifications_enabled: bool
