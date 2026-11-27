@@ -11,7 +11,7 @@ ingest batches.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -161,6 +161,14 @@ class ProductStatusEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     actor: Mapped[str] = mapped_column(String(255), nullable=False, default="api")
     confirmed: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
+    )
+    # Clock time at insert, not the transaction start (`now()` in PostgreSQL), so several
+    # transitions written in one transaction keep their order in the history.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        server_default=func.now(),
     )
 
     product: Mapped[Product] = relationship(back_populates="status_events")

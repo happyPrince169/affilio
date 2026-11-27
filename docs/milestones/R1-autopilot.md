@@ -1,6 +1,7 @@
 # R1 — Autopilot: one simple workflow
 
-- **Status:** In progress. R1.1–R1.4 implemented locally (not deployed); R1.5 not started.
+- **Status:** Implemented locally (R1.1–R1.5), not deployed. Deployment:
+  [R1 autopilot deploy](../deployment/R1-autopilot-deploy.md).
 - **Date:** 2026-11-27
 - **Depends on:** D2.1 / D2.2B.1 (deployed). The paused single-Page live test must pass before
   autopilot is allowed to publish in production.
@@ -238,3 +239,13 @@ Each step is committed and verified separately.
   item is the most specific match, so Campaigns and Distribution no longer light up together.
 - **Home is Today**: `/` redirects to `/today`; the former dashboard is **Overview**
   (`/overview`). Today's "need attention" count links to Exceptions.
+
+### R1.5 — done (local)
+
+- Flaky tests fixed at their cause. VI-1: product status events get the clock time at insert
+  instead of the transaction start, so transitions written together keep their order. VI-2: the
+  NAS probe tests no longer assume a ctime tick; a ctime-only change after an allowed-and-reversed
+  operation is accepted, as the rename test already did.
+- End-to-end test of the whole flow on the mock provider (`tests/test_autopilot_flow.py`).
+- Migration round trip rehearsed locally; deployment and first-run steps in
+  `docs/deployment/R1-autopilot-deploy.md`.

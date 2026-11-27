@@ -668,6 +668,19 @@ def mocked_probe(
     )
 
 
+def assert_t8k_only_ctime(out: str) -> None:
+    """An allowed-then-reversed metadata operation (chmod, link, rename) updates the inode's
+    ctime. Whether the change is visible depends on the file system's timestamp granularity, so
+    T8k may report the file identical or changed in ctime alone; anything else is a real change.
+    """
+    t8k = next(line for line in out.splitlines() if "T8k placed file unchanged" in line)
+    assert t8k.endswith(": identical") or t8k.endswith(": changed: ['ctime_ns']"), t8k
+
+
+def failed_without_t8k(summary: dict) -> list[str]:
+    return [f for f in summary["failed"] if not f.startswith("T8k")]
+
+
 def summary_of(result: subprocess.CompletedProcess) -> dict:
     line = next(line for line in result.stdout.splitlines() if line.startswith("summary:"))
     return json.loads(line[len("summary:") :])
@@ -736,9 +749,9 @@ def test_t8_unexpected_chmod_is_a_fail(tree: Path) -> None:
     result = mocked_probe(tree, {**DENY_ALL, "chmod": "allow"})
     assert result.returncode == 1
     assert "FAIL T8e placed: chmod to the same mode: UNEXPECTEDLY SUCCEEDED" in result.stdout
+    assert_t8k_only_ctime(result.stdout)
     summary = summary_of(result)
-    assert summary["failed"] == ["T8e placed: chmod to the same mode"]
-    assert "T8k placed file unchanged after owner-rights tests" in summary["passed"]
+    assert failed_without_t8k(summary) == ["T8e placed: chmod to the same mode"]
 
 
 def test_t8_unexpected_rename_and_unlink_are_fails(tree: Path) -> None:
@@ -747,14 +760,11 @@ def test_t8_unexpected_rename_and_unlink_are_fails(tree: Path) -> None:
     assert result.returncode == 1
     assert "FAIL T8j placed: rename within the type dir: UNEXPECTEDLY SUCCEEDED" in out
     assert "(T8j placed: rename within the type dir: unexpected success reversed)" in out
-    # the reversed rename may still move the inode's ctime; T8k must report exactly that or nothing
-    t8k = next(line for line in out.splitlines() if "T8k placed file unchanged" in line)
-    assert t8k.endswith(": identical") or t8k.endswith(": changed: ['ctime_ns']"), t8k
+    assert_t8k_only_ctime(out)
     assert "FAIL T6 unlink of placed name is denied: observed: allowed" in out
     assert "FAIL T6b placed file intact after refused unlink: placed file missing" in out
     summary = summary_of(result)
-    failed = [f for f in summary["failed"] if not f.startswith("T8k")]
-    assert failed == [
+    assert failed_without_t8k(summary) == [
         "T8j placed: rename within the type dir",
         "T6 unlink of placed name is denied",
         "T6b placed file intact after refused unlink",
@@ -780,8 +790,9 @@ def test_t8_relink_into_staging_reports_escalation(tree: Path) -> None:
         "UNEXPECTEDLY SUCCEEDED" in out
     )
     assert "(T8i: staging link removed)" in out
+    assert_t8k_only_ctime(out)
     summary = summary_of(result)
-    assert summary["failed"] == [
+    assert failed_without_t8k(summary) == [
         "T8h placed: hard link to a new name in the type dir",
         "T8i placed: hard link into staging",
         "T8i2 placed: write through the staging-linked name (escalation)",
