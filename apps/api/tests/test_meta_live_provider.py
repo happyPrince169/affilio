@@ -269,3 +269,71 @@ def test_comment_calls_refuse_a_mock_token():
     provider = _comment_provider(lambda request: _json({}))
     with pytest.raises(MockCredentialRejectedError):
         provider.create_comment(page_token="mock:page:1:1", object_id="555", message="x")
+
+
+# ------------------------------------------------------------------ Reel byte upload (R1.6)
+
+
+def _rupload(handler) -> LiveMetaProvider:
+    return LiveMetaProvider(SETTINGS, transport=httpx.MockTransport(handler))
+
+
+def test_upload_sends_the_whole_remainder_in_one_request() -> None:
+    from affilio.modules.accounts.providers.base import ReelUploadSession
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        seen.append(request)
+        return _json({"success": True})
+
+    result = _rupload(handler).upload_reel_bytes(
+        page_token="EAApage111",
+        session=ReelUploadSession(video_id="777", upload_url="https://rupload.facebook.com/x"),
+        data=iter([b"a" * 3, b"b" * 4]),
+        offset=3,
+        total=10,
+    )
+    [request] = seen
+    assert request.url.host == "rupload.facebook.com"
+    assert request.url.path == "/video-upload/v26.0/777"
+    assert request.headers["offset"] == "3" and request.headers["file_size"] == "10"
+    assert request.headers["content-length"] == "7" and request.content == b"aaabbbb"
+    assert request.headers["authorization"] == "OAuth EAApage111"
+    assert result.bytes_received == 10
+
+
+def test_upload_partial_reply_206_is_transient_not_success() -> None:
+    from affilio.modules.accounts.providers.base import ReelUploadSession
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        return httpx.Response(206, text="")
+
+    with pytest.raises(ProviderUnavailableError) as exc:
+        _rupload(handler).upload_reel_bytes(
+            page_token="EAApage111",
+            session=ReelUploadSession(video_id="777", upload_url="u"),
+            data=[b"abc"],
+            offset=0,
+            total=3,
+        )
+    assert exc.value.is_transient is True
+
+
+def test_upload_without_success_is_a_provider_error() -> None:
+    from affilio.modules.accounts.providers.base import ReelUploadSession
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        return _json({})
+
+    with pytest.raises(ProviderError):
+        _rupload(handler).upload_reel_bytes(
+            page_token="EAApage111",
+            session=ReelUploadSession(video_id="777", upload_url="u"),
+            data=[b"abc"],
+            offset=0,
+            total=3,
+        )

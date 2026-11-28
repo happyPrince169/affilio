@@ -20,6 +20,7 @@ import os
 import random
 import socket
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -76,7 +77,6 @@ from affilio.modules.taxonomy import service as taxonomy_service
 log = structlog.get_logger("affilio.publisher.engine")
 
 WORKER_ID = f"{socket.gethostname()}:{uuid.uuid4().hex[:8]}"
-STEP_TIME_BUDGET_SECONDS = 20.0
 PERMANENT_CODES = {"media_incompatible", "media_changed", "token_invalid", "permission_denied"}
 
 
@@ -541,22 +541,39 @@ def _step_upload(
         video_id=upload.provider_video_id, upload_url=upload.provider_session_id
     )
     total = int(upload.bytes_total or stat.st_size)
-    budget_end = _now() + timedelta(seconds=STEP_TIME_BUDGET_SECONDS)
-    chunk_size = settings.publisher_upload_chunk_bytes
-    with path.open("rb") as handle:
-        while upload.bytes_sent < total and _now() < budget_end:
-            handle.seek(upload.bytes_sent)
-            chunk = handle.read(chunk_size)
-            if not chunk:
-                raise _PermanentError("media_changed", "The final file is shorter than expected")
+    block_size = settings.publisher_upload_chunk_bytes
+    offset = int(upload.bytes_sent)
+    if offset < total:
+        with path.open("rb") as handle:
+
+            def remainder() -> Iterator[bytes]:
+                # Meta takes the rest of the file in ONE request (a shorter body is refused
+                # as PartialRequestError); stream it from disk in blocks, renewing the lease
+                # as bytes go out so a long upload is never claimed by another worker.
+                handle.seek(offset)
+                left = total - offset
+                while left > 0:
+                    block = handle.read(min(block_size, left))
+                    if not block:
+                        raise _PermanentError(
+                            "media_changed", "The final file is shorter than expected"
+                        )
+                    left -= len(block)
+                    yield block
+                    upload.lease_owner = worker_id
+                    _renew_lease(upload, lease_seconds=settings.publisher_lease_seconds)
+                    session.commit()
+
             try:
                 result = provider.upload_reel_bytes(
                     page_token=token,
                     session=reel_session,
-                    chunk=chunk,
-                    offset=upload.bytes_sent,
+                    data=remainder(),
+                    offset=offset,
                     total=total,
                 )
+            except _PermanentError:
+                raise
             except Exception as exc:
                 # Resync the resume offset from the provider when it says how much it has.
                 try:
@@ -566,14 +583,12 @@ def _step_upload(
                 except Exception:  # noqa: S110 - the original error wins
                     pass
                 raise classify(exc) from exc
-            upload.bytes_sent = int(result.bytes_received)
-            upload.lease_owner = worker_id
-            _renew_lease(upload, lease_seconds=settings.publisher_lease_seconds)
-            session.commit()  # durable progress per chunk
+        upload.bytes_sent = int(result.bytes_received)
+        session.commit()
     if upload.bytes_sent >= total:
         _set_phase(session, upload, UploadPhase.UPLOAD_COMPLETE)
     else:
-        upload.next_action_at = _now()  # continue on the next claim (budget exhausted)
+        upload.next_action_at = _now()  # resume from the provider's offset on the next claim
 
 
 # Roots the publisher may stream from: legacy finals, AFFILIO uploads (finals delivered through

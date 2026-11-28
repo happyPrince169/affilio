@@ -23,6 +23,7 @@ Runtime switches (admin-only mock actions): revoke a stored token (validation th
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from typing import Any
@@ -356,7 +357,7 @@ class MockMetaProvider(MetaProvider):
         *,
         page_token: str,
         session: ReelUploadSession,
-        chunk: bytes,
+        data: Iterable[bytes],
         offset: int,
         total: int,
     ) -> ReelUploadResult:
@@ -371,6 +372,9 @@ class MockMetaProvider(MetaProvider):
                 provider_code=1363037,
                 details={"expected": video["received"]},
             )
+        chunk = b"".join(data)
+        if offset + len(chunk) != total:  # Meta: PartialRequestError, HTTP 206
+            raise ProviderError("Mock: Partial request (did not match length of file)")
         fault = self._take_fault(page_id, "upload_timeout", "upload_reject")
         if fault == "upload_reject":
             raise ProviderError(

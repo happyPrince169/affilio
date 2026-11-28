@@ -249,3 +249,13 @@ Each step is committed and verified separately.
 - End-to-end test of the whole flow on the mock provider (`tests/test_autopilot_flow.py`).
 - Migration round trip rehearsed locally; deployment and first-run steps in
   `docs/deployment/R1-autopilot-deploy.md`.
+## R1.6 — upload fix after the first live run (2026-11-28)
+
+The first live run (ANTOR Men) failed at upload with "Upload answered HTTP 206"; nothing was
+published. Meta's upload host takes the rest of the file in one request and refuses a partial
+body (`PartialRequestError`); the engine was sending 4 MiB pieces. Now the engine sends the
+whole remainder in one request, streamed from disk in blocks (memory stays bounded) and
+renewing the lease per block. A 206 reply is treated as a transient interruption: the engine
+resumes from `bytes_transfered`. The mock provider refuses partial bodies the same way.
+Tests: live provider (one request, headers, 206, no `success`), engine (one request with
+2 KiB blocks). API suite 757 passed.

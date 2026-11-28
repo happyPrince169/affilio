@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -297,12 +298,13 @@ class LiveMetaProvider(MetaProvider):
         *,
         page_token: str,
         session: ReelUploadSession,
-        chunk: bytes,
+        data: Iterable[bytes],
         offset: int,
         total: int,
     ) -> ReelUploadResult:
         self._refuse_mock(page_token)
         url = f"{RUPLOAD_HOST}/video-upload/{self._version}/{session.video_id}"
+        length = total - offset
         try:
             response = self._client.post(
                 url,
@@ -311,9 +313,10 @@ class LiveMetaProvider(MetaProvider):
                     "offset": str(offset),
                     "file_size": str(total),
                     "Content-Type": "application/octet-stream",
+                    "Content-Length": str(length),
                 },
-                content=chunk,
-                timeout=httpx.Timeout(connect=10.0, read=120.0, write=120.0, pool=10.0),
+                content=data,
+                timeout=httpx.Timeout(connect=10.0, read=300.0, write=300.0, pool=10.0),
             )
         except httpx.HTTPError as exc:
             log.warning("meta.upload_failed", video=session.video_id, error=type(exc).__name__)
@@ -326,11 +329,18 @@ class LiveMetaProvider(MetaProvider):
             raise ProviderUnavailableError("Upload host error", is_transient=True)
         if isinstance(payload, dict) and payload.get("error"):
             self._raise_graph_error(payload["error"], None)
+        if response.status_code == 206:
+            # PartialRequestError: the body did not reach the end of the file. AFFILIO always
+            # sends the whole remainder, so this means the bytes were cut short on the way.
+            log.warning("meta.upload_partial", video=session.video_id, offset=offset, total=total)
+            raise ProviderUnavailableError(
+                "Upload host received only part of the file", is_transient=True
+            )
         if response.status_code >= 400 or not (
             isinstance(payload, dict) and payload.get("success")
         ):
             raise ProviderError(f"Upload answered HTTP {response.status_code}")
-        return ReelUploadResult(bytes_received=offset + len(chunk))
+        return ReelUploadResult(bytes_received=total)
 
     def reel_status(self, *, page_token: str, video_id: str) -> ReelStatus:
         self._refuse_mock(page_token)

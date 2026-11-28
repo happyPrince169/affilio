@@ -9,6 +9,7 @@ plain strings held in memory for the duration of one call and are never logged o
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -247,10 +248,16 @@ class MetaProvider(ABC):
         *,
         page_token: str,
         session: ReelUploadSession,
-        chunk: bytes,
+        data: Iterable[bytes],
         offset: int,
         total: int,
-    ) -> ReelUploadResult: ...
+    ) -> ReelUploadResult:
+        """Send bytes `offset`..`total` of the file in ONE request (`data` streams them).
+
+        Meta's upload host accepts only the whole remainder of the file per request; a shorter
+        body is refused as `PartialRequestError` (HTTP 206). Resuming after an interruption
+        starts again at the offset `reel_status` reports (`bytes_transfered`).
+        """
 
     @abstractmethod
     def reel_status(self, *, page_token: str, video_id: str) -> ReelStatus: ...

@@ -682,7 +682,7 @@ def test_live_provider_reels_calls_refuse_mock_tokens(api: TestClient) -> None:
     for call in (
         lambda: provider.start_reel_upload(page_token="mock:page:1:1", page_id="1"),
         lambda: provider.upload_reel_bytes(
-            page_token="mock:page:1:1", session=session, chunk=b"x", offset=0, total=1
+            page_token="mock:page:1:1", session=session, data=[b"x"], offset=0, total=1
         ),
         lambda: provider.reel_status(page_token="mock:page:1:1", video_id="v"),
         lambda: provider.finish_reel(
@@ -693,3 +693,24 @@ def test_live_provider_reels_calls_refuse_mock_tokens(api: TestClient) -> None:
         with pytest.raises(MockCredentialRejectedError):
             call()
     assert calls == []
+
+
+def test_upload_sends_the_file_in_one_request_despite_small_blocks(
+    api: TestClient, world: dict, db_session: Session, monkeypatch
+) -> None:
+    """R1.6: Meta refuses a partial body (HTTP 206); blocks only bound memory, not requests."""
+    calls: list[tuple[int, int, int]] = []
+    original = MockMetaProvider.upload_reel_bytes
+
+    def spy(self, *, page_token, session, data, offset, total):
+        chunk = b"".join(data)
+        calls.append((offset, len(chunk), total))
+        return original(
+            self, page_token=page_token, session=session, data=[chunk], offset=offset, total=total
+        )
+
+    monkeypatch.setattr(MockMetaProvider, "upload_reel_bytes", spy)
+    job = start_job(api, _job(api, world))
+    drive()
+    assert refresh(api, job["id"])["status"] == "published"
+    assert calls == [(0, 6_000, 6_000)]  # block size is 2048 in these tests
