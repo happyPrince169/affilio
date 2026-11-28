@@ -7,6 +7,7 @@ import type {
   MoveRequest,
   PlanRequest,
   PlanResponse,
+  ProductStepList,
   TodayBoard,
   TodayCard,
 } from "@affilio/shared-types";
@@ -29,6 +30,7 @@ export const movePost = (id: string, body: MoveRequest) =>
 
 export const fetchExceptions = () => apiFetch<ExceptionList>(`${BASE}/exceptions`);
 
+export const fetchProductSteps = () => apiFetch<ProductStepList>(`${BASE}/product-steps`);
 export const fetchSwitches = () => apiFetch<AutomationSwitches>(`${BASE}/switches`);
 export const updateSwitches = (body: AutomationSwitchesUpdate) =>
   apiFetch<AutomationSwitches>(`${BASE}/switches`, {
@@ -45,6 +47,12 @@ export const autopilotQueries = {
       queryFn: fetchExceptions,
       staleTime: 5_000,
       refetchInterval: 30_000,
+    }),
+  productSteps: () =>
+    queryOptions({
+      queryKey: [...autopilotQueries.all(), "product-steps"] as const,
+      queryFn: fetchProductSteps,
+      staleTime: 30_000,
     }),
   switches: () =>
     queryOptions({

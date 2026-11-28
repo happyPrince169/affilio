@@ -130,8 +130,8 @@ export function ContentLibrary() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Content Library"
-        description="Footage and finals in one library: legacy finals scanned from the read-only FINAL share and finals uploaded through AFFILIO. Originals, proxies and legacy finals are never written; AFFILIO writes only its own upload root, thumbnails and exports."
+        title="Videos"
+        description="Finished videos and footage. Open a video to pick the product it shows; autopilot posts approved videos with a product."
         actions={
           stats.data ? (
             <div className="flex flex-wrap items-center gap-2">

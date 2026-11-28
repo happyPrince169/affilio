@@ -16,6 +16,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth/auth-provider";
+import { NeedsAttention } from "@/components/autopilot/exceptions-view";
 import { PageHeader } from "@/components/layout/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -341,7 +342,7 @@ export function TodayView() {
     <div className="space-y-6">
       <PageHeader
         title="Today"
-        description="Posts AFFILIO planned for the day. Check them, then approve them all at once."
+        description="What needs you first, then the day's planned posts: check them and approve them all at once."
         actions={
           can("approve") ? (
             <div className="flex flex-wrap gap-2">
@@ -359,6 +360,7 @@ export function TodayView() {
           ) : null
         }
       />
+      <NeedsAttention />
       <div className="flex flex-wrap items-center gap-2">
         {[
           { label: "Today", value: 0 },
@@ -396,7 +398,7 @@ export function TodayView() {
             <Badge variant="outline">{board.data.counts.published} published</Badge>
             <Badge variant="outline">{board.data.counts.skipped} skipped</Badge>
             {board.data.counts.problems + board.data.counts.link_tasks > 0 ? (
-              <Link href="/exceptions">
+              <Link href="#attention">
                 <Badge variant="destructive">
                   {board.data.counts.problems + board.data.counts.link_tasks} need attention
                 </Badge>

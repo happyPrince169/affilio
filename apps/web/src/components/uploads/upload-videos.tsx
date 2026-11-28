@@ -78,7 +78,7 @@ export function UploadVideos() {
   if (!canUpload) {
     return (
       <>
-        <PageHeader title="Uploads" description="Submit finished videos for review." />
+        <PageHeader title="Upload videos" description="Submit finished videos for review." />
         <Alert>
           <TriangleAlert />
           <AlertTitle>Your role cannot upload videos</AlertTitle>
@@ -93,8 +93,8 @@ export function UploadVideos() {
   return (
     <>
       <PageHeader
-        title="Uploads"
-        description="Submit finished videos. Each file uploads on its own, resumes after an interruption and goes to review once the server has filed it."
+        title="Upload videos"
+        description="Each file uploads on its own, resumes after an interruption and goes to review."
       />
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>

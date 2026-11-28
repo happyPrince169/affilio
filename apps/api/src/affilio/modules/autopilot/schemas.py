@@ -186,3 +186,17 @@ class AutomationSwitchesUpdate(BaseModel):
     comment_automation: bool | None = None
     daily_plan: bool | None = None
     daily_plan_hour: int | None = Field(default=None, ge=0, le=23)
+
+
+class ProductStep(BaseModel):
+    """R2.1: needs_link | needs_video | waiting_sample | video_not_approved | ready | published."""
+
+    product_id: uuid.UUID
+    step: str
+    videos: int
+    approved_videos: int
+    published_posts: int
+
+
+class ProductStepList(BaseModel):
+    items: list[ProductStep]

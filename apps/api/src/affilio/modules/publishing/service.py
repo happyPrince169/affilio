@@ -2444,3 +2444,16 @@ def attention_jobs(
             .order_by(PublicationJob.status_changed_at)
         )
     )
+
+
+def published_counts_by_media(session: Session, organization_id: uuid.UUID) -> dict[uuid.UUID, int]:
+    """How many publications of each video are published (R2.1 product steps)."""
+    rows = session.execute(
+        select(PublicationJob.media_asset_id, func.count(PublicationJob.id))
+        .where(
+            PublicationJob.organization_id == organization_id,
+            PublicationJob.status == PublicationStatus.PUBLISHED,
+        )
+        .group_by(PublicationJob.media_asset_id)
+    )
+    return {asset_id: int(count) for asset_id, count in rows}

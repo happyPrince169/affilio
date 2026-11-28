@@ -165,3 +165,20 @@ export interface AutomationSwitchesUpdate {
   daily_plan?: boolean;
   daily_plan_hour?: number;
 }
+
+// ---- Product steps (R2.1)
+
+export type ProductStepName =
+  "needs_link" | "needs_video" | "waiting_sample" | "video_not_approved" | "ready" | "published";
+
+export interface ProductStep {
+  product_id: string;
+  step: ProductStepName;
+  videos: number;
+  approved_videos: number;
+  published_posts: number;
+}
+
+export interface ProductStepList {
+  items: ProductStep[];
+}

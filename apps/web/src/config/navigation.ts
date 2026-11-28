@@ -1,30 +1,11 @@
-import {
-  AlertTriangle,
-  Bot,
-  CalendarCheck,
-  ChartColumn,
-  Clapperboard,
-  ClipboardList,
-  FolderOpen,
-  LayoutDashboard,
-  type LucideIcon,
-  Megaphone,
-  Package,
-  Send,
-  Settings,
-  ShoppingCart,
-  Upload,
-  Users,
-} from "lucide-react";
-
-export type MilestoneId = "M0" | "M1" | "M2" | "M3" | "M4" | "M5";
+import { CalendarCheck, FolderOpen, type LucideIcon, Package, Settings, Users } from "lucide-react";
 
 /**
- * Where an item appears (R1.4). `daily` is the work done every day; `more` is everything else,
- * one click away; `hidden` areas keep their pages and breadcrumbs but stay out of the menu
- * until they do something.
+ * The menu follows the workflow (R2.1): what needs you today, then products, their videos, the
+ * Pages they are posted to, and settings. `hidden` screens stay reachable from links and keep
+ * their breadcrumb; `parent` is the menu item they belong to.
  */
-export type NavSection = "daily" | "more" | "hidden";
+export type NavSection = "main" | "hidden";
 
 export interface NavItem {
   title: string;
@@ -32,10 +13,8 @@ export interface NavItem {
   icon: LucideIcon;
   description: string;
   section: NavSection;
-  /** Milestone in which this area becomes functional. */
-  milestone: MilestoneId;
-  /** True once the area is implemented; planned areas render a placeholder. */
-  available: boolean;
+  /** Menu item highlighted while a hidden screen is open. */
+  parent?: string;
 }
 
 export const mainNavigation: NavItem[] = [
@@ -43,136 +22,68 @@ export const mainNavigation: NavItem[] = [
     title: "Today",
     href: "/today",
     icon: CalendarCheck,
-    description: "The day's planned posts: check them and approve them all at once.",
-    section: "daily",
-    milestone: "M3",
-    available: true,
-  },
-  {
-    title: "Exceptions",
-    href: "/exceptions",
-    icon: AlertTriangle,
-    description: "Everything that needs a person, most urgent first.",
-    section: "daily",
-    milestone: "M3",
-    available: true,
+    description: "What needs you, then the day's planned posts: check them and approve them all.",
+    section: "main",
   },
   {
     title: "Products",
     href: "/products",
     icon: Package,
-    description: "Products from AffiScout with their affiliate links and videos.",
-    section: "daily",
-    milestone: "M2",
-    available: true,
+    description: "Products with their affiliate links, next step and sample purchases.",
+    section: "main",
   },
   {
     title: "Videos",
     href: "/content",
     icon: FolderOpen,
-    description: "Finished videos and footage; pick the product each video shows.",
-    section: "daily",
-    milestone: "M1",
-    available: true,
+    description: "Upload finished videos and pick the product each one shows.",
+    section: "main",
   },
   {
     title: "Pages",
     href: "/accounts",
     icon: Users,
     description: "Facebook Pages: connection, autopilot, posts per day, caption template.",
-    section: "daily",
-    milestone: "M3",
-    available: true,
-  },
-  {
-    title: "Purchases",
-    href: "/purchases",
-    icon: ShoppingCart,
-    description: "Sample purchase requests, orders, deliveries and received units.",
-    section: "daily",
-    milestone: "M2",
-    available: true,
-  },
-  {
-    title: "Campaigns",
-    href: "/distribution/campaigns",
-    icon: Megaphone,
-    description: "Campaigns, including the weekly ones autopilot creates.",
-    section: "daily",
-    milestone: "M3",
-    available: true,
-  },
-  {
-    title: "Distribution",
-    href: "/distribution",
-    icon: Send,
-    description: "Advanced: composer, calendar, publishing queue, link tasks and links.",
-    section: "more",
-    milestone: "M3",
-    available: true,
-  },
-  {
-    title: "Uploads",
-    href: "/uploads",
-    icon: Upload,
-    description: "Submit finished videos for review; resumable, many files at once.",
-    section: "more",
-    milestone: "M3",
-    available: true,
-  },
-  {
-    title: "Production",
-    href: "/production",
-    icon: Clapperboard,
-    description: "Filming and editing jobs with optional product and video associations.",
-    section: "more",
-    milestone: "M2",
-    available: true,
-  },
-  {
-    title: "Production report",
-    href: "/reports/production",
-    icon: ClipboardList,
-    description: "Submitted, reviewed and approved videos per owner, editor and period.",
-    section: "more",
-    milestone: "M3",
-    available: true,
-  },
-  {
-    title: "Overview",
-    href: "/overview",
-    icon: LayoutDashboard,
-    description: "System status, counters and milestone progress.",
-    section: "more",
-    milestone: "M0",
-    available: true,
+    section: "main",
   },
   {
     title: "Settings",
     href: "/settings",
     icon: Settings,
-    description: "Organization timezone, team members and roles, your password.",
-    section: "more",
-    milestone: "M3",
-    available: true,
+    description: "Automation, organization, team members and your password.",
+    section: "main",
   },
   {
-    title: "Analytics",
-    href: "/analytics",
-    icon: ChartColumn,
-    description: "Affiliate performance, revenue, and commission insights.",
+    title: "Purchases",
+    href: "/purchases",
+    icon: Package,
+    description: "Sample purchase requests, orders and deliveries.",
     section: "hidden",
-    milestone: "M4",
-    available: false,
+    parent: "/products",
   },
   {
-    title: "AI Assistant",
-    href: "/assistant",
-    icon: Bot,
-    description: "Claude-powered content planning and optimization.",
+    title: "Upload videos",
+    href: "/uploads",
+    icon: FolderOpen,
+    description: "Upload finished videos; resumable, many files at once.",
     section: "hidden",
-    milestone: "M5",
-    available: false,
+    parent: "/content",
+  },
+  {
+    title: "Publishing",
+    href: "/distribution",
+    icon: CalendarCheck,
+    description: "Advanced: publications, queue, calendar and link tasks.",
+    section: "hidden",
+    parent: "/today",
+  },
+  {
+    title: "Campaigns",
+    href: "/distribution/campaigns",
+    icon: CalendarCheck,
+    description: "Weekly campaigns autopilot creates.",
+    section: "hidden",
+    parent: "/today",
   },
 ];
 
@@ -186,6 +97,12 @@ export function findNavItem(pathname: string): NavItem | undefined {
     if (matches && (!best || item.href.length > best.href.length)) best = item;
   }
   return best;
+}
+
+/** The menu item to highlight for a path (a hidden screen highlights its parent). */
+export function activeMenuHref(pathname: string): string | undefined {
+  const item = findNavItem(pathname);
+  return item?.parent ?? item?.href;
 }
 
 export function navSection(section: NavSection): NavItem[] {

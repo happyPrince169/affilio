@@ -580,3 +580,31 @@ def product_summary(
         units_received=received,
         orders=[_order_summary(o) for o in orders],
     )
+
+
+def products_waiting_for_samples(session: Session, organization_id: uuid.UUID) -> set[uuid.UUID]:
+    """Products with an open sample request or an order not fully received yet (R2.1)."""
+    waiting = set(
+        session.scalars(
+            select(PurchaseRequest.product_id).where(
+                PurchaseRequest.organization_id == organization_id,
+                PurchaseRequest.status.in_(
+                    [PurchaseRequestStatus.REQUESTED, PurchaseRequestStatus.APPROVED]
+                ),
+            )
+        )
+    )
+    waiting.update(
+        session.scalars(
+            select(PurchaseOrderItem.product_id)
+            .join(PurchaseOrder, PurchaseOrder.id == PurchaseOrderItem.order_id)
+            .where(
+                PurchaseOrder.organization_id == organization_id,
+                PurchaseOrder.status.notin_(
+                    [PurchaseOrderStatus.CANCELLED, PurchaseOrderStatus.RECEIVED]
+                ),
+                PurchaseOrderItem.quantity_received < PurchaseOrderItem.quantity_ordered,
+            )
+        )
+    )
+    return waiting

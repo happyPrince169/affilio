@@ -1,8 +1,11 @@
+"use client";
+
 import type { ProductSummary } from "@affilio/shared-types";
+import { useQuery } from "@tanstack/react-query";
 import { ExternalLink, Film } from "lucide-react";
 import Link from "next/link";
 
-import { ProductStatusBadge } from "@/components/products/product-badges";
+import { ProductStepBadge } from "@/components/products/product-step-badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -12,18 +15,19 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { autopilotQueries } from "@/lib/api/autopilot";
 import { formatMoney, formatPercent, formatRelative } from "@/lib/format";
 
 export function ProductTable({ products }: { products: ProductSummary[] }) {
+  const steps = useQuery(autopilotQueries.productSteps());
+  const stepOf = new Map((steps.data?.items ?? []).map((s) => [s.product_id, s]));
   return (
     <div className="overflow-x-auto rounded-xl border bg-card">
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>Product</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>Seller</TableHead>
-            <TableHead>Category</TableHead>
+            <TableHead>Next step</TableHead>
             <TableHead className="text-right">Price</TableHead>
             <TableHead className="text-right">Est. commission</TableHead>
             <TableHead className="text-right">Videos</TableHead>
@@ -75,10 +79,8 @@ export function ProductTable({ products }: { products: ProductSummary[] }) {
                 </div>
               </TableCell>
               <TableCell>
-                <ProductStatusBadge status={product.status} />
+                <ProductStepBadge step={stepOf.get(product.id)} />
               </TableCell>
-              <TableCell className="text-muted-foreground">{product.seller_name ?? "–"}</TableCell>
-              <TableCell className="text-muted-foreground">{product.category ?? "–"}</TableCell>
               <TableCell className="text-right font-mono text-xs">
                 {formatMoney(product.observed_price, product.currency)}
               </TableCell>

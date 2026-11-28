@@ -10,7 +10,7 @@ from fastapi import APIRouter, Query
 
 from affilio.api.deps import CurrentIdentity, DbSession, RequireAdmin, RequireEditor, SettingsDep
 from affilio.core.audit import record_audit
-from affilio.modules.autopilot import exceptions, planner, today
+from affilio.modules.autopilot import exceptions, planner, steps, today
 from affilio.modules.autopilot.schemas import (
     ApproveRequest,
     ApproveResult,
@@ -20,6 +20,7 @@ from affilio.modules.autopilot.schemas import (
     MoveRequest,
     PlanRequest,
     PlanResponse,
+    ProductStepList,
     TodayBoard,
     TodayCard,
 )
@@ -167,3 +168,12 @@ def put_switches(
         )
     session.commit()
     return _switches(settings, organization)
+
+
+@router.get(
+    "/product-steps",
+    response_model=ProductStepList,
+    summary="The next workflow step of every product that is not archived (R2.1)",
+)
+def product_steps(identity: CurrentIdentity, session: DbSession) -> ProductStepList:
+    return steps.product_steps(session, identity.organization.id)

@@ -1,32 +1,30 @@
 import { describe, expect, it } from "vitest";
 
-import { findNavItem, navSection } from "@/config/navigation";
+import { activeMenuHref, findNavItem, navSection } from "@/config/navigation";
 
 describe("navigation", () => {
-  it("lists the daily work first, in order", () => {
-    expect(navSection("daily").map((i) => i.title)).toEqual([
+  it("shows the workflow in five items", () => {
+    expect(navSection("main").map((i) => i.title)).toEqual([
       "Today",
-      "Exceptions",
       "Products",
       "Videos",
       "Pages",
-      "Purchases",
-      "Campaigns",
+      "Settings",
     ]);
   });
 
-  it("keeps placeholders out of the menu", () => {
-    const shown = [...navSection("daily"), ...navSection("more")].map((i) => i.href);
-    expect(shown).not.toContain("/analytics");
-    expect(shown).not.toContain("/assistant");
+  it("highlights the parent of a hidden screen", () => {
+    expect(activeMenuHref("/purchases/orders/1")).toBe("/products");
+    expect(activeMenuHref("/uploads")).toBe("/content");
+    expect(activeMenuHref("/distribution/publications/abc")).toBe("/today");
+    expect(activeMenuHref("/distribution/campaigns/abc")).toBe("/today");
+    expect(activeMenuHref("/products/1")).toBe("/products");
   });
 
   it("matches the most specific item", () => {
     expect(findNavItem("/distribution/campaigns/abc")?.title).toBe("Campaigns");
-    expect(findNavItem("/distribution/queue")?.title).toBe("Distribution");
-    expect(findNavItem("/today")?.title).toBe("Today");
-    expect(findNavItem("/products/1")?.title).toBe("Products");
-    expect(findNavItem("/analytics")?.title).toBe("Analytics");
+    expect(findNavItem("/distribution/queue")?.title).toBe("Publishing");
     expect(findNavItem("/productsX")).toBeUndefined();
+    expect(findNavItem("/overview")).toBeUndefined();
   });
 });

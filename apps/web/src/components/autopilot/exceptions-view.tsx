@@ -6,7 +6,6 @@ import { ArrowRight, CircleCheck, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 
 import { useAuth } from "@/components/auth/auth-provider";
-import { PageHeader } from "@/components/layout/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -87,58 +86,43 @@ function Row({ item, timeZone, now }: { item: ExceptionItem; timeZone: string; n
   );
 }
 
-export function ExceptionsView() {
+/** "Needs attention" at the top of Today (R2.1; was the Exceptions screen). */
+export function NeedsAttention() {
   const { timezone } = useAuth();
   const exceptions = useQuery(autopilotQueries.exceptions());
   const now = exceptions.dataUpdatedAt || 0;
 
+  if (exceptions.isPending) return <Skeleton className="h-16 rounded-xl" />;
+  if (exceptions.isError)
+    return (
+      <Alert variant="destructive">
+        <TriangleAlert />
+        <AlertTitle>Could not load what needs attention</AlertTitle>
+        <AlertDescription>{exceptions.error.message}</AlertDescription>
+      </Alert>
+    );
+  const { items, counts } = exceptions.data;
+  if (items.length === 0)
+    return (
+      <p className="flex items-center gap-2 text-sm text-muted-foreground" id="attention">
+        <CircleCheck className="size-4 text-success" /> Nothing needs attention.
+      </p>
+    );
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Exceptions"
-        description="Everything that needs a person, most urgent first. Fix each item on the screen it links to."
-      />
-      {exceptions.isPending ? (
-        <Skeleton className="h-64 rounded-xl" />
-      ) : exceptions.isError ? (
-        <Alert variant="destructive">
-          <TriangleAlert />
-          <AlertTitle>Could not load exceptions</AlertTitle>
-          <AlertDescription>{exceptions.error.message}</AlertDescription>
-        </Alert>
-      ) : (
-        <>
-          {!exceptions.data.notifications_enabled ? (
-            <p className="text-sm text-muted-foreground">
-              AFFILIO does not send notifications yet. Check this page during the day.
-            </p>
-          ) : null}
-          {exceptions.data.items.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed px-6 py-16 text-center text-sm text-muted-foreground">
-              <CircleCheck className="size-6 text-success" />
-              Nothing needs attention.
-            </div>
-          ) : (
-            <>
-              <div className="flex flex-wrap gap-2 text-sm">
-                <Badge variant="destructive">{exceptions.data.counts.critical} urgent</Badge>
-                <Badge variant="secondary">{exceptions.data.counts.warning} need action</Badge>
-                <Badge variant="outline">{exceptions.data.counts.info} reminders</Badge>
-              </div>
-              <ul className="space-y-3">
-                {exceptions.data.items.map((item) => (
-                  <Row
-                    key={`${item.kind}:${item.ref_id}`}
-                    item={item}
-                    timeZone={timezone}
-                    now={now}
-                  />
-                ))}
-              </ul>
-            </>
-          )}
-        </>
-      )}
-    </div>
+    <section className="space-y-3" id="attention" aria-labelledby="attention-title">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="attention-title" className="text-base font-semibold">
+          Needs attention
+        </h2>
+        {counts.critical ? <Badge variant="destructive">{counts.critical} urgent</Badge> : null}
+        {counts.warning ? <Badge variant="secondary">{counts.warning} need action</Badge> : null}
+        {counts.info ? <Badge variant="outline">{counts.info} reminders</Badge> : null}
+      </div>
+      <ul className="space-y-3">
+        {items.map((item) => (
+          <Row key={`${item.kind}:${item.ref_id}`} item={item} timeZone={timezone} now={now} />
+        ))}
+      </ul>
+    </section>
   );
 }

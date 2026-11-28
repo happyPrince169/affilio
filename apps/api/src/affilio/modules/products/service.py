@@ -575,3 +575,30 @@ def products_by_media(
     for asset_id, product in rows:
         result[asset_id].append(product)
     return result
+
+
+def media_by_product(
+    session: Session, organization_id: uuid.UUID
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """Every product's linked videos (media asset ids), for the product steps (R2.1)."""
+    result: dict[uuid.UUID, list[uuid.UUID]] = {}
+    rows = session.execute(
+        select(ProductMediaLink.product_id, ProductMediaLink.media_asset_id).where(
+            ProductMediaLink.organization_id == organization_id
+        )
+    )
+    for product_id, asset_id in rows:
+        result.setdefault(product_id, []).append(asset_id)
+    return result
+
+
+def active_products(session: Session, organization_id: uuid.UUID) -> list[Product]:
+    """Products not archived (R2.1 product steps)."""
+    return list(
+        session.scalars(
+            select(Product).where(
+                Product.organization_id == organization_id,
+                Product.status != ProductStatus.ARCHIVED,
+            )
+        )
+    )

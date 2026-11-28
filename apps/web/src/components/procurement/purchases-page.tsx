@@ -327,7 +327,7 @@ export function PurchasesPage() {
     <div className="space-y-6">
       <PageHeader
         title="Purchases"
-        description="Approve what gets bought for filming, track orders and deliveries, and record what actually arrived. Procurement never changes a product's research status."
+        description="Samples bought for filming: approve requests, track orders, record what arrived."
         actions={
           stats.data ? (
             <div className="flex flex-wrap gap-2">

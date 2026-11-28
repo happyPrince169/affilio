@@ -97,7 +97,7 @@ export function ProductCatalog() {
     <div className="space-y-6">
       <PageHeader
         title="Products"
-        description="Shopee affiliate products under research. Commission figures are operator estimates until analytics (M4) reports actual earnings."
+        description="Each product shows its next step: link, sample, video, approval, posted."
         actions={
           <div className="flex items-center gap-2">
             <ImportDialog
