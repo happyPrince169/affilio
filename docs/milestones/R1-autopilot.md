@@ -259,3 +259,11 @@ renewing the lease per block. A 206 reply is treated as a transient interruption
 resumes from `bytes_transfered`. The mock provider refuses partial bodies the same way.
 Tests: live provider (one request, headers, 206, no `success`), engine (one request with
 2 KiB blocks). API suite 757 passed.
+
+Second live run (same day): the upload succeeded (9.9 MB of 9.9 MB), then the engine waited for
+Meta to finish processing before sending the finish request. Meta processes a Reel only after
+the finish request (status `upload_complete`, processing `not_started`), so the wait could only
+end at the 30-minute timeout; nothing was published. The engine now sends the finish on
+`upload_complete`, and provider reconciliation treats `upload_complete` with processing
+`not_started` as "finish not applied". The mock provider now processes only after the finish,
+as Meta does. API suite 758 passed.

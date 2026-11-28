@@ -681,7 +681,14 @@ def _step_poll_processing(
         upload.bytes_sent = int(status.bytes_transferred or 0)
         _set_phase(session, upload, UploadPhase.UPLOADING)
         return
-    if status.video_status == "ready" or status.processing_status == "completed":
+    if (
+        status.video_status in {"upload_complete", "ready"}
+        or status.processing_status == "completed"
+    ):
+        # Meta processes a Reel only after the finish request: right after the upload the
+        # status is `upload_complete` with processing `not_started`, so waiting for `ready`
+        # here would never end (R1.6, found on the first live run). `_step_verify` waits for
+        # processing and publishing after the finish.
         _set_phase(session, upload, UploadPhase.FINALIZING)
         return
     if _timed_out(settings, upload):
@@ -1084,7 +1091,14 @@ def reconcile_upload(
                 message=status.error or "provider reported an error",
                 identity=identity,
             )
-        elif status.video_status == "ready" and status.publish_status in (None, "draft"):
+        elif status.publish_status in (None, "draft", "not_published") and (
+            status.video_status == "ready"
+            or (
+                # Meta before any finish: uploaded, processing never started.
+                status.video_status == "upload_complete"
+                and status.processing_status in (None, "not_started")
+            )
+        ):
             # Upload complete, never published: the lost finish was not applied. Safe to fail;
             # an explicit retry starts a fresh upload. Nothing is re-sent automatically.
             upload.publish_request_status = PublishRequestStatus.REJECTED

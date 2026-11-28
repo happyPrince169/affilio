@@ -433,11 +433,19 @@ class MockMetaProvider(MetaProvider):
                 processing_status="in_progress",
                 raw={"mock": True},
             )
+        if not video["finish_count"]:
+            # As Meta does: an uploaded Reel is not processed until the finish request.
+            return ReelStatus(
+                video_status="upload_complete",
+                bytes_transferred=video["received"],
+                processing_status="not_started",
+                raw={"mock": True},
+            )
         return ReelStatus(
             video_status="ready",
             bytes_transferred=video["received"],
             processing_status="completed",
-            publish_status="draft" if video["finish_count"] else None,
+            publish_status="draft",
             raw={"mock": True},
         )
 

@@ -714,3 +714,26 @@ def test_upload_sends_the_file_in_one_request_despite_small_blocks(
     drive()
     assert refresh(api, job["id"])["status"] == "published"
     assert calls == [(0, 6_000, 6_000)]  # block size is 2048 in these tests
+
+
+def test_finish_is_sent_when_meta_reports_upload_complete(
+    api: TestClient, world: dict, db_session: Session, monkeypatch
+) -> None:
+    """R1.6: Meta processes a Reel only after the finish request; right after the upload its
+    status is `upload_complete` / processing `not_started`. The engine must not wait for
+    `ready` before finishing (that waited until the 30-minute timeout on the first live run)."""
+    seen: list[tuple[str, str | None]] = []
+    original = MockMetaProvider.reel_status
+
+    def spy(self, *, page_token, video_id):
+        status = original(self, page_token=page_token, video_id=video_id)
+        seen.append((status.video_status, status.processing_status))
+        return status
+
+    monkeypatch.setattr(MockMetaProvider, "reel_status", spy)
+    job = start_job(api, _job(api, world))
+    drive()
+    assert refresh(api, job["id"])["status"] == "published"
+    assert ("upload_complete", "not_started") in seen
+    rows = upload_rows(db_session, job["id"])
+    assert MockMetaProvider.finish_count(rows[0].provider_video_id) == 1
