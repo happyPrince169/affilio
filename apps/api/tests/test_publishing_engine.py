@@ -625,8 +625,12 @@ def test_live_accounts_are_never_api_eligible_in_this_milestone() -> None:
         permission_status = "ok"
         autopilot_enabled = True
 
+    from affilio.modules.identity.models import Organization
+
     real = Acc()
     real.is_mock = False
+    # Settings → Automation (R1.7): off until an admin turns it on, whatever the server cap says.
+    real.organization = Organization(live_publishing_enabled=False)
     mock = Acc()
     mock.is_mock = True
     from affilio.core.enums import Platform
@@ -648,7 +652,11 @@ def test_live_accounts_are_never_api_eligible_in_this_milestone() -> None:
         meta_app_secret="s",
         meta_oauth_redirect_uri="http://x/cb",
     )
+    assert account_api_eligibility(real, live_on).reason == "live_publishing_off"
+    real.organization.live_publishing_enabled = True
     assert account_api_eligibility(real, live_on).eligible
+    # Server cap off wins over the Settings switch.
+    assert account_api_eligibility(real, live_off).reason == "live_publishing_disabled"
     # R1.2: a Page with autopilot off is never published by the engine, live flags or not.
     real.autopilot_enabled = False
     assert account_api_eligibility(real, live_on).reason == "autopilot_off"

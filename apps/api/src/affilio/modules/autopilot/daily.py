@@ -1,9 +1,9 @@
 """Run the planner once a day from the publisher worker (R1.2).
 
-Off unless AUTOPILOT_DAILY_PLAN_ENABLED=true. Runs at or after AUTOPILOT_PLAN_HOUR in each
-organization's time zone, once per organization per day and per worker process. A restart may
-run it again the same day, which is harmless: the planner re-reads what is already planned and
-adds nothing twice.
+Runs for organizations that switched daily planning on in Settings (R1.7), at or after their
+planning hour in their time zone, once per organization per day and per worker process. A
+restart may run it again the same day, which is harmless: the planner re-reads what is already
+planned and adds nothing twice.
 """
 
 from __future__ import annotations
@@ -29,8 +29,6 @@ def reset() -> None:
 
 def maybe_run(session_factory, settings: Settings, *, now: datetime | None = None) -> int:
     """Plan today for every organization that has not been planned yet. Returns how many ran."""
-    if not settings.autopilot_daily_plan_enabled:
-        return 0
     moment = now or datetime.now(UTC)
     ran = 0
     with session_factory() as session:
@@ -38,10 +36,10 @@ def maybe_run(session_factory, settings: Settings, *, now: datetime | None = Non
     for org_id in org_ids:
         with session_factory() as session:
             organization = session.get(Organization, org_id)
-            if organization is None:
+            if organization is None or not organization.daily_plan_enabled:
                 continue
             local = moment.astimezone(planner.organization_zone(organization))
-            if local.hour < settings.autopilot_plan_hour or _done.get(org_id) == local.date():
+            if local.hour < organization.daily_plan_hour or _done.get(org_id) == local.date():
                 continue
             try:
                 planner.plan_day(session, settings, organization, day=local.date(), now=local)

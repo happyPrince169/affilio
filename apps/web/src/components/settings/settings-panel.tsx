@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth/auth-provider";
 import { PageHeader } from "@/components/layout/page-header";
+import { AutomationCard } from "@/components/settings/automation-card";
 import { MemberOwnerMappings } from "@/components/settings/owner-mappings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -381,10 +382,11 @@ export function SettingsPanel() {
     <div className="space-y-6">
       <PageHeader
         title="Settings"
-        description="Organization, team, content taxonomy, folder mapping and your account."
+        description="Automation, organization, team, content taxonomy, folder mapping and your account."
       />
-      <Tabs defaultValue="organization">
+      <Tabs defaultValue="automation">
         <TabsList className="flex-wrap">
+          <TabsTrigger value="automation">Automation</TabsTrigger>
           <TabsTrigger value="organization">Organization</TabsTrigger>
           <TabsTrigger value="members">Members</TabsTrigger>
           <TabsTrigger value="categories">Categories</TabsTrigger>
@@ -397,6 +399,9 @@ export function SettingsPanel() {
         <TabsContent value="folders" className="space-y-4 pt-4">
           <CategorySuggestions />
           <FolderRulesManager />
+        </TabsContent>
+        <TabsContent value="automation" className="pt-4">
+          <AutomationCard />
         </TabsContent>
         <TabsContent value="organization" className="pt-4">
           <OrganizationCard />

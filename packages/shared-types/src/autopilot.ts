@@ -145,3 +145,23 @@ export interface ExceptionList {
   /** No message leaves AFFILIO yet (R2): the list has to be watched. */
   notifications_enabled: boolean;
 }
+
+// ---- Settings → Automation (R1.7)
+
+/** Organization switches. `*_allowed` is the server cap: false = turned off on the server. */
+export interface AutomationSwitches {
+  live_publishing: boolean;
+  live_publishing_allowed: boolean;
+  comment_automation: boolean;
+  comment_automation_allowed: boolean;
+  daily_plan: boolean;
+  /** 0-23, in the organization's time zone. */
+  daily_plan_hour: number;
+}
+
+export interface AutomationSwitchesUpdate {
+  live_publishing?: boolean;
+  comment_automation?: boolean;
+  daily_plan?: boolean;
+  daily_plan_hour?: number;
+}

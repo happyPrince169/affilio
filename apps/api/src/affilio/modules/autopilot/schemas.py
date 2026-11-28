@@ -165,3 +165,24 @@ class ExceptionList(BaseModel):
     counts: ExceptionCounts
     # No message is sent outside AFFILIO yet (R2); this screen has to be watched.
     notifications_enabled: bool
+
+
+class AutomationSwitches(BaseModel):
+    """Settings → Automation (R1.7). `*_allowed` is the server cap: when false the switch has no
+    effect until the operator raises the cap on the server."""
+
+    live_publishing: bool
+    live_publishing_allowed: bool
+    comment_automation: bool
+    comment_automation_allowed: bool
+    daily_plan: bool
+    daily_plan_hour: int
+
+
+class AutomationSwitchesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    live_publishing: bool | None = None
+    comment_automation: bool | None = None
+    daily_plan: bool | None = None
+    daily_plan_hour: int | None = Field(default=None, ge=0, le=23)

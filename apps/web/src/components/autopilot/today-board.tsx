@@ -250,12 +250,17 @@ function Notices({ board }: { board: TodayBoard }) {
   if (!board.live_publishing_enabled)
     notes.push({
       title: "Live publishing is off",
-      text: "Approved posts stay scheduled but are not sent to Facebook until live publishing is switched on.",
+      text: "Approved posts stay scheduled but are not sent to Facebook. Turn it on under Settings → Automation.",
+    });
+  else if (!board.comment_automation_enabled)
+    notes.push({
+      title: "Link comments are off",
+      text: "Reels are published without the product link in the first comment. Turn it on under Settings → Automation.",
     });
   if (!board.daily_plan_enabled)
     notes.push({
       title: "Daily planning is off",
-      text: `Posts are planned only when someone presses Plan now. When switched on, it runs at ${board.plan_hour}:00 every day.`,
+      text: `Posts are planned only when someone presses Plan now. Turn it on under Settings → Automation to plan at ${board.plan_hour}:00 every day.`,
     });
   if (!notes.length) return null;
   return (

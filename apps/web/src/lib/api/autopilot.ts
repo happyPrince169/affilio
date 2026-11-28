@@ -1,6 +1,8 @@
 import type {
   ApproveItem,
   ApproveResult,
+  AutomationSwitches,
+  AutomationSwitchesUpdate,
   ExceptionList,
   MoveRequest,
   PlanRequest,
@@ -27,6 +29,14 @@ export const movePost = (id: string, body: MoveRequest) =>
 
 export const fetchExceptions = () => apiFetch<ExceptionList>(`${BASE}/exceptions`);
 
+export const fetchSwitches = () => apiFetch<AutomationSwitches>(`${BASE}/switches`);
+export const updateSwitches = (body: AutomationSwitchesUpdate) =>
+  apiFetch<AutomationSwitches>(`${BASE}/switches`, {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(body),
+  });
+
 export const autopilotQueries = {
   all: () => ["autopilot"] as const,
   exceptions: () =>
@@ -35,6 +45,12 @@ export const autopilotQueries = {
       queryFn: fetchExceptions,
       staleTime: 5_000,
       refetchInterval: 30_000,
+    }),
+  switches: () =>
+    queryOptions({
+      queryKey: [...autopilotQueries.all(), "switches"] as const,
+      queryFn: fetchSwitches,
+      staleTime: 5_000,
     }),
   today: (day?: string) =>
     queryOptions({

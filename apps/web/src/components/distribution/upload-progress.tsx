@@ -65,7 +65,8 @@ export const ELIGIBILITY_LABEL: Record<string, string> = {
   autopilot_off: "Autopilot is off for this Page: switch it on in Accounts to publish via API",
   mock_account_in_live_mode: "Mock Page cannot publish in live mode",
   real_account_in_mock_mode: "Real Page cannot publish in mock mode",
-  live_publishing_disabled: "Live publishing is disabled (activation pending)",
+  live_publishing_disabled: "Live publishing is turned off on the server",
+  live_publishing_off: "Live publishing is off (Settings → Automation)",
   meta_not_configured: "Meta app not configured",
 };
 

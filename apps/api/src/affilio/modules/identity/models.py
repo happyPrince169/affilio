@@ -6,7 +6,17 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, UniqueConstraint, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -22,12 +32,30 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Tenant boundary. Every business record is scoped to exactly one organization."""
 
     __tablename__ = "organizations"
+    __table_args__ = (
+        CheckConstraint("daily_plan_hour BETWEEN 0 AND 23", name="daily_plan_hour_range"),
+    )
 
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     slug: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
     # IANA zone used to display schedules; storage is always UTC.
     timezone: Mapped[str] = mapped_column(
         String(64), nullable=False, default="Asia/Ho_Chi_Minh", server_default=text("'UTC'")
+    )
+    # Automation switches (R1.7), changed by admins in Settings. Each is ANDed with the server
+    # cap in the environment (META_LIVE_PUBLISHING_ENABLED, META_COMMENT_AUTOMATION_ENABLED),
+    # which stays the emergency off. All start off.
+    live_publishing_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    comment_automation_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    daily_plan_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    daily_plan_hour: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=6, server_default=text("6")
     )
 
     memberships: Mapped[list[OrganizationMembership]] = relationship(

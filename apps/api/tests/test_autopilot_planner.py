@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from affilio.app import create_app
-from affilio.core.config import Settings, get_settings
+from affilio.core.config import get_settings
 from affilio.core.enums import MembershipRole
 from affilio.db.session import dispose_engine, get_session_factory
 from affilio.modules.autopilot import daily, planner
@@ -288,7 +288,10 @@ def test_daily_run_is_off_by_default_and_runs_once(api, db_session, organization
     at_nine = datetime.combine(DAY, datetime.min.time(), tzinfo=TZ).replace(hour=5)
     assert daily.maybe_run(factory, get_settings(), now=at_nine) == 0  # disabled by default
 
-    enabled = Settings(**{**get_settings().model_dump(), "autopilot_daily_plan_enabled": True})
+    # Switched on in Settings (R1.7); the hour stays the default 6.
+    organization.daily_plan_enabled = True
+    db_session.commit()
+    enabled = get_settings()
     assert daily.maybe_run(factory, enabled, now=at_nine) == 0  # before 06:00
     at_seven = at_nine.replace(hour=7)
     assert daily.maybe_run(factory, enabled, now=at_seven) == 1

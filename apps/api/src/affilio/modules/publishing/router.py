@@ -18,6 +18,7 @@ from affilio.api.deps import (
 )
 from affilio.core.audit import record_audit
 from affilio.core.enums import CampaignStatus, Platform, PublicationStatus
+from affilio.modules.identity import automation
 from affilio.modules.publishing import link_delivery, service
 from affilio.modules.publishing.schemas import (
     CalendarResponse,
@@ -869,7 +870,8 @@ def link_work_queue(
     identity: RequireEditor, session: DbSession, settings: SettingsDep
 ) -> LinkWorkQueue:
     rows = link_delivery.work_queue(session, identity.organization.id)
-    return link_delivery.queue_response(settings, rows)
+    enabled = automation.switches(settings, identity.organization).comment_automation
+    return link_delivery.queue_response(settings, rows, automation_enabled=enabled)
 
 
 @router.get(

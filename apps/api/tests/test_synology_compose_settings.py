@@ -39,8 +39,6 @@ D21 = {
     "LINK_VERIFY_DELAYS_SECONDS": ("link_verify_delays_seconds", "5,15,45,120"),
     "LINK_MAX_COMMENT_SENDS": ("link_max_comment_sends", "2"),
     "LINK_LEASE_SECONDS": ("link_lease_seconds", "60"),
-    "AUTOPILOT_DAILY_PLAN_ENABLED": ("autopilot_daily_plan_enabled", "false"),
-    "AUTOPILOT_PLAN_HOUR": ("autopilot_plan_hour", "6"),
     "AUTOPILOT_LEAD_MINUTES": ("autopilot_lead_minutes", "30"),
 }
 API_IMAGE_SERVICES = ("api", "worker", "publisher", "exporter")
@@ -148,8 +146,6 @@ def test_default_configuration_is_safe(clean_env):
     assert settings.meta_comment_request_on_login is False
     assert settings.meta_login_scopes == settings.meta_oauth_scopes  # login unchanged
     assert settings.link_max_comment_sends == 2
-    assert settings.autopilot_daily_plan_enabled is False
-    assert settings.autopilot_daily_plan_enabled is False
 
 
 def test_application_receives_operator_values(clean_env):
@@ -201,8 +197,6 @@ def test_application_receives_operator_values(clean_env):
         ("LINK_MAX_COMMENT_SENDS", "3"),
         ("LINK_MAX_COMMENT_SENDS", "0"),
         ("LINK_LEASE_SECONDS", "1"),
-        ("AUTOPILOT_DAILY_PLAN_ENABLED", "sometimes"),
-        ("AUTOPILOT_PLAN_HOUR", "24"),
         ("AUTOPILOT_LEAD_MINUTES", "-5"),
     ],
 )

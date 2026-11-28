@@ -88,6 +88,15 @@ live_db_revision() {
   { ${DOCKER} exec affilio-postgres psql -U "$(env_value POSTGRES_USER || echo affilio)" -d "$(env_value POSTGRES_DB || echo affilio)" -Atc "select version_num from alembic_version" 2>/dev/null || true; } | tr -d '\r'
 }
 
+# Live-publishing activity, read-only: "<organizations with live publishing on>,<uploads in
+# flight>". Empty when postgres is not running or the query fails (e.g. schema before 0023).
+live_publishing_activity() {
+  local user db
+  user="$(env_value POSTGRES_USER)"
+  db="$(env_value POSTGRES_DB)"
+  { ${DOCKER} exec affilio-postgres psql -U "${user:-affilio}" -d "${db:-affilio}" -Atc "select (select count(*) from organizations where live_publishing_enabled) || ',' || (select count(*) from publication_uploads where phase not in ('published','failed','abandoned'))" 2>/dev/null || true; } | tr -d '\r'
+}
+
 # $1 image, $2 revision. Prints "heads=<a,b>"; exit 0 = revision known to the image, 2 = unknown,
 # anything else = the probe itself failed (image without alembic, docker error): unknown.
 image_alembic_heads() {
@@ -163,9 +172,19 @@ preflight() {
   [[ ${#missing[@]} -eq 0 ]] || fail "unset in .env: ${missing[*]}"
   [[ "$(env_value POSTGRES_PASSWORD)" != "change-me-postgres" ]] || fail "POSTGRES_PASSWORD still has the example value"
   [[ "$(env_value MEDIA_ADMIN_TOKEN)" != "change-me-admin-token" ]] || fail "MEDIA_ADMIN_TOKEN still has the example value"
+  # R1.7: META_LIVE_PUBLISHING_ENABLED is the server cap; publishing is switched in Settings →
+  # Automation. With the cap up, deploy only while Settings has it off and no Reel is in flight;
+  # anything that cannot be checked (database down, schema before 0023) refuses.
   case "$(env_value META_LIVE_PUBLISHING_ENABLED | tr '[:upper:]' '[:lower:]')" in
     ""|false|0|no) ;;
-    *) fail "META_LIVE_PUBLISHING_ENABLED is enabled in .env; live Facebook publishing is not activated yet (docs/integrations/meta-live-publishing-activation.md)" ;;
+    *)
+      local activity
+      activity="$(live_publishing_activity)"
+      case "$activity" in
+        0,0) log "live publishing cap is on in .env; switched off in Settings and no Reel in flight" ;;
+        [0-9]*,[0-9]*) fail "live publishing is on in Settings (organizations: ${activity%%,*}) or a Reel is in flight (uploads: ${activity##*,}); switch it off under Settings → Automation, let uploads finish, then deploy" ;;
+        *) fail "META_LIVE_PUBLISHING_ENABLED is true in .env and the database could not be checked (not running, or schema before 0023_automation_switches); set it to false for this deployment" ;;
+      esac ;;
   esac
   case "$(env_value META_PROVIDER_MODE | tr '[:upper:]' '[:lower:]')" in
     ""|live) ;;
@@ -204,7 +223,7 @@ preflight() {
   else
     log "exports profile: inactive — the exporter service is not started"
   fi
-  log "preflight OK (compose project '$PROJECT', live publishing disabled)"
+  log "preflight OK (compose project '$PROJECT', no live publishing in progress)"
 }
 
 first_deployment() {

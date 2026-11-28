@@ -35,6 +35,10 @@ case "$1" in
     fi
     exit 0 ;;
   exec)  # pg_dump for the backup; the read-only alembic_version select for the rollback guard
+    if [[ "$*" == *live_publishing_enabled* ]]; then  # R1.7 deploy guard
+      [[ -f "$ctl/live-activity" ]] || exit 1
+      cat "$ctl/live-activity"; exit 0
+    fi
     if [[ "$*" == *alembic_version* ]]; then
       [[ -f "$ctl/db-unreachable" ]] && exit 1
       [[ -f "$ctl/db-revision" ]] || exit 1
@@ -536,3 +540,38 @@ def test_rollback_guard_does_not_hardcode_the_revision(project: Path) -> None:
     code, err, calls = _run(project, "rollback")
     assert code != 0 and "does not know (its head: 0042_future)" in err
     _assert_nothing_changed(calls)
+
+
+# ------------------------------------------------------------ live publishing cap (R1.7)
+
+
+def _cap_on(project: Path, activity: str | None) -> None:
+    _set_env(project, "META_LIVE_PUBLISHING_ENABLED", "true")
+    ctl = project.parent / "ctl"
+    (ctl / "live-activity").unlink(missing_ok=True)
+    if activity is not None:
+        (ctl / "live-activity").write_text(activity + "\n")
+
+
+def test_cap_on_deploys_when_settings_has_publishing_off_and_nothing_in_flight(
+    project: Path,
+) -> None:
+    _cap_on(project, "0,0")
+    code, err, _ = _run(project, "check")
+    assert code == 0, err
+    assert "switched off in Settings and no Reel in flight" in err
+
+
+@pytest.mark.parametrize("activity", ["1,0", "0,2"])
+def test_cap_on_refuses_while_publishing_is_on_or_a_reel_is_in_flight(
+    project: Path, activity: str
+) -> None:
+    _cap_on(project, activity)
+    code, err, _ = _run(project, "check")
+    assert code != 0 and "Settings → Automation" in err
+
+
+def test_cap_on_refuses_when_the_database_cannot_be_checked(project: Path) -> None:
+    _cap_on(project, None)  # postgres down, or a schema before 0023
+    code, err, _ = _run(project, "check")
+    assert code != 0 and "could not be checked" in err

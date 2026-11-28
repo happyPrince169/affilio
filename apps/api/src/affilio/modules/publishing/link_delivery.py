@@ -55,6 +55,8 @@ from affilio.modules.accounts.providers.base import (
     RateLimitedError,
     TokenInvalidError,
 )
+from affilio.modules.identity import automation
+from affilio.modules.identity.models import Organization
 from affilio.modules.publishing.errors import (
     CommentAutomationDisabledError,
     LinkDeliveryBusyError,
@@ -160,7 +162,7 @@ def build_plan(job: PublicationJob) -> dict[str, Any] | None:
 
 def caption_includes_links(settings: Settings, job: PublicationJob) -> bool:
     """Whether the Reel description must carry the link (placement `caption` or `both`)."""
-    if not settings.meta_comment_automation_enabled:
+    if not automation.comment_automation_on(settings, job):
         return False
     snapshot = job.approved_snapshot
     plan = snapshot.link_delivery if snapshot is not None else None
@@ -181,7 +183,7 @@ def open_for_published(
     Returns None when the feature is off or the approved snapshot carries no plan (approved
     before D2.1, or not a Facebook publication): such publications are left exactly as before.
     """
-    if not settings.meta_comment_automation_enabled:
+    if not automation.comment_automation_on(settings, job):
         return None
     snapshot = job.approved_snapshot
     plan = snapshot.link_delivery if snapshot is not None else None
@@ -528,6 +530,10 @@ def claim_due(
         .where(
             PublicationLinkDelivery.link_status.in_([S.PENDING, S.POSTING]),
             PublicationLinkDelivery.next_action_at <= now,
+            # Only organizations that turned comment automation on in Settings (R1.7).
+            PublicationLinkDelivery.organization_id.in_(
+                select(Organization.id).where(Organization.comment_automation_enabled.is_(True))
+            ),
             (PublicationLinkDelivery.lease_expires_at.is_(None))
             | (PublicationLinkDelivery.lease_expires_at < now),
         )
@@ -571,6 +577,12 @@ def run_step(
     delivery = _load(session, delivery_id)
     if delivery is None or not delivery.is_open or delivery.lease_owner != worker_id:
         session.rollback()
+        return None
+    if not automation.comment_automation_on(settings, delivery):
+        # Switched off in Settings after the claim: hand the row back untouched.
+        delivery.lease_owner = None
+        delivery.lease_expires_at = None
+        session.commit()
         return None
     try:
         token = _page_token(session, settings, delivery)
@@ -839,7 +851,7 @@ class RetryEligibility:
 def retry_eligibility(settings: Settings, delivery: PublicationLinkDelivery) -> RetryEligibility:
     if delivery.link_status != S.LINK_INCOMPLETE:
         return RetryEligibility(False, False, "Not waiting for an operator")
-    if not settings.meta_comment_automation_enabled:
+    if not automation.comment_automation_on(settings, delivery):
         return RetryEligibility(False, False, "Comment automation is switched off")
     if delivery.failure_code in NON_RETRYABLE_CODES:
         return RetryEligibility(False, False, "Automation cannot fix this; complete it manually")
@@ -910,7 +922,7 @@ def check(
 ) -> PublicationLinkDelivery:
     """Read the comments now. Marks the link posted only if the Page's own comment is found;
     otherwise nothing changes. Sends nothing."""
-    if not settings.meta_comment_automation_enabled:
+    if not automation.for_organization_id(session, settings, organization_id).comment_automation:
         raise CommentAutomationDisabledError("Comment automation is switched off")
     delivery = _locked(session, organization_id, delivery_id)
     if delivery.link_status == S.POSTED:
@@ -1099,9 +1111,11 @@ def to_response(settings: Settings, delivery: PublicationLinkDelivery) -> LinkDe
     )
 
 
-def queue_response(settings: Settings, deliveries: list[PublicationLinkDelivery]) -> LinkWorkQueue:
+def queue_response(
+    settings: Settings, deliveries: list[PublicationLinkDelivery], *, automation_enabled: bool
+) -> LinkWorkQueue:
     return LinkWorkQueue(
-        automation_enabled=settings.meta_comment_automation_enabled,
+        automation_enabled=automation_enabled,
         automation_budget_seconds=settings.link_automation_budget_seconds,
         sla_seconds=settings.link_task_sla_seconds,
         target_strategy=CommentTargetStrategy(settings.meta_comment_target_strategy),

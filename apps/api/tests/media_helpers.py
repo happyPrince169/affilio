@@ -165,7 +165,14 @@ def build_settings(dirs: MediaDirs, **overrides: object) -> Settings:
 
 
 def create_organization(session: Session) -> Organization:
-    organization = Organization(name="Media Test Org", slug=f"media-test-{uuid.uuid4().hex[:10]}")
+    # Settings switches on (R1.7): tests steer publishing and comments with the server caps
+    # (environment), as before; tests of the switches themselves turn them off explicitly.
+    organization = Organization(
+        name="Media Test Org",
+        slug=f"media-test-{uuid.uuid4().hex[:10]}",
+        live_publishing_enabled=True,
+        comment_automation_enabled=True,
+    )
     session.add(organization)
     session.flush()
     return organization

@@ -9,10 +9,13 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from affilio.api.deps import CurrentIdentity, DbSession, RequireAdmin, RequireEditor, SettingsDep
+from affilio.core.audit import record_audit
 from affilio.modules.autopilot import exceptions, planner, today
 from affilio.modules.autopilot.schemas import (
     ApproveRequest,
     ApproveResult,
+    AutomationSwitches,
+    AutomationSwitchesUpdate,
     ExceptionList,
     MoveRequest,
     PlanRequest,
@@ -20,6 +23,7 @@ from affilio.modules.autopilot.schemas import (
     TodayBoard,
     TodayCard,
 )
+from affilio.modules.identity import automation
 
 router = APIRouter(prefix="/autopilot", tags=["autopilot"])
 
@@ -106,3 +110,60 @@ def list_exceptions(
     identity: CurrentIdentity, session: DbSession, settings: SettingsDep
 ) -> ExceptionList:
     return exceptions.collect(session, settings, identity.organization)
+
+
+# ====================================================================== switches (R1.7)
+
+
+def _switches(settings, organization) -> AutomationSwitches:
+    org = organization
+    return AutomationSwitches(
+        live_publishing=org.live_publishing_enabled,
+        live_publishing_allowed=bool(settings.meta_live_publishing_enabled),
+        comment_automation=org.comment_automation_enabled,
+        comment_automation_allowed=bool(settings.meta_comment_automation_enabled),
+        daily_plan=org.daily_plan_enabled,
+        daily_plan_hour=org.daily_plan_hour,
+    )
+
+
+@router.get(
+    "/switches",
+    response_model=AutomationSwitches,
+    summary="Automation switches for the organization and the server caps",
+)
+def get_switches(identity: CurrentIdentity, settings: SettingsDep) -> AutomationSwitches:
+    return _switches(settings, identity.organization)
+
+
+@router.put(
+    "/switches",
+    response_model=AutomationSwitches,
+    summary="Turn live publishing, link comments or daily planning on or off (admin, audited)",
+)
+def put_switches(
+    body: AutomationSwitchesUpdate,
+    identity: RequireAdmin,
+    session: DbSession,
+    settings: SettingsDep,
+) -> AutomationSwitches:
+    organization = identity.organization
+    changes = automation.update_switches(
+        organization,
+        live_publishing=body.live_publishing,
+        comment_automation=body.comment_automation,
+        daily_plan=body.daily_plan,
+        daily_plan_hour=body.daily_plan_hour,
+    )
+    if changes:
+        record_audit(
+            session,
+            organization_id=organization.id,
+            identity=identity,
+            action="organization.automation_switches",
+            entity_type="organization",
+            entity_id=organization.id,
+            data=changes,
+        )
+    session.commit()
+    return _switches(settings, organization)

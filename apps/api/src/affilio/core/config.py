@@ -233,12 +233,8 @@ class Settings(BaseSettings):
     # never more than one resend, and only after read-backs
     link_max_comment_sends: int = Field(default=2, ge=1, le=2)
     link_lease_seconds: int = Field(default=60, ge=10, le=600)
-    # R1 autopilot planner, in the organization's time zone (Settings). The daily run is OFF by
-    # default; an admin can still plan on demand.
-    # It only prepares posts for review (or, on Pages set to fully automatic, schedules them);
-    # publishing itself still needs the live flags and the Page's autopilot switch.
-    autopilot_daily_plan_enabled: bool = False
-    autopilot_plan_hour: int = Field(default=6, ge=0, le=23)
+    # R1 autopilot planner. The daily run and its hour are switched in Settings per organization
+    # (R1.7, `organizations.daily_plan_*`); only the lead time is a server setting.
     autopilot_lead_minutes: int = Field(default=30, ge=0, le=720)
 
     @field_validator("meta_comment_required_scopes", "meta_comment_oauth_scopes")

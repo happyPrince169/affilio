@@ -45,6 +45,7 @@ from affilio.modules.accounts import service as accounts_service
 from affilio.modules.accounts.models import SocialAccount
 from affilio.modules.content import service as links_service
 from affilio.modules.content.models import AffiliateLink
+from affilio.modules.identity import automation
 from affilio.modules.media import classification
 from affilio.modules.media import service as media_service
 from affilio.modules.media.exports import readiness_from_db
@@ -2270,7 +2271,9 @@ def engine_status(session: Session, organization_id: uuid.UUID, settings: Settin
         )
     return EngineStatus(
         mode=settings.meta_provider_mode,
-        live_publishing_enabled=settings.meta_live_publishing_enabled,
+        live_publishing_enabled=automation.for_organization_id(
+            session, settings, organization_id
+        ).live_publishing,
         workers=workers,
         healthy_workers=sum(1 for w in workers if w.healthy),
         phase_counts=counts,

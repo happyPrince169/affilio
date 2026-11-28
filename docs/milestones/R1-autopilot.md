@@ -267,3 +267,26 @@ end at the 30-minute timeout; nothing was published. The engine now sends the fi
 `upload_complete`, and provider reconciliation treats `upload_complete` with processing
 `not_started` as "finish not applied". The mock provider now processes only after the finish,
 as Meta does. API suite 758 passed.
+
+## R1.7 — automation switches in Settings (2026-11-28)
+
+Admins switch **live publishing**, **link in the first comment** and **daily planning** (with its
+hour) under **Settings → Automation**; each change is audited. The NAS `.env` flags
+`META_LIVE_PUBLISHING_ENABLED` and `META_COMMENT_AUTOMATION_ENABLED` remain as the server cap
+(both must be on); set them to `true` once and use them only as the emergency off. Daily
+planning needs no cap. `AUTOPILOT_DAILY_PLAN_ENABLED` and `AUTOPILOT_PLAN_HOUR` are gone.
+Decision: [ADR 0015](../decisions/0015-automation-switches-with-server-cap.md).
+
+- Migration `0023_automation_switches`: four columns on `organizations`, all off (hour 6).
+- `affilio.modules.identity.automation` is the single place that decides; the engine
+  eligibility (`live_publishing_off` when the switch is off), link delivery (opening, claiming,
+  retry, check, caption links), the Today board and the engine status use it.
+- API: `GET /autopilot/switches` (members), `PUT /autopilot/switches` (admins).
+- Web: Settings opens on **Automation**; turning live publishing on asks for confirmation; a
+  switch blocked by the server cap says so. Today's notices point there.
+- Deploy guard: with the cap on, deploys only when no organization has live publishing on and
+  no upload is in flight; refuses when that cannot be checked (including before 0023).
+
+Deploying R1.7 the first time: the database is still at 0022, so the guard cannot check and
+`.env` must have `META_LIVE_PUBLISHING_ENABLED=false` for that deployment. Afterwards set both
+caps to `true` once and use Settings.

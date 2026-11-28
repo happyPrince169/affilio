@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from affilio.core.config import Settings
 from affilio.core.enums import Platform
 from affilio.modules.accounts.models import SocialAccount
+from affilio.modules.identity import automation
 from affilio.modules.publishing.models import PublicationJob
 
 
@@ -41,6 +42,8 @@ def account_api_eligibility(account: SocialAccount, settings: Settings) -> Eligi
         return Eligibility(False, "real_account_in_mock_mode")
     if not settings.meta_live_publishing_enabled:
         return Eligibility(False, "live_publishing_disabled")
+    if not automation.live_publishing_on(settings, account):
+        return Eligibility(False, "live_publishing_off")
     if not settings.is_meta_configured:
         return Eligibility(False, "meta_not_configured")
     return Eligibility(True)

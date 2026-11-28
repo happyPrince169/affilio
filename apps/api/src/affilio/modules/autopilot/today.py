@@ -27,6 +27,7 @@ from affilio.modules.autopilot.schemas import (
     TodayCounts,
     TodayPage,
 )
+from affilio.modules.identity import automation
 from affilio.modules.identity.models import Organization
 from affilio.modules.publishing import link_delivery
 from affilio.modules.publishing import service as publishing_service
@@ -99,13 +100,14 @@ def board(
         problems=sum(s in PROBLEMS for s in statuses),
         link_tasks=len(link_delivery.work_queue(session, organization.id)),
     )
+    switches = automation.switches(settings, organization)
     return TodayBoard(
         day=day,
         timezone=tz.key,
-        daily_plan_enabled=settings.autopilot_daily_plan_enabled,
-        plan_hour=settings.autopilot_plan_hour,
-        live_publishing_enabled=settings.meta_live_publishing_enabled,
-        comment_automation_enabled=settings.meta_comment_automation_enabled,
+        daily_plan_enabled=switches.daily_plan,
+        plan_hour=switches.daily_plan_hour,
+        live_publishing_enabled=switches.live_publishing,
+        comment_automation_enabled=switches.comment_automation,
         counts=counts,
         pages=pages,
         cards=cards,
