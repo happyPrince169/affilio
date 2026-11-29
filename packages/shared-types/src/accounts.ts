@@ -53,6 +53,9 @@ export interface SocialAccount {
   posting_window_start_hour: number;
   posting_window_end_hour: number;
   caption_template: string | null;
+  /** R1.8: also post approved videos without an affiliate link, after product videos. */
+  post_videos_without_link: boolean;
+  no_link_caption_template: string | null;
   /** D2.2B.1: comment automation, independent of publishing. */
   can_comment: boolean;
   comment_permission_status: CommentPermissionStatus;
@@ -87,6 +90,8 @@ export interface SocialAccountUpdate {
   posting_window_start_hour?: number;
   posting_window_end_hour?: number;
   caption_template?: string | null;
+  post_videos_without_link?: boolean;
+  no_link_caption_template?: string | null;
 }
 
 export interface SocialAccountStatusChange {

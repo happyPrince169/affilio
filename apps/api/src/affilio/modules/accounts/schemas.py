@@ -88,11 +88,22 @@ class SocialAccountUpdate(_AccountFieldRules):
         default=None, max_length=autopilot.MAX_CAPTION_TEMPLATE_CHARS
     )
 
+    post_videos_without_link: bool | None = None
+    no_link_caption_template: str | None = Field(
+        default=None, max_length=autopilot.MAX_CAPTION_TEMPLATE_CHARS
+    )
+
     @field_validator("caption_template")
     @classmethod
     def _template(cls, value: str | None) -> str | None:
         value = (value or "").strip() or None
         return autopilot.validate_caption_template(value) if value else None
+
+    @field_validator("no_link_caption_template")
+    @classmethod
+    def _no_link_template(cls, value: str | None) -> str | None:
+        value = (value or "").strip() or None
+        return autopilot.validate_no_link_template(value) if value else None
 
 
 class SocialAccountStatusChange(BaseModel):
@@ -133,6 +144,8 @@ class SocialAccountResponse(AccountModel):
     posting_window_start_hour: int = autopilot.DEFAULT_WINDOW_START_HOUR
     posting_window_end_hour: int = autopilot.DEFAULT_WINDOW_END_HOUR
     caption_template: str | None = None
+    post_videos_without_link: bool = False
+    no_link_caption_template: str | None = None
     is_mock: bool = False
     can_publish: bool = False
     # D2.2B.1: comment automation, independent of publishing.

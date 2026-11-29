@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { unknownPlaceholders } from "@/components/accounts/autopilot-settings-dialog";
+import {
+  NO_LINK_PLACEHOLDERS,
+  unknownPlaceholders,
+} from "@/components/accounts/autopilot-settings-dialog";
 import { autopilotProductHint } from "@/components/products/linked-products-card";
 
 describe("unknownPlaceholders", () => {
@@ -19,5 +22,12 @@ describe("autopilotProductHint", () => {
     expect(autopilotProductHint(2, true)).toMatch(/more than one/);
     expect(autopilotProductHint(1, false)).toMatch(/no affiliate link/);
     expect(autopilotProductHint(1, true)).toMatch(/can plan/);
+  });
+});
+
+describe("no-link caption placeholders (R1.8)", () => {
+  it("allows only {title}", () => {
+    expect(unknownPlaceholders("{title}\nXem thêm", NO_LINK_PLACEHOLDERS)).toEqual([]);
+    expect(unknownPlaceholders("{title} {price}", NO_LINK_PLACEHOLDERS)).toEqual(["price"]);
   });
 });

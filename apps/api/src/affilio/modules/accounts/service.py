@@ -86,6 +86,8 @@ def to_response(account: SocialAccount) -> SocialAccountResponse:
         posting_window_start_hour=account.posting_window_start_hour,
         posting_window_end_hour=account.posting_window_end_hour,
         caption_template=account.caption_template,
+        post_videos_without_link=account.post_videos_without_link,
+        no_link_caption_template=account.no_link_caption_template,
         is_mock=account.is_mock,
         can_publish=account.can_publish,
         permission_status=account.permission_status,
@@ -173,6 +175,7 @@ def update_account(
         "daily_post_limit",
         "posting_window_start_hour",
         "posting_window_end_hour",
+        "post_videos_without_link",
     )
     changes = data.model_dump(exclude_unset=True)
     for key, value in changes.items():

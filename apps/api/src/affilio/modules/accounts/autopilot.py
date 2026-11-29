@@ -41,6 +41,19 @@ def validate_caption_template(template: str) -> str:
     return template
 
 
+# R1.8: placeholders for videos posted without an affiliate link.
+NO_LINK_PLACEHOLDERS: frozenset[str] = frozenset({"title"})
+
+
+def validate_no_link_template(template: str) -> str:
+    unknown = template_placeholders(template) - NO_LINK_PLACEHOLDERS
+    if unknown:
+        allowed = ", ".join(f"{{{name}}}" for name in sorted(NO_LINK_PLACEHOLDERS))
+        msg = f"Unknown placeholder {', '.join(sorted(unknown))}; allowed: {allowed}"
+        raise ValueError(msg)
+    return template
+
+
 def validate_window(start_hour: int, end_hour: int) -> None:
     if not 0 <= start_hour < end_hour <= 24:
         msg = "The posting window must start before it ends, within 0-24 h"

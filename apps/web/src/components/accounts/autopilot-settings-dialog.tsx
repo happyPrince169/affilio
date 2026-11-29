@@ -7,6 +7,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -24,9 +25,15 @@ import { accountQueries, updateAccount } from "@/lib/api/accounts";
 export const CAPTION_PLACEHOLDERS = ["product_name", "price", "category", "hashtags"] as const;
 
 /** Unknown `{placeholders}` in a template, as the API would refuse them. */
-export function unknownPlaceholders(template: string): string[] {
+/** R1.8: placeholders for videos posted without an affiliate link. */
+export const NO_LINK_PLACEHOLDERS = ["title"] as const;
+
+export function unknownPlaceholders(
+  template: string,
+  allowed: readonly string[] = CAPTION_PLACEHOLDERS,
+): string[] {
   const used = [...template.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1] ?? "");
-  return used.filter((name) => !(CAPTION_PLACEHOLDERS as readonly string[]).includes(name));
+  return used.filter((name) => !allowed.includes(name));
 }
 
 /** Per-Page autopilot settings (R1). Admins only; everything is off until switched on. */
@@ -39,6 +46,8 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
   const [start, setStart] = useState(String(account.posting_window_start_hour));
   const [end, setEnd] = useState(String(account.posting_window_end_hour));
   const [template, setTemplate] = useState(account.caption_template ?? "");
+  const [noLink, setNoLink] = useState(account.post_videos_without_link);
+  const [noLinkTemplate, setNoLinkTemplate] = useState(account.no_link_caption_template ?? "");
 
   const limitN = Number(limit);
   const startN = Number(start);
@@ -56,6 +65,9 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
       ? "The posting window must start before it ends (hours 0–24)."
       : null,
     unknown.length ? `Unknown placeholder: ${unknown.map((n) => `{${n}}`).join(", ")}` : null,
+    unknownPlaceholders(noLinkTemplate, NO_LINK_PLACEHOLDERS).length
+      ? "The caption for videos without a link can only use {title}."
+      : null,
   ].filter((p): p is string => p !== null);
 
   const save = useMutation({
@@ -67,6 +79,8 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
         posting_window_start_hour: startN,
         posting_window_end_hour: endN,
         caption_template: template.trim() || null,
+        post_videos_without_link: noLink,
+        no_link_caption_template: noLinkTemplate.trim() || null,
       };
       return updateAccount(account.id, body);
     },
@@ -181,6 +195,39 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
               Placeholders: {CAPTION_PLACEHOLDERS.map((n) => `{${n}}`).join(" ")}. Leave empty for
               the default. Use a different wording per Page so captions are not identical.
             </p>
+          </div>
+          <div className="space-y-2 rounded-lg border p-3">
+            <div className="flex items-start gap-3">
+              <Checkbox
+                id="ap-nolink"
+                className="mt-0.5"
+                checked={noLink}
+                onCheckedChange={(v) => setNoLink(v === true)}
+              />
+              <div className="space-y-0.5">
+                <Label htmlFor="ap-nolink">Also post videos without an affiliate link</Label>
+                <p className="text-xs text-muted-foreground">
+                  Approved videos with no product, or whose product has no link, fill the slots left
+                  after product videos, oldest first. No link comment is posted.
+                </p>
+              </div>
+            </div>
+            {noLink ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="ap-nolink-template">Caption for videos without a link</Label>
+                <Textarea
+                  id="ap-nolink-template"
+                  rows={3}
+                  value={noLinkTemplate}
+                  placeholder={"{title}\nTheo dõi Page để xem thêm 👍"}
+                  onChange={(e) => setNoLinkTemplate(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {"{title}"} is the product name, or the video&apos;s name. Leave empty to use{" "}
+                  {"{title}"} alone. You can still edit each caption on Today.
+                </p>
+              </div>
+            ) : null}
           </div>
           {problems.length ? (
             <ul className="space-y-1 text-sm text-destructive">

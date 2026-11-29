@@ -13,8 +13,9 @@ export interface PlannedPost {
   publication_id: string;
   media_asset_id: string;
   media_title: string;
-  product_id: string;
-  product_name: string;
+  /** Null for a video posted without an affiliate link (R1.8). */
+  product_id: string | null;
+  product_name: string | null;
   social_account_id: string;
   page_name: string;
   scheduled_at: string;

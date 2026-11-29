@@ -40,6 +40,7 @@ from affilio.core.enums import (
     LinkExceptionKind,
     LinkPlacement,
     PinStatus,
+    PlannedBy,
     Platform,
 )
 from affilio.core.redaction import redact_message
@@ -130,8 +131,12 @@ def build_plan(job: PublicationJob) -> dict[str, Any] | None:
     """
     if job.platform != Platform.FACEBOOK:
         return None
-    placement, pin = effective_settings(job)
     links = sorted(job.links, key=lambda item: item.position)
+    if not links and job.planned_by == PlannedBy.AUTOPILOT:
+        # R1.8: autopilot planned it without a link on purpose (a Page that posts videos without
+        # one): there is nothing to deliver, so no task for an operator either.
+        return None
+    placement, pin = effective_settings(job)
     link = links[0].affiliate_link if links else None
     product = link.product if link is not None else None
     account = job.social_account

@@ -23,8 +23,8 @@ class PlannedPostResponse(BaseModel):
     publication_id: uuid.UUID
     media_asset_id: uuid.UUID
     media_title: str
-    product_id: uuid.UUID
-    product_name: str
+    product_id: uuid.UUID | None
+    product_name: str | None
     social_account_id: uuid.UUID
     page_name: str
     scheduled_at: datetime

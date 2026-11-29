@@ -290,3 +290,22 @@ Decision: [ADR 0015](../decisions/0015-automation-switches-with-server-cap.md).
 Deploying R1.7 the first time: the database is still at 0022, so the guard cannot check and
 `.env` must have `META_LIVE_PUBLISHING_ENABLED=false` for that deployment. Afterwards set both
 caps to `true` once and use Settings.
+
+## R1.8 — videos without an affiliate link (2026-11-29)
+
+Asked by the operator: post the old videos that have no affiliate link. Decisions: per Page,
+product videos first, a separate caption template per Page.
+
+- Page autopilot settings: **Also post videos without an affiliate link** (off) and **Caption
+  for videos without a link** (placeholder `{title}` only: the product's name, else the video's
+  name; empty = `{title}`). Migration `0024_videos_without_link` on `social_accounts`.
+- Planner: after product videos are placed, free slots on Pages that allow it go to approved
+  finals with no product or whose product has no link, fewest posts first, then oldest. Paused
+  or archived products are still skipped; a video still goes at most once to a Page and once per
+  day. Channel routing (BLOCK rules) applies.
+- Such posts carry no link, no hashtags, and no link-delivery plan: nothing is commented and no
+  link task appears on Today (manual publications without a link keep the old behaviour).
+- Only **approved** finals are used: a video still waiting for review on Videos is never posted.
+
+Tests: `tests/test_autopilot_no_link.py` (off by default, order and captions, template
+validation, published without a comment or an attention item).
