@@ -559,7 +559,7 @@ def list_imports(
 def products_by_media(
     session: Session, organization_id: uuid.UUID, asset_ids: list[uuid.UUID]
 ) -> dict[uuid.UUID, list[Product]]:
-    """The products each video is linked to (R1: a video autopilot uses has exactly one)."""
+    """The products each video is linked to, the primary one first (R1.9: one link each)."""
     result: dict[uuid.UUID, list[Product]] = {asset_id: [] for asset_id in asset_ids}
     if not asset_ids:
         return result
@@ -570,7 +570,7 @@ def products_by_media(
             ProductMediaLink.organization_id == organization_id,
             ProductMediaLink.media_asset_id.in_(asset_ids),
         )
-        .order_by(ProductMediaLink.created_at)
+        .order_by(ProductMediaLink.is_primary.desc(), ProductMediaLink.created_at)
     )
     for asset_id, product in rows:
         result[asset_id].append(product)

@@ -123,40 +123,82 @@ def expected_comment(cta: str | None, url: str) -> str:
     return f"{cta}\n{url}" if cta else url
 
 
+# R1.9: one comment per affiliate link, at most this many per publication. More comments from
+# the Page on its own Reel within minutes look like spam, so the list is capped and spaced.
+MAX_LINK_COMMENTS = 5
+
+
+def _product_ref(product) -> dict[str, Any] | None:
+    if product is None:
+        return None
+    return {
+        "id": str(product.id),
+        "name": product.name,
+        "platform": product.platform.value,
+        "platform_product_id": product.platform_product_id,
+    }
+
+
+def comment_text(cta: str | None, url: str, *, product_name: str | None, several: bool) -> str:
+    """What one link's comment says. A single link keeps the CTA rule (CTA + link, or the link
+    alone); with several links each comment names its product so they can be told apart."""
+    if not several:
+        return expected_comment(cta, url)
+    label = (product_name or "").strip() or (cta or "").strip()
+    return f"{label}\n{url}" if label else url
+
+
 def build_plan(job: PublicationJob) -> dict[str, Any] | None:
     """The link-delivery plan frozen into the approval snapshot. Facebook only.
 
-    Only the first attached affiliate link is delivered. A publication without a link still
-    gets a plan, so the missing link surfaces as an operator task instead of passing silently.
+    R1.9: every attached affiliate link (distinct URLs, in order, at most `MAX_LINK_COMMENTS`)
+    gets its own comment, listed under `links`; the top-level fields describe the first one, as
+    before. A publication without a link still gets a plan, so the missing link surfaces as an
+    operator task instead of passing silently, unless autopilot planned it without one.
     """
     if job.platform != Platform.FACEBOOK:
         return None
     links = sorted(job.links, key=lambda item: item.position)
     if not links and job.planned_by == PlannedBy.AUTOPILOT:
-        # R1.8: autopilot planned it without a link on purpose (a Page that posts videos without
-        # one): there is nothing to deliver, so no task for an operator either.
+        # R1.8: autopilot planned it without a link on purpose (the link is optional): there is
+        # nothing to deliver, so no task for an operator either.
         return None
     placement, pin = effective_settings(job)
-    link = links[0].affiliate_link if links else None
-    product = link.product if link is not None else None
+    distinct: list = []
+    seen: set[str] = set()
+    for item in links:
+        link = item.affiliate_link
+        if link is None or link.url in seen:
+            continue
+        seen.add(link.url)
+        distinct.append(link)
+    distinct = distinct[:MAX_LINK_COMMENTS]
+    several = len(distinct) > 1
+    entries = [
+        {
+            "affiliate_link_id": str(link.id),
+            "affiliate_url": link.url,
+            "expected_comment": comment_text(
+                job.cta,
+                link.url,
+                product_name=link.product.name if link.product is not None else None,
+                several=several,
+            ),
+            "product": _product_ref(link.product),
+        }
+        for link in distinct
+    ]
+    first = entries[0] if entries else {}
     account = job.social_account
     return {
         "placement": placement.value,
         "pin_if_supported": pin,
         "fallback": "link_incomplete",
-        "affiliate_link_id": str(link.id) if link is not None else None,
-        "affiliate_url": link.url if link is not None else None,
-        "expected_comment": expected_comment(job.cta, link.url) if link is not None else None,
-        "product": (
-            {
-                "id": str(product.id),
-                "name": product.name,
-                "platform": product.platform.value,
-                "platform_product_id": product.platform_product_id,
-            }
-            if product is not None
-            else None
-        ),
+        "affiliate_link_id": first.get("affiliate_link_id"),
+        "affiliate_url": first.get("affiliate_url"),
+        "expected_comment": first.get("expected_comment"),
+        "product": first.get("product"),
+        "links": entries,
         "target": {
             "social_account_id": str(account.id),
             "page_external_id": account.external_account_id,
@@ -183,7 +225,9 @@ def caption_includes_links(settings: Settings, job: PublicationJob) -> bool:
 def open_for_published(
     session: Session, settings: Settings, *, job: PublicationJob, upload: PublicationUpload
 ) -> PublicationLinkDelivery | None:
-    """Create the delivery row once the provider confirmed the Reel. Idempotent per job.
+    """Create the delivery rows once the provider confirmed the Reel: one per affiliate link
+    (R1.9), each with its own comment, spaced by `LINK_COMMENT_GAP_SECONDS`. Idempotent per
+    job; returns the first link's delivery.
 
     Returns None when the feature is off or the approved snapshot carries no plan (approved
     before D2.1, or not a Facebook publication): such publications are left exactly as before.
@@ -194,68 +238,87 @@ def open_for_published(
     plan = snapshot.link_delivery if snapshot is not None else None
     if not plan:
         return None
-    existing = session.scalar(
-        select(PublicationLinkDelivery).where(PublicationLinkDelivery.job_id == job.id)
-    )
+    existing = for_job(session, job.id)
     if existing is not None:
         return existing
     now = upload.published_at or _now()
     placement = LinkPlacement(plan["placement"])
     pin = bool(plan.get("pin_if_supported"))
-    product = plan.get("product") or None
     target = plan.get("target") or {}
     post_id = upload.external_post_id
     if post_id and post_id.startswith("video:"):
         post_id = None  # the engine's placeholder, not a provider post id
-    delivery = PublicationLinkDelivery(
-        id=uuid.uuid4(),
-        organization_id=job.organization_id,
-        job_id=job.id,
-        social_account_id=job.social_account_id,
-        snapshot_id=snapshot.id,
-        is_mock=upload.is_mock,
-        placement=placement,
-        pin_if_supported=pin,
-        product_id=uuid.UUID(product["id"]) if product and product.get("id") else None,
-        product=product,
-        affiliate_link_id=(
-            uuid.UUID(plan["affiliate_link_id"]) if plan.get("affiliate_link_id") else None
-        ),
-        affiliate_url=plan.get("affiliate_url"),
-        expected_comment=plan.get("expected_comment"),
-        page_external_id=target.get("page_external_id"),
-        page_name=target.get("page_name"),
-        reel_video_id=upload.provider_video_id,
-        reel_post_id=post_id,
-        reel_url=upload.external_post_url,
-        reel_published_at=now,
-        link_status=S.PENDING,
-        request_status=R.NOT_SENT,
-        verification=CommentVerification.NOT_VERIFIED,
-        pin_status=(
-            PinStatus.PENDING
-            if pin and placement != LinkPlacement.CAPTION
-            else PinStatus.NOT_REQUIRED
-        ),
-        evidence={},
-        automation_deadline_at=now + timedelta(seconds=settings.link_automation_budget_seconds),
-        next_action_at=_now(),
-    )
-    session.add(delivery)
-    session.flush()
-    _audit(session, delivery, "link_delivery.opened", {"placement": placement.value})
-    if not delivery.affiliate_url:
-        _open_exception(
-            session,
-            settings,
-            delivery,
-            _StopError(
-                K.LINK_INCOMPLETE,
-                "missing_affiliate_link",
-                "The approved publication has no affiliate link attached",
+    # Plans approved before R1.9 carry one link at the top level.
+    entries = plan.get("links") or [
+        {
+            "affiliate_link_id": plan.get("affiliate_link_id"),
+            "affiliate_url": plan.get("affiliate_url"),
+            "expected_comment": plan.get("expected_comment"),
+            "product": plan.get("product"),
+        }
+    ]
+    deliveries: list[PublicationLinkDelivery] = []
+    for position, entry in enumerate(entries):
+        product = entry.get("product") or None
+        # Spaced out so the Page does not fire several comments at once (R1.9).
+        start = _now() + timedelta(seconds=settings.link_comment_gap_seconds * position)
+        delivery = PublicationLinkDelivery(
+            id=uuid.uuid4(),
+            organization_id=job.organization_id,
+            job_id=job.id,
+            social_account_id=job.social_account_id,
+            snapshot_id=snapshot.id,
+            position=position,
+            is_mock=upload.is_mock,
+            placement=placement,
+            pin_if_supported=pin and position == 0,
+            product_id=uuid.UUID(product["id"]) if product and product.get("id") else None,
+            product=product,
+            affiliate_link_id=(
+                uuid.UUID(entry["affiliate_link_id"]) if entry.get("affiliate_link_id") else None
             ),
+            affiliate_url=entry.get("affiliate_url"),
+            expected_comment=entry.get("expected_comment"),
+            page_external_id=target.get("page_external_id"),
+            page_name=target.get("page_name"),
+            reel_video_id=upload.provider_video_id,
+            reel_post_id=post_id,
+            reel_url=upload.external_post_url,
+            reel_published_at=now,
+            link_status=S.PENDING,
+            request_status=R.NOT_SENT,
+            verification=CommentVerification.NOT_VERIFIED,
+            pin_status=(
+                PinStatus.PENDING
+                if pin and position == 0 and placement != LinkPlacement.CAPTION
+                else PinStatus.NOT_REQUIRED
+            ),
+            evidence={},
+            automation_deadline_at=start
+            + timedelta(seconds=settings.link_automation_budget_seconds),
+            next_action_at=start,
         )
-    return delivery
+        session.add(delivery)
+        session.flush()
+        _audit(
+            session,
+            delivery,
+            "link_delivery.opened",
+            {"placement": placement.value, "position": position, "of": len(entries)},
+        )
+        if not delivery.affiliate_url:
+            _open_exception(
+                session,
+                settings,
+                delivery,
+                _StopError(
+                    K.LINK_INCOMPLETE,
+                    "missing_affiliate_link",
+                    "The approved publication has no affiliate link attached",
+                ),
+            )
+        deliveries.append(delivery)
+    return deliveries[0] if deliveries else None
 
 
 # ============================================================================ helpers
@@ -886,8 +949,22 @@ def get(
 
 
 def for_job(session: Session, job_id: uuid.UUID) -> PublicationLinkDelivery | None:
+    """The first link's delivery of a publication (see `all_for_job` for every link, R1.9)."""
     return session.scalar(
-        select(PublicationLinkDelivery).where(PublicationLinkDelivery.job_id == job_id)
+        select(PublicationLinkDelivery)
+        .where(PublicationLinkDelivery.job_id == job_id)
+        .order_by(PublicationLinkDelivery.position)
+        .limit(1)
+    )
+
+
+def all_for_job(session: Session, job_id: uuid.UUID) -> list[PublicationLinkDelivery]:
+    return list(
+        session.scalars(
+            select(PublicationLinkDelivery)
+            .where(PublicationLinkDelivery.job_id == job_id)
+            .order_by(PublicationLinkDelivery.position)
+        )
     )
 
 

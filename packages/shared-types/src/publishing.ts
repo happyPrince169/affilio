@@ -427,6 +427,8 @@ export interface PublicationDetail extends PublicationSummary {
   effective_link_placement: LinkPlacement | null;
   effective_pin_if_supported: boolean | null;
   link_delivery: LinkDelivery | null;
+  /** R1.9: one per affiliate link (one comment each), in order; the first is `link_delivery`. */
+  link_deliveries: LinkDelivery[];
   caption: string | null;
   cta: string | null;
   hashtags: string[];

@@ -274,9 +274,17 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     uploads: Mapped[list[PublicationUpload]] = relationship(
         back_populates="job", cascade="all, delete-orphan", order_by="PublicationUpload.created_at"
     )
-    link_delivery: Mapped[PublicationLinkDelivery | None] = relationship(
-        back_populates="job", cascade="all, delete-orphan", uselist=False
+    # R1.9: one delivery per affiliate link (one comment each), in link order.
+    link_deliveries: Mapped[list[PublicationLinkDelivery]] = relationship(
+        back_populates="job",
+        cascade="all, delete-orphan",
+        order_by="PublicationLinkDelivery.position",
     )
+
+    @property
+    def link_delivery(self) -> PublicationLinkDelivery | None:
+        """The first link's delivery (the only one before R1.9)."""
+        return self.link_deliveries[0] if self.link_deliveries else None
 
 
 class PublicationLink(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -529,7 +537,9 @@ class PublicationLinkDelivery(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __tablename__ = "publication_link_deliveries"
     __table_args__ = (
-        UniqueConstraint("job_id", name="uq_publication_link_deliveries_job_id"),
+        UniqueConstraint(
+            "job_id", "position", name="uq_publication_link_deliveries_job_id_position"
+        ),
         Index(
             "ix_publication_link_deliveries_next_action",
             "next_action_at",
@@ -556,6 +566,10 @@ class PublicationLinkDelivery(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UUID(as_uuid=True),
         ForeignKey("publication_snapshots.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    # R1.9: which of the publication's links (0 = first); one comment per link.
+    position: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
     )
     is_mock: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
@@ -648,7 +662,7 @@ class PublicationLinkDelivery(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
 
-    job: Mapped[PublicationJob] = relationship(back_populates="link_delivery")
+    job: Mapped[PublicationJob] = relationship(back_populates="link_deliveries")
     social_account: Mapped[SocialAccount] = relationship()
 
     @property

@@ -39,6 +39,7 @@ D21 = {
     "LINK_VERIFY_DELAYS_SECONDS": ("link_verify_delays_seconds", "5,15,45,120"),
     "LINK_MAX_COMMENT_SENDS": ("link_max_comment_sends", "2"),
     "LINK_LEASE_SECONDS": ("link_lease_seconds", "60"),
+    "LINK_COMMENT_GAP_SECONDS": ("link_comment_gap_seconds", "30"),
     "AUTOPILOT_LEAD_MINUTES": ("autopilot_lead_minutes", "30"),
 }
 API_IMAGE_SERVICES = ("api", "worker", "publisher", "exporter")

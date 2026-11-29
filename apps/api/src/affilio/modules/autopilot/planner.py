@@ -5,8 +5,9 @@ For one organization and one local day it turns approved videos into publication
 1. Pages: Facebook Pages with autopilot on that are connected and allowed to publish.
 2. Slots: per Page, `daily_post_limit` evenly spread over its posting window, never closer than
    the minimum gap to anything already scheduled on that Page, never in the past.
-3. Candidates: approved finals linked to exactly one product that has an affiliate URL and is
-   not paused or archived. Products with fewer posts come first, then newer videos.
+3. Candidates: approved finals linked to products with an affiliate URL that are not paused or
+   archived. R1.9: a video showing several products carries every product's link (primary
+   first, one comment each). Products with fewer posts come first, then newer videos.
 4. Placement: channel routing ranks the Pages for each video (a BLOCK rule keeps a video off a
    Page). A video goes to at most one Page per day and never twice to the same Page.
 5. Each placement becomes a publication submitted for review, filed in the week's autopilot
@@ -57,6 +58,7 @@ from affilio.modules.media.models import MediaAsset
 from affilio.modules.products import service as products_service
 from affilio.modules.products.models import Product
 from affilio.modules.publishing import service as publishing_service
+from affilio.modules.publishing.link_delivery import MAX_LINK_COMMENTS
 from affilio.modules.publishing.schemas import PublicationCreate, ScheduleRequest
 from affilio.modules.taxonomy import service as taxonomy_service
 
@@ -391,7 +393,7 @@ def _plan(
     for asset_id, _, _ in placed:
         posts_per_asset[asset_id] = posts_per_asset.get(asset_id, 0) + 1
 
-    candidates: list[tuple[MediaAsset, Product]] = []
+    candidates: list[tuple[MediaAsset, list[Product]]] = []
     no_link: list[MediaAsset] = []  # R1.8: the link is optional
     for asset in assets:
         products = linked.get(asset.id, [])
@@ -401,30 +403,27 @@ def _plan(
             else:
                 no_link.append(asset)
             continue
-        if len(products) > 1:
-            result.skipped.append(SkippedVideo(asset.id, asset.title, "multiple_products"))
-            continue
-        product = products[0]
-        if product.status in EXCLUDED_PRODUCT_STATUSES:
+        active = [p for p in products if p.status not in EXCLUDED_PRODUCT_STATUSES]
+        if not active:
             result.skipped.append(
-                SkippedVideo(asset.id, asset.title, "product_inactive", product.status.value)
+                SkippedVideo(asset.id, asset.title, "product_inactive", products[0].status.value)
             )
             continue
         if asset.id in today_assets:
             result.skipped.append(SkippedVideo(asset.id, asset.title, "already_planned_today"))
             continue
-        if not (product.affiliate_url or "").strip():
+        with_link = [p for p in active if (p.affiliate_url or "").strip()]
+        if not with_link:
             no_link.append(asset)
             continue
-        candidates.append((asset, product))
+        candidates.append((asset, with_link))
 
     product_posts: dict[uuid.UUID, int] = {}
-    for asset, product in candidates:
-        product_posts[product.id] = product_posts.get(product.id, 0) + posts_per_asset.get(
-            asset.id, 0
-        )
-    # Fewer posts for the product first, then newer videos (assets come newest first).
-    candidates.sort(key=lambda pair: product_posts.get(pair[1].id, 0))
+    for asset, items in candidates:
+        lead = items[0].id
+        product_posts[lead] = product_posts.get(lead, 0) + posts_per_asset.get(asset.id, 0)
+    # Fewer posts for the (primary) product first, then newer videos (assets come newest first).
+    candidates.sort(key=lambda pair: product_posts.get(pair[1][0].id, 0))
 
     if not pages:
         for asset, _ in candidates:
@@ -437,7 +436,7 @@ def _plan(
     identity = system_identity(organization)
     tree = taxonomy_service.load_tree(session, org_id)
     campaign = None
-    for asset, product in candidates:
+    for asset, items in candidates:
         open_pages = [p for p in pages if free.get(p.id) and (asset.id, p.id) not in on_page]
         if not open_pages:
             reason = (
@@ -464,7 +463,10 @@ def _plan(
             continue
         page = next(p for p in open_pages if p.id == choice.account_id)
         when = free[page.id].pop(0)
-        link = content_service.ensure_product_link(session, org_id, product, actor=ACTOR)
+        link_ids = [
+            content_service.ensure_product_link(session, org_id, item, actor=ACTOR).id
+            for item in items[:MAX_LINK_COMMENTS]  # one comment each (R1.9)
+        ]
         if campaign is None:
             campaign = publishing_service.get_or_create_campaign(
                 session, org_id, week_campaign_name(result.day), identity=identity
@@ -477,9 +479,9 @@ def _plan(
                 organization,
                 campaign_id=campaign.id,
                 asset=asset,
-                product=product,
+                product=items[0],
                 page=page,
-                link_id=link.id,
+                link_ids=link_ids,
                 when=when,
                 day=result.day,
             )
@@ -538,7 +540,7 @@ def _plan(
                 asset=asset,
                 product=None,
                 page=page,
-                link_id=None,
+                link_ids=[],
                 when=when,
                 day=result.day,
                 title=video_title(asset, products),
@@ -564,7 +566,7 @@ def _create(
     asset: MediaAsset,
     product: Product | None,
     page: SocialAccount,
-    link_id: uuid.UUID | None,
+    link_ids: list[uuid.UUID],
     when: datetime,
     day: date,
     title: str | None = None,
@@ -582,7 +584,7 @@ def _create(
         title=(title or asset.title)[:255],
         caption=caption,
         hashtags=tags,
-        link_ids=[link_id] if link_id is not None else [],
+        link_ids=link_ids,
         scheduled_at=when,
         idempotency_key=f"autopilot:{day.isoformat()}:{page.id}:{asset.id}",
     )

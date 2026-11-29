@@ -455,6 +455,7 @@ def job_detail(job: PublicationJob, *, thumbnail_url_prefix: str, role) -> Publi
             if job.link_delivery is not None
             else None
         ),
+        link_deliveries=[link_delivery.to_response(get_settings(), d) for d in job.link_deliveries],
     )
 
 

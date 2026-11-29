@@ -233,6 +233,8 @@ class Settings(BaseSettings):
     # never more than one resend, and only after read-backs
     link_max_comment_sends: int = Field(default=2, ge=1, le=2)
     link_lease_seconds: int = Field(default=60, ge=10, le=600)
+    # R1.9: delay between the comments of one Reel when it carries several links.
+    link_comment_gap_seconds: int = Field(default=30, ge=0, le=600)
     # R1 autopilot planner. The daily run and its hour are switched in Settings per organization
     # (R1.7, `organizations.daily_plan_*`); only the lead time is a server setting.
     autopilot_lead_minutes: int = Field(default=30, ge=0, le=720)

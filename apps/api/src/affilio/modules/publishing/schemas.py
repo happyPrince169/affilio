@@ -587,6 +587,8 @@ class PublicationDetail(PublicationSummary):
     effective_link_placement: LinkPlacement | None = None
     effective_pin_if_supported: bool | None = None
     link_delivery: LinkDeliveryResponse | None = None
+    # R1.9: one per affiliate link (one comment each), in order; the first is `link_delivery`.
+    link_deliveries: list[LinkDeliveryResponse] = Field(default_factory=list)
     caption: str | None
     cta: str | None
     hashtags: list[str]

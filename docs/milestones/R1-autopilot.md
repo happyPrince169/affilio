@@ -314,3 +314,24 @@ videos without a link.
 Tests: `tests/test_autopilot_no_link.py` (planned with its title, waits when the day is full,
 order and captions, template validation, published without a comment or an attention item);
 `tests/test_autopilot_planner.py` and `tests/test_product_steps.py` updated.
+
+## R1.9 — one comment per affiliate link (2026-11-29)
+
+Asked by the operator: a post can carry several links, each in its own comment.
+
+- A publication's affiliate links (distinct URLs, in order, at most `MAX_LINK_COMMENTS` = 5)
+  each get a delivery row (`publication_link_deliveries.position`, unique with `job_id`;
+  migration `0025_link_per_comment`) and so their own comment, sent, read back and, when
+  needed, turned into an operator task exactly as before. Pinning applies to the first only.
+- Comments of one Reel are spaced by `LINK_COMMENT_GAP_SECONDS` (default 30): several
+  comments from a Page within seconds look like spam.
+- Comment text: a single link keeps the CTA rule (CTA + link, or the link alone); with several,
+  each comment is the product's name and its link, so they can be told apart.
+- Planner: a video linked to several products (primary first) carries every product's link;
+  paused or archived products are left out; the caption still uses the primary product.
+  `multiple_products` is no longer a skip reason.
+- Plans approved before R1.9 (one link at the top level) still open one delivery.
+- API: publication detail adds `link_deliveries` (the first remains `link_delivery`).
+
+Tests: `tests/test_link_per_comment.py` (two products → two comments read back, single link
+unchanged, spacing), planner test updated.

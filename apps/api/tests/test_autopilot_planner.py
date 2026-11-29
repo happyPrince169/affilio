@@ -163,12 +163,12 @@ def test_videos_that_cannot_be_used_are_explained(api, db_session, organization,
 
     plan = _plan(api)
     reasons = {s["media_asset_id"]: s["reason"] for s in plan["skipped"]}
-    assert reasons[str(two.id)] == "multiple_products"
     assert reasons[str(paused.id)] == "product_inactive"
-    # R1.8: the affiliate link is optional; these are posted without one.
+    # R1.8: the link is optional; R1.9: a video with two products carries both links.
     planned = {p["media_asset_id"] for p in plan["planned"]}
-    assert planned == {str(no_product.id), str(no_link.id)}
-    assert all(j.links == [] for j in _jobs(db_session))
+    assert planned == {str(no_product.id), str(no_link.id), str(two.id)}
+    links = {str(j.media_asset_id): len(j.links) for j in _jobs(db_session)}
+    assert links == {str(no_product.id): 0, str(no_link.id): 0, str(two.id): 2}
 
 
 @database
