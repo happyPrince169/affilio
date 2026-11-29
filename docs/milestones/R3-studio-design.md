@@ -4,8 +4,10 @@
 - **Yêu cầu của chủ dự án:** "Dựng video kiểu thêm chữ và nhạc, câu chuyện lấy từ Threads/Reddit.
   Sản xuất nhiều video cho nhiều kênh với workflow phần lớn tự động. Phải có plan và thiết kế
   chi tiết trước khi phát triển."
-- **Lựa chọn đã chốt (2026-11-29):** nguồn chuyện tự tìm qua **API chính thức**; video **chỉ chữ +
-  nhạc** (không giọng đọc); nhạc từ **thư viện của chủ dự án**.
+- **Lựa chọn đã chốt (2026-11-29):** video **chỉ chữ + nhạc** (không giọng đọc); nhạc từ **thư
+  viện của chủ dự án**. Nguồn chuyện: **Serper (chủ đề và câu hỏi từ Google) → AI tự viết chuyện
+  mới** là nguồn chính từ R3.3 ([ADR 0016](../decisions/0016-serper-topic-discovery.md)); Threads và
+  Reddit qua API chính thức khi được duyệt.
 
 ---
 
@@ -108,10 +110,15 @@ hook, khác cảnh, khác nhạc; mặc định tắt và bật được trong p
 
 | Nguồn | Cách lấy | Điều kiện | Trạng thái |
 | --- | --- | --- | --- |
+| **Serper (nguồn chính)** | Theo từ khóa của từng kênh: tin tức, "Mọi người cũng hỏi", tìm kiếm liên quan, gợi ý tìm kiếm. Chỉ lưu **tiêu đề, đoạn trích, câu hỏi** làm *chủ đề*; AI tự viết chuyện mới | Khóa API Serper; ngoại lệ ghi trong ADR 0016 | R3.3 |
 | Dán tay | Dán chữ hoặc link vào Studio | Không | Có từ R3.3 |
 | Threads | `keyword_search` của Threads API, theo từ khóa của từng kênh | App có use case Threads và Meta duyệt quyền `threads_keyword_search`; chưa duyệt thì chỉ tìm được bài của chính tài khoản | R3.4 |
 | Reddit | Reddit Data API (OAuth) | Reddit duyệt mục đích thương mại; điều khoản và chi phí chưa rõ | R3.7, chỉ khi được duyệt |
 
+- **Serper chỉ là nguồn chủ đề:** không mở, không tải trang trong kết quả; không dùng ảnh từ kết quả
+  tìm ảnh; không đưa link hay tên trang nguồn vào video. Chủ đề được lưu như một "chuyện" loại
+  `topic`, và kịch bản viết từ chủ đề là **sáng tác mới** (kiểm tra độ trùng vẫn chạy với đoạn
+  trích). Số truy vấn mỗi đêm có trần cấu hình.
 - Gọi API theo giới hạn của nền tảng; lưu thời điểm gọi để không vượt trần.
 - **Lọc trước khi tốn tiền AI:** độ dài 200–2.000 ký tự, ngôn ngữ, loại bỏ nội dung nhạy cảm
   (chính trị, y tế, tình dục, bạo lực, thông tin cá nhân), loại chuyện đã có trong kho (vân tay).
@@ -226,6 +233,7 @@ ffprobe khớp recipe; thời lượng 15–90 giây; có âm thanh; không có 
 | Rủi ro | Biện pháp |
 | --- | --- |
 | Bản quyền câu chuyện | Viết lại, kiểm tra độ trùng, không nêu tác giả; người duyệt cuối cùng |
+| Serper không phải API chính thức của Google | Chỉ dùng làm nguồn chủ đề, không đăng, không tải trang, không lấy ảnh; có thể thay bằng Google Custom Search JSON API mà không đổi phần còn lại (ADR 0016) |
 | Điều khoản Threads/Reddit về dùng nội dung | **Phải đọc điều khoản nền tảng trước R3.4/R3.7**; chỉ lưu nội dung gốc trong thời hạn tối thiểu (mặc định 30 ngày) rồi xóa, giữ lại vân tay |
 | Bản quyền nhạc | Chỉ bài có khai báo giấy phép; Facebook vẫn có thể tắt tiếng video → phát hiện qua trạng thái bài và đưa vào Needs attention |
 | Facebook coi là nội dung trùng/spam | Phong cách riêng từng kênh, không trùng bộ chuyện/cảnh/nhạc, giới hạn số bài/ngày |
@@ -240,12 +248,15 @@ ffprobe khớp recipe; thời lượng 15–90 giây; có âm thanh; không có 
 | --- | --- | --- | --- |
 | **R3.1 Bộ dựng** | Module `studio`, root `studio` + `music`, thư viện nhạc (khai báo giấy phép), phong cách kênh, renderer `studio-reel-v1`, QA tự động; kịch bản gõ tay; video ra chờ duyệt trong Videos | Dựng được video có chữ tiếng Việt đúng dấu và nhạc từ footage của 1 sản phẩm; **đo thời gian dựng trên NAS**; video qua được exporter (`skipped`) và publisher | Không |
 | **R3.2 Cắt cảnh** | Gắn footage với sản phẩm, phát hiện chuyển cảnh, bảng đoạn cảnh, chọn cảnh theo luật | Dựng tự động không cần chọn cảnh tay; không đoạn tối/rung | R3.1 |
-| **R3.3 AI kịch bản** | Claude viết kịch bản từ chuyện dán tay; kiểm tra an toàn; trần chi phí; duyệt hàng loạt trên Today, sửa chữ để dựng lại | 20 chuyện mẫu → kịch bản đạt kiểm tra; chủ dự án chấm ≥ 70% dùng được | R3.1, khóa API |
-| **R3.4 Threads** | Tìm chuyện theo từ khóa từng kênh, kho chuyện, lọc, chấm điểm | Mỗi đêm có đủ chuyện cho số video cấu hình | Meta duyệt `threads_keyword_search`; đọc điều khoản Threads |
-| **R3.5 Tự động hằng đêm** | Lịch đêm: tìm → kịch bản → dựng → QA → chờ duyệt lúc 07:00; phân bổ theo kênh; báo cáo sản lượng | 7 đêm liên tiếp đủ sản lượng, không lỗi lọt tới duyệt | R3.2–R3.4 |
+| **R3.3 AI kịch bản + chủ đề Serper** | Serper tìm chủ đề và câu hỏi theo từ khóa từng kênh; Claude viết chuyện mới và kịch bản (từ chủ đề hoặc chuyện dán tay); kiểm tra an toàn; trần chi phí và trần truy vấn; duyệt hàng loạt trên Today, sửa chữ để dựng lại | 20 chủ đề mẫu → kịch bản đạt kiểm tra; chủ dự án chấm ≥ 70% dùng được | R3.1, khóa Claude + Serper |
+| R3.4 Threads | Thêm Threads làm nguồn chuyện bên cạnh Serper | Có thêm chuyện từ Threads mỗi đêm | Meta duyệt `threads_keyword_search`; đọc điều khoản Threads |
+| **R3.5 Tự động hằng đêm** | Lịch đêm: tìm chủ đề → kịch bản → dựng → QA → chờ duyệt lúc 07:00; phân bổ theo kênh; báo cáo sản lượng | 7 đêm liên tiếp đủ sản lượng, không lỗi lọt tới duyệt | R3.2, R3.3 (Threads không bắt buộc) |
 | **R3.6 AI chọn cảnh** | AI chấm ảnh đại diện từng đoạn (rõ sản phẩm, đẹp), crop thông minh | Tỉ lệ bị bỏ vì "cảnh xấu" giảm | R3.2, R3.3 |
 | R3.7 Reddit | Như R3.4 với Reddit | — | Reddit duyệt thương mại |
 | R3.8 Tự duyệt theo kênh | Kênh đạt tỉ lệ duyệt ≥ 90% trong 2 tuần có thể bật tự duyệt | Bật/tắt từng kênh, có nhật ký | R3.5 |
+
+Đề xuất thêm, **chưa chốt**: R3.9 cảnh mở đầu không có sản phẩm bằng Veo API (tùy chọn theo kênh,
+có trần chi phí, gắn nhãn AI); duyệt video qua Telegram đưa vào R2 (thông báo).
 
 R3.1 và R3.2 không cần ai cấp quyền nên làm được ngay. Trong lúc đó chủ dự án xin quyền Threads và
 chuẩn bị nhạc.
@@ -261,6 +272,7 @@ chuẩn bị nhạc.
 5. **Nhạc:** thư mục nhạc trên NAS và nguồn giấy phép của từng bộ nhạc.
 6. **Ngân sách AI:** trần mỗi tháng.
 7. **Threads:** dùng tài khoản Threads nào để gắn với app Meta (cần cho quyền tìm kiếm).
+8. **Serper:** gói đang dùng (số truy vấn/tháng) để đặt trần truy vấn mỗi đêm.
 
 ## 13. Nguồn đã tham khảo
 
