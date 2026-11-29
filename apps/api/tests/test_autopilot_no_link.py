@@ -37,19 +37,31 @@ def api(monkeypatch, media_dirs, organization, schema, db_session) -> Iterator[T
 
 
 def _allow(api: TestClient, page: dict, **extra) -> dict:
-    body = {"post_videos_without_link": True, **extra}
-    response = api.patch(f"/api/v1/accounts/{page['id']}", json=body)
+    response = api.patch(f"/api/v1/accounts/{page['id']}", json=extra)
     assert response.status_code == 200, response.text
     return response.json()
 
 
-def test_off_by_default_videos_without_link_are_skipped(api, db_session, organization, media_dirs):
+def test_a_video_without_a_link_is_planned_with_its_title(
+    api, db_session, organization, media_dirs
+):
     _pages(api)
     asset = _video(db_session, organization, media_dirs, None, api)
+    [post] = _plan(api)["planned"]
+    assert post["media_asset_id"] == str(asset.id) and post["product_id"] is None
+    [job] = _jobs(db_session)
+    assert job.caption == asset.title and job.links == []
+
+
+def test_videos_without_a_link_wait_when_the_day_is_full(api, db_session, organization, media_dirs):
+    pages = _pages(api)
+    _allow(api, pages[ALPHA], daily_post_limit=1)
+    old = _video(db_session, organization, media_dirs, None, api)
+    product_video = _video(db_session, organization, media_dirs, _product(api, "Polo"), api)
     result = _plan(api)
-    assert result["planned"] == []
-    assert {(s["media_asset_id"], s["reason"]) for s in result["skipped"]} == {
-        (str(asset.id), "no_product")
+    assert [p["media_asset_id"] for p in result["planned"]] == [str(product_video.id)]
+    assert (str(old.id), "no_page_capacity") in {
+        (s["media_asset_id"], s["reason"]) for s in result["skipped"]
     }
 
 
@@ -85,8 +97,7 @@ def test_unknown_placeholder_in_no_link_template_is_refused(api):
 
 
 def test_published_without_a_link_comment(api, db_session, organization, media_dirs):
-    pages = _pages(api)
-    _allow(api, pages[ALPHA])
+    _pages(api)
     _video(db_session, organization, media_dirs, None, api)
     [post] = _plan(api)["planned"]
     detail = api.get(f"/api/v1/publishing/publications/{post['publication_id']}").json()

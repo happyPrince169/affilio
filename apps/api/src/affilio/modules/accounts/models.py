@@ -168,10 +168,7 @@ class SocialAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Integer, nullable=False, default=22, server_default=text("22")
     )
     caption_template: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # R1.8: also post approved videos that carry no affiliate link (after product videos).
-    post_videos_without_link: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=false()
-    )
+    # R1.8: caption for videos posted without an affiliate link (the link is optional).
     no_link_caption_template: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     organization: Mapped[Organization] = relationship(back_populates="social_accounts")

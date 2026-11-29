@@ -18,10 +18,10 @@ describe("unknownPlaceholders", () => {
 
 describe("autopilotProductHint", () => {
   it("explains why a video is skipped or usable", () => {
-    expect(autopilotProductHint(0, false)).toMatch(/pick the product/);
+    expect(autopilotProductHint(0, false)).toMatch(/without a link/);
     expect(autopilotProductHint(2, true)).toMatch(/more than one/);
-    expect(autopilotProductHint(1, false)).toMatch(/no affiliate link/);
-    expect(autopilotProductHint(1, true)).toMatch(/can plan/);
+    expect(autopilotProductHint(1, false)).toMatch(/without one/);
+    expect(autopilotProductHint(1, true)).toMatch(/first comment/);
   });
 });
 

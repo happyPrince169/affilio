@@ -16,9 +16,8 @@ from affilio.modules.procurement import service as procurement_service
 from affilio.modules.products import service as products_service
 from affilio.modules.publishing import service as publishing_service
 
-# In workflow order. `needs_link` blocks everything: autopilot never plans a product without it.
+# In workflow order. The affiliate link is optional (R1.8): `has_link` says whether posts get it.
 STEPS = (
-    "needs_link",
     "needs_video",
     "waiting_sample",
     "video_not_approved",
@@ -41,9 +40,8 @@ def product_steps(session: Session, organization_id: uuid.UUID) -> ProductStepLi
         items.append(
             ProductStep(
                 product_id=product.id,
-                step=_step(
-                    bool(product.affiliate_url), linked, ready, posts, product.id in waiting
-                ),
+                step=_step(linked, ready, posts, product.id in waiting),
+                has_link=bool((product.affiliate_url or "").strip()),
                 videos=len(linked),
                 approved_videos=len(ready),
                 published_posts=posts,
@@ -52,9 +50,7 @@ def product_steps(session: Session, organization_id: uuid.UUID) -> ProductStepLi
     return ProductStepList(items=items)
 
 
-def _step(has_link: bool, linked: list, ready: list, posts: int, waiting: bool) -> str:
-    if not has_link:
-        return "needs_link"
+def _step(linked: list, ready: list, posts: int, waiting: bool) -> str:
     if posts:
         return "published"
     if ready:

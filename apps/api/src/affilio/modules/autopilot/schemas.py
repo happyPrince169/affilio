@@ -189,10 +189,12 @@ class AutomationSwitchesUpdate(BaseModel):
 
 
 class ProductStep(BaseModel):
-    """R2.1: needs_link | needs_video | waiting_sample | video_not_approved | ready | published."""
+    """R2.1: needs_video | waiting_sample | video_not_approved | ready | published."""
 
     product_id: uuid.UUID
     step: str
+    # R1.8: optional; without it posts go out without a link comment.
+    has_link: bool
     videos: int
     approved_videos: int
     published_posts: int

@@ -170,11 +170,13 @@ export interface AutomationSwitchesUpdate {
 // ---- Product steps (R2.1)
 
 export type ProductStepName =
-  "needs_link" | "needs_video" | "waiting_sample" | "video_not_approved" | "ready" | "published";
+  "needs_video" | "waiting_sample" | "video_not_approved" | "ready" | "published";
 
 export interface ProductStep {
   product_id: string;
   step: ProductStepName;
+  /** The affiliate link is optional (R1.8): without it, posts have no link comment. */
+  has_link: boolean;
   videos: number;
   approved_videos: number;
   published_posts: number;

@@ -45,12 +45,14 @@ def test_each_product_shows_its_next_step(api, db_session, organization, media_d
     ).status_code in (200, 201)
 
     steps = _steps(api)
-    assert steps[no_link["id"]]["step"] == "needs_link"
+    assert steps[no_link["id"]]["step"] == "needs_video"  # the link is optional (R1.8)
+    assert steps[no_link["id"]]["has_link"] is False
     assert steps[needs_video["id"]]["step"] == "needs_video"
     assert steps[waiting["id"]]["step"] == "waiting_sample"
     assert steps[ready["id"]] | {"product_id": None} == {
         "product_id": None,
         "step": "ready",
+        "has_link": True,
         "videos": 1,
         "approved_videos": 1,
         "published_posts": 0,

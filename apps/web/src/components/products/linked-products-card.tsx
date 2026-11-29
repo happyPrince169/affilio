@@ -18,10 +18,10 @@ import { linkProductMedia, productQueries, unlinkProductMedia } from "@/lib/api/
 
 /** What autopilot will make of this video's product links (R1). */
 export function autopilotProductHint(count: number, hasLink: boolean): string {
-  if (count === 0) return "Autopilot skips this video until you pick the product it shows.";
+  if (count === 0) return "No product: autopilot posts this video without a link.";
   if (count > 1) return "Autopilot skips videos linked to more than one product; keep one.";
-  if (!hasLink) return "This product has no affiliate link yet, so autopilot skips it.";
-  return "Autopilot can plan this video with its product's affiliate link.";
+  if (!hasLink) return "This product has no affiliate link: the video is posted without one.";
+  return "Autopilot posts this video with its product's affiliate link in the first comment.";
 }
 
 function ProductPicker({ assetId, exclude }: { assetId: string; exclude: Set<string> }) {
@@ -96,8 +96,8 @@ export function LinkedProductsCard({ assetId }: { assetId: string }) {
           <Package className="size-4 text-brand" /> Product in this video
         </CardTitle>
         <CardDescription>
-          The product this video shows. Autopilot posts that product&apos;s affiliate link with it,
-          so pick the exact product.
+          Optional. The product this video shows; its affiliate link goes in the first comment, so
+          pick the exact product.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">

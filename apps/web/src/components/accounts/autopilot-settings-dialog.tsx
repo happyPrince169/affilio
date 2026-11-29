@@ -7,7 +7,6 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -46,7 +45,6 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
   const [start, setStart] = useState(String(account.posting_window_start_hour));
   const [end, setEnd] = useState(String(account.posting_window_end_hour));
   const [template, setTemplate] = useState(account.caption_template ?? "");
-  const [noLink, setNoLink] = useState(account.post_videos_without_link);
   const [noLinkTemplate, setNoLinkTemplate] = useState(account.no_link_caption_template ?? "");
 
   const limitN = Number(limit);
@@ -79,7 +77,6 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
         posting_window_start_hour: startN,
         posting_window_end_hour: endN,
         caption_template: template.trim() || null,
-        post_videos_without_link: noLink,
         no_link_caption_template: noLinkTemplate.trim() || null,
       };
       return updateAccount(account.id, body);
@@ -196,38 +193,20 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
               the default. Use a different wording per Page so captions are not identical.
             </p>
           </div>
-          <div className="space-y-2 rounded-lg border p-3">
-            <div className="flex items-start gap-3">
-              <Checkbox
-                id="ap-nolink"
-                className="mt-0.5"
-                checked={noLink}
-                onCheckedChange={(v) => setNoLink(v === true)}
-              />
-              <div className="space-y-0.5">
-                <Label htmlFor="ap-nolink">Also post videos without an affiliate link</Label>
-                <p className="text-xs text-muted-foreground">
-                  Approved videos with no product, or whose product has no link, fill the slots left
-                  after product videos, oldest first. No link comment is posted.
-                </p>
-              </div>
-            </div>
-            {noLink ? (
-              <div className="space-y-1.5">
-                <Label htmlFor="ap-nolink-template">Caption for videos without a link</Label>
-                <Textarea
-                  id="ap-nolink-template"
-                  rows={3}
-                  value={noLinkTemplate}
-                  placeholder={"{title}\nTheo dõi Page để xem thêm 👍"}
-                  onChange={(e) => setNoLinkTemplate(e.target.value)}
-                />
-                <p className="text-xs text-muted-foreground">
-                  {"{title}"} is the product name, or the video&apos;s name. Leave empty to use{" "}
-                  {"{title}"} alone. You can still edit each caption on Today.
-                </p>
-              </div>
-            ) : null}
+          <div className="space-y-1.5">
+            <Label htmlFor="ap-nolink-template">Caption for videos without an affiliate link</Label>
+            <Textarea
+              id="ap-nolink-template"
+              rows={3}
+              value={noLinkTemplate}
+              placeholder={"{title}\nTheo dõi Page để xem thêm 👍"}
+              onChange={(e) => setNoLinkTemplate(e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              The link is optional: approved videos without one are posted after product videos,
+              oldest first, with no link comment. {"{title}"} is the product name, or the
+              video&apos;s name. Leave empty to use {"{title}"} alone.
+            </p>
           </div>
           {problems.length ? (
             <ul className="space-y-1 text-sm text-destructive">

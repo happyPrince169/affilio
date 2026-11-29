@@ -4,7 +4,6 @@ import { Badge } from "@/components/ui/badge";
 
 /** The next step of a product in the workflow (R2.1), as the person should read it. */
 export const STEP_LABEL: Record<ProductStepName, string> = {
-  needs_link: "Needs affiliate link",
   needs_video: "Needs video",
   waiting_sample: "Waiting for sample",
   video_not_approved: "Video not approved",
@@ -12,8 +11,7 @@ export const STEP_LABEL: Record<ProductStepName, string> = {
   published: "Posted",
 };
 
-const STEP_VARIANT: Record<ProductStepName, "default" | "secondary" | "outline" | "destructive"> = {
-  needs_link: "destructive",
+const STEP_VARIANT: Record<ProductStepName, "default" | "secondary" | "outline"> = {
   needs_video: "secondary",
   waiting_sample: "outline",
   video_not_approved: "secondary",
@@ -27,7 +25,17 @@ export function stepText(step: ProductStep): string {
   return STEP_LABEL[step.step];
 }
 
+/** The affiliate link is optional (R1.8): without it the post has no link comment. */
 export function ProductStepBadge({ step }: { step: ProductStep | undefined }) {
   if (!step) return <span className="text-xs text-muted-foreground">–</span>;
-  return <Badge variant={STEP_VARIANT[step.step]}>{stepText(step)}</Badge>;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <Badge variant={STEP_VARIANT[step.step]}>{stepText(step)}</Badge>
+      {!step.has_link ? (
+        <span className="text-xs text-muted-foreground" title="Posts go out without a link comment">
+          no link
+        </span>
+      ) : null}
+    </span>
+  );
 }

@@ -291,21 +291,26 @@ Deploying R1.7 the first time: the database is still at 0022, so the guard canno
 `.env` must have `META_LIVE_PUBLISHING_ENABLED=false` for that deployment. Afterwards set both
 caps to `true` once and use Settings.
 
-## R1.8 — videos without an affiliate link (2026-11-29)
+## R1.8 — the affiliate link is optional (2026-11-29)
 
-Asked by the operator: post the old videos that have no affiliate link. Decisions: per Page,
-product videos first, a separate caption template per Page.
+Asked by the operator: post the old videos that have no affiliate link; the link is optional,
+not required. Product videos with a link still go first; each Page has its own caption for
+videos without a link.
 
-- Page autopilot settings: **Also post videos without an affiliate link** (off) and **Caption
-  for videos without a link** (placeholder `{title}` only: the product's name, else the video's
-  name; empty = `{title}`). Migration `0024_videos_without_link` on `social_accounts`.
-- Planner: after product videos are placed, free slots on Pages that allow it go to approved
-  finals with no product or whose product has no link, fewest posts first, then oldest. Paused
-  or archived products are still skipped; a video still goes at most once to a Page and once per
-  day. Channel routing (BLOCK rules) applies.
-- Such posts carry no link, no hashtags, and no link-delivery plan: nothing is commented and no
+- Planner: after product videos are placed, free slots go to approved finals with no product or
+  whose product has no link, fewest posts first, then oldest, on every Page with autopilot on.
+  Paused or archived products are still skipped, so is a video linked to several products; a
+  video still goes at most once to a Page and once per day. Channel routing (BLOCK rules)
+  applies. When the day is full they wait (`no_page_capacity`).
+- Page autopilot settings: **Caption for videos without an affiliate link** (placeholder
+  `{title}` only: the product's name, else the video's name; empty = `{title}`). Migration
+  `0024_videos_without_link` adds `social_accounts.no_link_caption_template`.
+- Such posts carry no link, no hashtags and no link-delivery plan: nothing is commented and no
   link task appears on Today (manual publications without a link keep the old behaviour).
+- Product steps no longer have `needs_link`; `has_link` says whether posts get a link, shown as
+  "no link" next to the step.
 - Only **approved** finals are used: a video still waiting for review on Videos is never posted.
 
-Tests: `tests/test_autopilot_no_link.py` (off by default, order and captions, template
-validation, published without a comment or an attention item).
+Tests: `tests/test_autopilot_no_link.py` (planned with its title, waits when the day is full,
+order and captions, template validation, published without a comment or an attention item);
+`tests/test_autopilot_planner.py` and `tests/test_product_steps.py` updated.

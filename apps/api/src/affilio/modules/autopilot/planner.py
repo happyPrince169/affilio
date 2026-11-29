@@ -12,9 +12,9 @@ For one organization and one local day it turns approved videos into publication
 5. Each placement becomes a publication submitted for review, filed in the week's autopilot
    campaign, with the product's link attached and a caption from the Page's template. Pages set
    to fully automatic are approved and scheduled at once.
-6. R1.8: slots still free then go to approved videos without an affiliate link (no product, or a
-   product without a link), oldest first, on Pages that allow them. No link, no link comment;
-   the caption comes from the Page's no-link template.
+6. R1.8: the affiliate link is optional. Slots still free then go to approved videos without
+   one (no product, or a product without a link), oldest first. No link, no link comment; the
+   caption comes from the Page's template for videos without a link.
 
 It never publishes: the engine does that later, and only on Pages with autopilot on. Running it
 twice for the same day adds nothing new (slots and placements are re-read from the database).
@@ -392,14 +392,14 @@ def _plan(
         posts_per_asset[asset_id] = posts_per_asset.get(asset_id, 0) + 1
 
     candidates: list[tuple[MediaAsset, Product]] = []
-    no_link: list[tuple[MediaAsset, SkippedVideo]] = []  # R1.8, with the skip if never placed
+    no_link: list[MediaAsset] = []  # R1.8: the link is optional
     for asset in assets:
         products = linked.get(asset.id, [])
         if not products:
-            if asset.id not in today_assets:
-                no_link.append((asset, SkippedVideo(asset.id, asset.title, "no_product")))
-            else:
+            if asset.id in today_assets:
                 result.skipped.append(SkippedVideo(asset.id, asset.title, "already_planned_today"))
+            else:
+                no_link.append(asset)
             continue
         if len(products) > 1:
             result.skipped.append(SkippedVideo(asset.id, asset.title, "multiple_products"))
@@ -410,15 +410,11 @@ def _plan(
                 SkippedVideo(asset.id, asset.title, "product_inactive", product.status.value)
             )
             continue
-        if not (product.affiliate_url or "").strip():
-            skip = SkippedVideo(asset.id, asset.title, "no_affiliate_link")
-            if asset.id in today_assets:
-                result.skipped.append(SkippedVideo(asset.id, asset.title, "already_planned_today"))
-            else:
-                no_link.append((asset, skip))
-            continue
         if asset.id in today_assets:
             result.skipped.append(SkippedVideo(asset.id, asset.title, "already_planned_today"))
+            continue
+        if not (product.affiliate_url or "").strip():
+            no_link.append(asset)
             continue
         candidates.append((asset, product))
 
@@ -433,7 +429,8 @@ def _plan(
     if not pages:
         for asset, _ in candidates:
             result.skipped.append(SkippedVideo(asset.id, asset.title, "no_page_capacity"))
-        result.skipped.extend(skip for _, skip in no_link)
+        for asset in no_link:
+            result.skipped.append(SkippedVideo(asset.id, asset.title, "no_page_capacity"))
         return
 
     # ---- Placement
@@ -496,17 +493,19 @@ def _plan(
         summary[page.id].planned += 1
         result.planned.append(post)
 
-    # ---- R1.8: free slots left go to videos without a link, on Pages that allow them.
-    no_link_pages = [p for p in pages if p.post_videos_without_link]
+    # ---- R1.8: free slots left go to videos without a link (the link is optional).
     # Fewest posts first, then oldest (the backlog goes out in order).
-    no_link.sort(key=lambda pair: (posts_per_asset.get(pair[0].id, 0), pair[0].created_at))
-    for asset, skip in no_link:
-        open_pages = [
-            p for p in no_link_pages if free.get(p.id) and (asset.id, p.id) not in on_page
-        ]
+    no_link.sort(key=lambda a: (posts_per_asset.get(a.id, 0), a.created_at))
+    for asset in no_link:
         products = linked.get(asset.id, [])
-        if not open_pages or any(p.status in EXCLUDED_PRODUCT_STATUSES for p in products):
-            result.skipped.append(skip)
+        open_pages = [p for p in pages if free.get(p.id) and (asset.id, p.id) not in on_page]
+        if not open_pages:
+            reason = (
+                "already_on_every_page"
+                if all((asset.id, p.id) in on_page for p in pages)
+                else "no_page_capacity"
+            )
+            result.skipped.append(SkippedVideo(asset.id, asset.title, reason))
             continue
         klass = classification.classification_of(asset)
         ranked = routing_engine.rank(
@@ -517,7 +516,11 @@ def _plan(
         )
         choice = next((r for r in ranked if r.eligible), None)
         if choice is None:
-            result.skipped.append(skip)
+            result.skipped.append(
+                SkippedVideo(
+                    asset.id, asset.title, "blocked_by_page_rules", ranked[0].blocking_reason
+                )
+            )
             continue
         page = next(p for p in open_pages if p.id == choice.account_id)
         when = free[page.id].pop(0)

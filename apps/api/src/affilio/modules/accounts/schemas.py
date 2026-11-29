@@ -88,7 +88,6 @@ class SocialAccountUpdate(_AccountFieldRules):
         default=None, max_length=autopilot.MAX_CAPTION_TEMPLATE_CHARS
     )
 
-    post_videos_without_link: bool | None = None
     no_link_caption_template: str | None = Field(
         default=None, max_length=autopilot.MAX_CAPTION_TEMPLATE_CHARS
     )
@@ -144,7 +143,6 @@ class SocialAccountResponse(AccountModel):
     posting_window_start_hour: int = autopilot.DEFAULT_WINDOW_START_HOUR
     posting_window_end_hour: int = autopilot.DEFAULT_WINDOW_END_HOUR
     caption_template: str | None = None
-    post_videos_without_link: bool = False
     no_link_caption_template: str | None = None
     is_mock: bool = False
     can_publish: bool = False

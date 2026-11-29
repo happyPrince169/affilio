@@ -1,11 +1,11 @@
-"""Post videos without an affiliate link, per Page (R1.8)
+"""Caption template for videos posted without an affiliate link (R1.8)
 
 Revision ID: 0024_videos_without_link
 Revises: 0023_automation_switches
 Create Date: 2026-11-29 12:00:00 UTC
 
-`social_accounts`: `post_videos_without_link` (false) and `no_link_caption_template` (NULL).
-Existing Pages keep posting only videos with a product link until an admin turns it on.
+`social_accounts`: `no_link_caption_template` (NULL = the video's title). The affiliate link is
+optional from R1.8: autopilot also posts approved videos without one, after product videos.
 """
 
 from __future__ import annotations
@@ -25,15 +25,8 @@ A = "social_accounts"
 
 
 def upgrade() -> None:
-    op.add_column(
-        A,
-        sa.Column(
-            "post_videos_without_link", sa.Boolean(), server_default=sa.false(), nullable=False
-        ),
-    )
     op.add_column(A, sa.Column("no_link_caption_template", sa.Text(), nullable=True))
 
 
 def downgrade() -> None:
     op.drop_column(A, "no_link_caption_template")
-    op.drop_column(A, "post_videos_without_link")
