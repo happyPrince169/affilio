@@ -1,6 +1,12 @@
-# R3 — Studio: dựng video tự động, nhiều kênh
+# R3/R4 — Studio: dựng video tự động, nhiều kênh, nhiều model
 
-- **Trạng thái:** thiết kế, chờ duyệt (2026-11-29). Chưa có dòng code nào.
+- **Trạng thái:** thiết kế, chờ duyệt (cập nhật 2026-11-30). Chưa có dòng code nào.
+- **Hai nhánh dùng chung một nền:**
+  - **R3 — Video sản phẩm:** footage thật + chữ + nhạc. Rẻ, đúng sản phẩm, dùng cho kênh bán hàng.
+  - **R4 — Phim truyện AI** (mục 15): nhân vật cố định, nhiều cảnh do AI tạo ảnh và video, ghép
+    thành tập. Đắt hơn, dùng để nuôi kênh; link affiliate tùy chọn.
+  - Nền chung: nguồn chuyện (Serper), AI viết kịch bản, **lớp nhiều model** (mục 7), ghép FFmpeg,
+    kiểm tra tự động, duyệt trên Today, autopilot đăng.
 - **Yêu cầu của chủ dự án:** "Dựng video kiểu thêm chữ và nhạc, câu chuyện lấy từ Threads/Reddit.
   Sản xuất nhiều video cho nhiều kênh với workflow phần lớn tự động. Phải có plan và thiết kế
   chi tiết trước khi phát triển."
@@ -197,15 +203,36 @@ ffprobe khớp recipe; thời lượng 15–90 giây; có âm thanh; không có 
 - Duyệt xong → `handoff_status = approved` → autopilot lập lịch như video thường, link affiliate
   theo sản phẩm (tùy chọn, R1.8/R1.9).
 
-## 7. AI
+## 7. AI và lớp nhiều model
 
-- **Nhà cung cấp:** Claude (Anthropic API) cho viết kịch bản (R3.3) và chấm ảnh cảnh (R3.6). Chọn
-  model cụ thể và giá ở bước R3.3, sau khi đo chất lượng tiếng Việt trên 20 chuyện mẫu.
-- Khóa API trong `Settings` dạng `SecretStr`, chỉ nằm trên server; không bao giờ trả về qua API.
+Studio không gắn chặt với một hãng AI. Mỗi **việc** có một giao diện provider, phía sau là nhiều
+adapter (giống `MetaProvider` có bản mock và bản live).
+
+| Việc | Giao diện | Model ví dụ (API chính thức) | Mặc định |
+| --- | --- | --- | --- |
+| Viết chuyện, kịch bản, chia cảnh | `ScriptModel` | Claude; có thể thêm model khác | Claude, gọi thẳng Anthropic API |
+| Tạo ảnh khung, ảnh nhân vật (R4) | `ImageModel` | Google (Gemini image/Imagen), Flux, OpenAI image… | Chọn sau khi so sánh |
+| Tạo video từ ảnh (R4, R3.9) | `VideoModel` | Google Veo, Kling, Runway, Luma… | Chọn sau khi so sánh |
+| Chấm ảnh, chọn cảnh (R3.6) | `VisionModel` | Claude (vision) | Claude |
+| Tìm chủ đề | `TopicSource` | Serper; sau này Threads, Reddit, Google Custom Search | Serper |
+
+- **Bảng model** (`studio_models`): việc, nhà cung cấp, tên model, giá ước tính (theo token, ảnh
+  hoặc giây video), giới hạn tốc độ, độ dài tối đa, bật/tắt. Thêm model = thêm adapter + một dòng
+  cấu hình, không sửa quy trình.
+- **Chọn model:** mặc định theo việc → ghi đè theo bộ truyện → ghi đè theo kênh.
+- **Dự phòng:** lỗi, quá tải hoặc từ chối nội dung → model dự phòng đã cấu hình, có nhật ký.
+- **Một tập dùng một model video** để nhân vật và phong cách không lệch giữa các cảnh.
+- **So sánh:** tạo cùng một cảnh bằng 2–3 model, đặt cạnh nhau kèm giá; chủ dự án chọn mặc định.
+- **Cổng gom (fal.ai, Replicate…):** một khóa cho nhiều model ảnh/video, thanh toán một chỗ. Đề
+  xuất: Claude gọi thẳng; ảnh/video qua một cổng gom để thử nhanh, model dùng nhiều thì chuyển gọi
+  thẳng nếu rẻ hơn. Mỗi model đưa vào đều kiểm tra API, giá và điều khoản tại thời điểm làm.
+- Khóa API: `SecretStr` trong `Settings`, chỉ trên server, không bao giờ trả về qua API.
 - Kết quả có cấu trúc (JSON), kiểm tra Pydantic; lỗi định dạng → thử lại một lần.
-- **Test không gọi API thật**: dùng provider giả lập như MockMetaProvider.
-- **Trần chi phí:** cấu hình theo ngày; ước tính chi phí từng lần gọi và cộng dồn vào
-  `studio_daily_budget`; vượt trần thì dừng tạo kịch bản mới.
+- **Test không gọi API thật:** mỗi giao diện có adapter giả lập.
+- **Chi phí:** trần theo ngày, theo nhà cung cấp, theo tập; **chi phí ước tính hiện trước khi
+  chạy**; nút **dừng khẩn cấp** hủy mọi job đang chờ. Ghi chi phí thật của từng lần gọi.
+- Giá tham khảo (ước tính 2026-11, cần đo lại): kịch bản Claude khoảng $0,02–0,05; Veo 3.1 khoảng
+  $0,10–0,40 mỗi giây video (nguồn thứ ba, chưa xác minh với Google).
 
 ## 8. Nhiều kênh
 
@@ -218,6 +245,10 @@ ffprobe khớp recipe; thời lượng 15–90 giây; có âm thanh; không có 
 - Kênh mới chỉ cần: kết nối Page, bật autopilot, tạo phong cách. Không cần code.
 
 ## 9. Công suất NAS và tài nguyên
+
+(R4 tạo ảnh/video trên máy chủ của nhà cung cấp; NAS chỉ ghép và mã hóa, nhẹ hơn R3 trên mỗi giây
+video.)
+
 
 - Theo compose hiện tại: Synology **DS923+**, không có GPU, chỉ encode x264 bằng phần mềm. Exporter
   hiện đặt 2 luồng, `nice 10`, giới hạn RAM 1,5 GB.
@@ -240,7 +271,11 @@ ffprobe khớp recipe; thời lượng 15–90 giây; có âm thanh; không có 
 | Quảng cáo sai sự thật | AI chỉ dùng dữ liệu sản phẩm có thật; kiểm tra giá; người duyệt |
 | Nhãn nội dung AI của Meta | Video là cảnh thật + chữ, không phải hình do AI tạo; tài liệu hóa để xem lại nếu Meta đổi quy định |
 | NAS quá tải | Khung giờ đêm, 2 luồng, `nice`, một job một lúc, giới hạn RAM |
-| Chi phí AI | Trần ngày, cảnh báo trên Today |
+| Chi phí AI | Trần ngày, theo nhà cung cấp, theo tập; ước tính trước khi chạy; dừng khẩn cấp |
+| Video AI vẽ sai sản phẩm (R4) | Không để nhân vật AI "dùng" sản phẩm thật; kênh sản phẩm dùng R3 |
+| Nhãn AI của Meta (R4, R3.9) | Video có cảnh AI trông như thật được gắn nhãn AI khi đăng |
+| Nhân vật giống người thật/nhân vật có bản quyền (R4) | Chỉ nhân vật tự tạo; danh sách cấm tên người nổi tiếng/thương hiệu trong mô tả |
+| Điều khoản từng nhà cung cấp model | Kiểm tra quyền dùng thương mại của ảnh/video tạo ra trước khi bật model |
 
 ## 11. Lộ trình (mỗi bước: làm, kiểm thử, dừng, chờ duyệt)
 
@@ -255,8 +290,10 @@ ffprobe khớp recipe; thời lượng 15–90 giây; có âm thanh; không có 
 | R3.7 Reddit | Như R3.4 với Reddit | — | Reddit duyệt thương mại |
 | R3.8 Tự duyệt theo kênh | Kênh đạt tỉ lệ duyệt ≥ 90% trong 2 tuần có thể bật tự duyệt | Bật/tắt từng kênh, có nhật ký | R3.5 |
 
-Đề xuất thêm, **chưa chốt**: R3.9 cảnh mở đầu không có sản phẩm bằng Veo API (tùy chọn theo kênh,
-có trần chi phí, gắn nhãn AI); duyệt video qua Telegram đưa vào R2 (thông báo).
+Đề xuất thêm, **chưa chốt**: R3.9 cảnh mở đầu không có sản phẩm bằng model video (tùy chọn theo
+kênh, có trần chi phí, gắn nhãn AI); duyệt video qua Telegram đưa vào R2 (thông báo).
+
+Lộ trình R4 ở mục 15.
 
 R3.1 và R3.2 không cần ai cấp quyền nên làm được ngay. Trong lúc đó chủ dự án xin quyền Threads và
 chuẩn bị nhạc.
@@ -273,6 +310,10 @@ chuẩn bị nhạc.
 6. **Ngân sách AI:** trần mỗi tháng.
 7. **Threads:** dùng tài khoản Threads nào để gắn với app Meta (cần cho quyền tìm kiếm).
 8. **Serper:** gói đang dùng (số truy vấn/tháng) để đặt trần truy vấn mỗi đêm.
+9. **R4:** mục đích chính (nuôi kênh hay bán hàng), ngân sách mỗi tập, kết quả thử 2–3 tập trên
+   Google Flow.
+10. **Tài khoản AI** đang có: Google AI Studio/Vertex, fal.ai, Replicate, Kling, Runway, OpenAI…;
+    model video đã thấy ưng.
 
 ## 13. Nguồn đã tham khảo
 
@@ -284,3 +325,59 @@ chuẩn bị nhạc.
   https://www.redditapis.com/blogs/reddit-api-commercial-use-licensing-explained-2026
 - Hệ thống hiện tại: `docs/architecture/media-exports.md`, ADR 0004 (worker dùng DB), ADR 0005
   (proxy), ADR 0010 (exports), `docs/milestones/M5-claude-agent.md`.
+- Google Flow và giá Veo (nguồn thứ ba): https://labs.google/flow,
+  https://wavespeed.ai/blog/cost-and-billing/google-flow-pricing-2026/
+- Hermes Agent (Nous Research): https://hermes-agent.nousresearch.com/docs
+
+## 14. Đã cân nhắc và không dùng
+
+| Lựa chọn | Kết luận | Lý do |
+| --- | --- | --- |
+| AI điều khiển trình duyệt lấy link Shopee | Không | Shopee cấm bot; dễ khóa tài khoản affiliate; trái quy tắc dự án. Giữ AffiScout/MeoScout |
+| Tự động hóa giao diện Google Flow | Không | Điều khiển trình duyệt; credit Flow không dùng cho API. AFFILIO gọi API model chính thức |
+| Google Flow làm video sản phẩm | Không | AI vẽ sai sản phẩm thật → quảng cáo sai; đắt hơn nhiều so với footage thật |
+| Hermes Agent làm "bộ não" | Không | Trùng vai với quy trình cố định của AFFILIO; agent tự hành động trên NAS là rủi ro; không giải phần khó (dựng đúng, không trùng, bản quyền). Học ý tưởng: điều khiển qua Telegram, học từ phản hồi |
+| Giọng đọc AI | Chưa | Chủ dự án chọn chỉ chữ + nhạc |
+
+## 15. R4 — Phim truyện AI
+
+Kiểu nội dung như công cụ "MLT Ultra Elite" chạy trên Google Flow: một **bộ truyện** có nhân vật
+cố định, mỗi tập nhiều cảnh 8–10 giây, AI tạo ảnh khung rồi tạo video, ghép thành tập.
+
+**Điều kiện bắt đầu:** chủ dự án làm thử thủ công 2–3 tập trên Google Flow, đăng lên 1 Page, đo
+lượt xem, người theo dõi mới, lượt bấm link. Chỉ thiết kế chi tiết và làm R4 khi kết quả tốt.
+
+### 15.1 Quy trình một tập
+
+```
+Chủ đề (Serper/dán tay) → AI viết tập: cảnh, shot, lời thoại, tag nhân vật/bối cảnh
+  → Tạo ẢNH KHUNG cho từng shot (rẻ) với ảnh tham chiếu nhân vật
+  → NGƯỜI DUYỆT ảnh khung (đổi, tạo lại từng shot)
+  → Hiện CHI PHÍ ƯỚC TÍNH → "Chạy tất cả"
+  → Tạo VIDEO từ ảnh khung cho từng shot (song song có giới hạn, nghỉ giữa lượt)
+  → Tạo lại shot lỗi riêng lẻ
+  → Ghép tập (FFmpeg): phụ đề tiếng Việt, nhạc, chuyển cảnh, mở/kết
+  → Kiểm tra tự động → duyệt trên Today (gắn nhãn AI) → autopilot đăng
+```
+
+### 15.2 Dữ liệu thêm (dự kiến)
+
+| Bảng | Vai trò |
+| --- | --- |
+| `studio_series` | Bộ truyện: tên, thể loại, kênh, phong cách chung (master rule), ngôn ngữ, model mặc định |
+| `studio_characters` / `studio_locations` | "DNA": mô tả chi tiết + 1–3 ảnh tham chiếu (root `studio`), tag |
+| `studio_episodes` | Tập: chủ đề nguồn, kịch bản, trạng thái, chi phí ước tính/thật |
+| `studio_shots` | Shot: thứ tự, mô tả, lời thoại, tag nhân vật/bối cảnh, thời lượng, ảnh khung, video, model, số lần tạo lại |
+| `studio_generation_jobs` | Hàng đợi gọi model ảnh/video: lease, song song, nghỉ, thử lại, chi phí |
+
+### 15.3 Lộ trình R4 (sau R3.1–R3.3)
+
+| Bước | Nội dung | Phụ thuộc |
+| --- | --- | --- |
+| R4.0 Thử nghiệm | Chủ dự án làm thử trên Flow, đo kết quả | Không |
+| R4.1 Bộ truyện + kịch bản | Series, DNA nhân vật/bối cảnh, AI viết tập chia shot | R3.3 |
+| R4.2 Ảnh khung | `ImageModel`, ảnh tham chiếu, duyệt ảnh khung, tạo lại | Khóa model ảnh |
+| R4.3 Video từ ảnh | `VideoModel`, hàng đợi song song, chi phí trước khi chạy, dừng khẩn cấp | Khóa model video |
+| R4.4 Ghép tập + đăng | Ghép, phụ đề, nhạc, nhãn AI, duyệt, autopilot | R3.1 |
+| R4.5 So sánh model | Một shot trên nhiều model, chọn mặc định theo bộ truyện | R4.3 |
+
