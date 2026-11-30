@@ -342,3 +342,15 @@ def test_export_api_lifecycle_rbac_and_isolation(
         select(MediaExportJob).where(MediaExportJob.id == uuid.UUID(job["id"]))
     ).status == (ExportJobStatus.CANCELLED)
     assert (datetime.now(UTC) - timedelta(minutes=1)) < datetime.now(UTC)
+
+
+def test_a_fresh_export_is_used_at_once(db_session, organization, media_dirs) -> None:
+    """R1.11d: the settle window guards shared folders, not AFFILIO's own atomic exports. A
+    just-rendered export was rejected as 'still settling' on production and the post failed."""
+    asset = make_final(db_session, organization, media_dirs, "fresh_ten_bit.mp4")
+    make_final_incompatible(db_session, asset)
+    make_export(db_session, media_dirs, asset)  # written just now
+    settling = build_settings(media_dirs, media_final_settle_seconds=3600)
+    check = check_reel_media(asset, media_dirs.registry, settling)
+    assert check.ok, check.summary()
+    assert check.source == "export"

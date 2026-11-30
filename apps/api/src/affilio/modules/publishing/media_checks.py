@@ -124,8 +124,11 @@ def _check_file(
         abs((check.file_mtime - variant.modified_at).total_seconds()) > MTIME_TOLERANCE_SECONDS
     ):
         check.error("The file was modified since it was indexed; rescan before publishing")
+    # The settle window protects against a file an editor is still copying into a shared
+    # folder. Exports are written by AFFILIO itself (temp file, then an atomic rename, then
+    # recorded), so a fresh export is complete and is not held back (R1.11d).
     age = (datetime.now(UTC) - check.file_mtime).total_seconds()
-    if age < settings.media_final_settle_seconds:
+    if root_key != "exports" and age < settings.media_final_settle_seconds:
         check.error("The file is still settling (modified too recently)")
     if not os.access(path, os.R_OK):
         check.error("The file is not readable by the publisher")

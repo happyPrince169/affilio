@@ -399,3 +399,11 @@ HEVC 10-bit finals were never converted and the 18:00 post failed at validation.
 - A failed card on Today has **Retry**.
 - Tests: `tests/test_autopilot_media_prep.py`; `test_publishing_exports` keeps the immediate
   failure when no waiting is allowed.
+
+### R1.11d — a fresh export is used at once (2026-11-30)
+
+On production the 18:00 retry failed with "Export unusable (The file is still settling)": the
+export had just been rendered and the publisher's settle window (meant for files an editor is
+still copying into a shared folder) rejected it. Exports are written by AFFILIO (temp file,
+atomic rename, then recorded), so the settle window no longer applies to the exports root.
+Test: `test_export_selection.py::test_a_fresh_export_is_used_at_once`.
