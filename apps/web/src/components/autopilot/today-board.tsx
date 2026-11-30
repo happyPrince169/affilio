@@ -1,22 +1,24 @@
 "use client";
 
-import type { PlanResponse, SkipReason, TodayBoard, TodayCard } from "@affilio/shared-types";
+import type {
+  PlanResponse,
+  SkipReason,
+  TodayBoard,
+  TodayCard,
+  TodayEdit,
+} from "@affilio/shared-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  CalendarClock,
-  CheckCheck,
-  ExternalLink,
-  LoaderCircle,
-  Sparkles,
-  TriangleAlert,
-  X,
-} from "lucide-react";
+import { CheckCheck, ExternalLink, LoaderCircle, Sparkles, TriangleAlert, X } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth/auth-provider";
 import { NeedsAttention } from "@/components/autopilot/exceptions-view";
+import {
+  type PickedProduct,
+  ProductLinksPicker,
+} from "@/components/autopilot/product-links-picker";
 import { PageHeader } from "@/components/layout/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -24,8 +26,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { approveAll, autopilotQueries, movePost, planDay } from "@/lib/api/autopilot";
-import { runSimpleAction, updatePublicationContent } from "@/lib/api/publishing";
+import { approveAll, autopilotQueries, editPost, planDay } from "@/lib/api/autopilot";
+import { runSimpleAction } from "@/lib/api/publishing";
 import { toLocalInputValue, zonedInputToIso } from "@/lib/format";
 
 export const SKIP_LABEL: Record<SkipReason, string> = {
@@ -82,18 +84,34 @@ export function groupSkips(plan: PlanResponse): { reason: SkipReason; titles: st
     .sort((a, b) => b.titles.length - a.titles.length);
 }
 
+/** Products currently linked to the post, as the picker shows them. */
+export function pickedFromCard(card: TodayCard): PickedProduct[] {
+  const seen = new Set<string>();
+  const picked: PickedProduct[] = [];
+  for (const link of card.links) {
+    if (!link.product_id || seen.has(link.product_id)) continue;
+    seen.add(link.product_id);
+    picked.push({ id: link.product_id, name: link.product_name ?? link.url });
+  }
+  return picked;
+}
+
 function PostCard({
   card,
   timeZone,
   canEdit,
+  canApprove,
 }: {
   card: TodayCard;
   timeZone: string;
   canEdit: boolean;
+  canApprove: boolean;
 }) {
   const queryClient = useQueryClient();
   const pub = card.publication;
+  const initialProducts = pickedFromCard(card);
   const [caption, setCaption] = useState(card.caption ?? "");
+  const [products, setProducts] = useState<PickedProduct[]>(initialProducts);
   const [time, setTime] = useState(() =>
     pub.scheduled_at ? toLocalInputValue(pub.scheduled_at, timeZone) : "",
   );
@@ -101,25 +119,32 @@ function PostCard({
   const fail = (title: string) => (error: Error) =>
     toast.error(title, { description: error.message });
 
-  const saveCaption = useMutation({
-    mutationFn: () => updatePublicationContent(pub.id, { version: pub.version, caption }),
-    onSuccess: () => {
-      toast.success("Caption saved");
+  const captionChanged = caption.trim() !== (card.caption ?? "").trim();
+  const productsChanged =
+    products.map((p) => p.id).join() !== initialProducts.map((p) => p.id).join();
+  const timeChanged =
+    pub.scheduled_at !== null && time !== toLocalInputValue(pub.scheduled_at, timeZone);
+  const dirty = captionChanged || productsChanged || timeChanged;
+
+  const save = useMutation({
+    mutationFn: (approve: boolean) => {
+      const body: TodayEdit = { version: pub.version, approve };
+      if (captionChanged) body.caption = caption;
+      if (productsChanged) body.product_ids = products.map((p) => p.id);
+      if (timeChanged) {
+        const iso = zonedInputToIso(time, timeZone);
+        if (!iso) throw new Error("Pick a date and time");
+        body.scheduled_at = iso;
+      }
+      return editPost(pub.id, body);
+    },
+    onSuccess: (saved, approve) => {
+      toast.success(
+        approve ? `Approved for ${formatTime(saved.publication.scheduled_at, timeZone)}` : "Saved",
+      );
       void refresh();
     },
-    onError: fail("Could not save the caption"),
-  });
-  const move = useMutation({
-    mutationFn: () => {
-      const iso = zonedInputToIso(time, timeZone);
-      if (!iso) throw new Error("Pick a date and time");
-      return movePost(pub.id, { version: pub.version, scheduled_at: iso });
-    },
-    onSuccess: () => {
-      toast.success("Time changed");
-      void refresh();
-    },
-    onError: fail("Could not change the time"),
+    onError: fail("Could not save"),
   });
   const skip = useMutation({
     mutationFn: () =>
@@ -131,11 +156,10 @@ function PostCard({
     onError: fail("Could not skip"),
   });
 
-  const editable = canEdit && card.pending;
-  const captionChanged = caption.trim() !== (card.caption ?? "").trim();
-  const timeChanged =
-    pub.scheduled_at !== null && time !== toLocalInputValue(pub.scheduled_at, timeZone);
-  const busy = saveCaption.isPending || move.isPending || skip.isPending;
+  // Pending posts: editors edit, admins approve. Approved posts: admins only (they stay
+  // approved: saving re-approves and keeps the time unless it was changed).
+  const editable = card.editable && (card.pending ? canEdit : canApprove);
+  const busy = save.isPending || skip.isPending;
   const problem = pub.status === "failed" || pub.status === "needs_reconciliation";
 
   return (
@@ -163,58 +187,46 @@ function PostCard({
           {pub.media_readiness === "needs_export" || pub.media_readiness === "not_final" ? (
             <Badge variant="destructive">video not publish-ready</Badge>
           ) : null}
+          <span className="truncate text-sm text-muted-foreground">· {pub.media_title}</span>
         </div>
-        <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-          <div className="min-w-0">
-            <dt className="text-muted-foreground">Product</dt>
-            <dd className="truncate">{card.product_name ?? "–"}</dd>
-          </div>
-          <div className="min-w-0">
-            <dt className="text-muted-foreground">Video</dt>
-            <dd className="truncate">{pub.media_title}</dd>
-          </div>
-          <div className="min-w-0 sm:col-span-2">
-            <dt className="text-muted-foreground">Affiliate link</dt>
-            <dd className="truncate">
-              {card.affiliate_url ? (
-                <a href={card.affiliate_url} target="_blank" rel="noreferrer" className="underline">
-                  {card.affiliate_url}
-                </a>
-              ) : (
-                "–"
-              )}
-            </dd>
-          </div>
-        </dl>
         {editable ? (
-          <div className="space-y-2">
+          <div className="space-y-3">
             <Textarea
               rows={4}
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
               aria-label={`Caption for ${pub.media_title}`}
+              disabled={busy}
             />
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-muted-foreground">
+                Affiliate links (one comment each)
+              </p>
+              <ProductLinksPicker value={products} onChange={setProducts} disabled={busy} />
+            </div>
             <div className="flex flex-wrap items-center gap-2">
-              {captionChanged ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => saveCaption.mutate()}
-                >
-                  Save caption
-                </Button>
-              ) : null}
               <Input
                 type="datetime-local"
                 className="w-auto"
                 value={time}
                 onChange={(e) => setTime(e.target.value)}
                 aria-label={`Time for ${pub.media_title}`}
+                disabled={busy}
               />
-              {timeChanged ? (
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => move.mutate()}>
-                  <CalendarClock /> Change time
+              {dirty ? (
+                <Button
+                  size="sm"
+                  variant={card.pending ? "outline" : "default"}
+                  disabled={busy}
+                  onClick={() => save.mutate(false)}
+                >
+                  {save.isPending ? <LoaderCircle className="animate-spin" /> : null}
+                  {card.pending ? "Save" : "Save (stays approved)"}
+                </Button>
+              ) : null}
+              {card.pending && canApprove ? (
+                <Button size="sm" disabled={busy} onClick={() => save.mutate(true)}>
+                  <CheckCheck /> {dirty ? "Save & approve" : "Approve"}
                 </Button>
               ) : null}
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => skip.mutate()}>
@@ -223,7 +235,23 @@ function PostCard({
             </div>
           </div>
         ) : (
-          <p className="text-sm whitespace-pre-wrap text-muted-foreground">{card.caption}</p>
+          <>
+            <p className="text-sm whitespace-pre-wrap text-muted-foreground">{card.caption}</p>
+            {card.links.length ? (
+              <ul className="space-y-0.5 text-sm">
+                {card.links.map((link, i) => (
+                  <li key={`${link.url}-${i}`} className="truncate">
+                    {i + 1}. {link.product_name ?? "Link"}:{" "}
+                    <a href={link.url} target="_blank" rel="noreferrer" className="underline">
+                      {link.url}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-xs text-muted-foreground">No affiliate link.</p>
+            )}
+          </>
         )}
         {card.hashtags.length ? (
           <p className="text-xs text-muted-foreground">
@@ -420,6 +448,7 @@ export function TodayView() {
                   card={card}
                   timeZone={tz}
                   canEdit={can("edit")}
+                  canApprove={can("approve")}
                 />
               ))}
             </ul>

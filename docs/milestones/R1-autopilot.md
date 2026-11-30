@@ -335,3 +335,12 @@ Asked by the operator: a post can carry several links, each in its own comment.
 
 Tests: `tests/test_link_per_comment.py` (two products → two comments read back, single link
 unchanged, spacing), planner test updated.
+
+## R1.10 — edit and approve on Today (2026-11-30)
+
+Each Today card is edited where it is, without opening the publication: caption, products
+(their affiliate links, one comment each, ≤ 5), time; **Approve** per card, or **Save &
+approve**. `POST /autopilot/today/{id}/edit` (editor for pending posts; admin to approve or to
+edit an approved one). An approved post stays approved: it goes through submit → approve →
+schedule in the same transaction and keeps its time unless the time was changed. Cards list
+every link. Tests: `tests/test_autopilot_today_edit.py`.

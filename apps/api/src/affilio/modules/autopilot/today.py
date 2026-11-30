@@ -25,14 +25,18 @@ from affilio.modules.autopilot.schemas import (
     TodayBoard,
     TodayCard,
     TodayCounts,
+    TodayEdit,
+    TodayLink,
     TodayPage,
 )
+from affilio.modules.content import service as content_service
 from affilio.modules.identity import automation
 from affilio.modules.identity.models import Organization
+from affilio.modules.products import service as products_service
 from affilio.modules.publishing import link_delivery
 from affilio.modules.publishing import service as publishing_service
 from affilio.modules.publishing.models import PublicationJob
-from affilio.modules.publishing.schemas import ScheduleRequest
+from affilio.modules.publishing.schemas import PublicationContentUpdate, ScheduleRequest
 
 PENDING = (PublicationStatus.DRAFT, PublicationStatus.READY_FOR_REVIEW)
 APPROVED = (
@@ -51,11 +55,29 @@ class TodayError(AppError):
     code = "autopilot_today"
 
 
+EDITABLE_ON_TODAY = (
+    *PENDING,
+    PublicationStatus.APPROVED,
+    PublicationStatus.SCHEDULED,
+    PublicationStatus.READY_TO_PUBLISH,
+)
+
+
 def _card(job: PublicationJob, *, thumbnail_url_prefix: str) -> TodayCard:
     links = sorted(job.links, key=lambda pl: pl.position)
     first = links[0].affiliate_link if links else None
     product = first.product if first is not None else None
     return TodayCard(
+        links=[
+            TodayLink(
+                url=pl.affiliate_link.url,
+                product_id=pl.affiliate_link.product.id if pl.affiliate_link.product else None,
+                product_name=pl.affiliate_link.product.name if pl.affiliate_link.product else None,
+            )
+            for pl in links
+            if pl.affiliate_link is not None
+        ],
+        editable=job.status in EDITABLE_ON_TODAY,
         publication=publishing_service.job_summary(job, thumbnail_url_prefix=thumbnail_url_prefix),
         caption=job.caption,
         hashtags=list(job.hashtags or []),
@@ -121,11 +143,14 @@ def _next_free_time(
     *,
     earliest: datetime,
     min_gap: timedelta,
+    start: datetime | None = None,
 ) -> datetime:
-    """The planned time if still ahead, otherwise the first free time later today."""
+    """`start` (default: the planned time) if still ahead, otherwise the first free time later
+    that day."""
     tz = planner.organization_zone(organization)
     account = job.social_account
-    when = job.scheduled_at if job.scheduled_at and job.scheduled_at >= earliest else earliest
+    base = start if start is not None else job.scheduled_at
+    when = base if base and base >= earliest else earliest
     local_day = when.astimezone(tz).date()
     _, window_end = planner.local_day_bounds(
         local_day, tz, account.posting_window_start_hour, account.posting_window_end_hour
@@ -238,3 +263,100 @@ def card_for(
 ) -> TodayCard:
     job = publishing_service.get_job(session, organization.id, job_id)
     return _card(job, thumbnail_url_prefix=thumbnail_url_prefix)
+
+
+def edit(
+    session: Session,
+    settings: Settings,
+    organization: Organization,
+    job_id: uuid.UUID,
+    body: TodayEdit,
+    *,
+    identity: Identity,
+    can_approve: bool,
+    now: datetime | None = None,
+) -> PublicationJob:
+    """Save caption, products (their affiliate links) and time; keep or give approval.
+
+    An approved post that is edited goes back through submit → approve → schedule in the same
+    transaction, so it never sits unapproved; that needs the approve permission.
+    """
+    job = publishing_service.get_job(session, organization.id, job_id)
+    if job.planned_by != PlannedBy.AUTOPILOT:
+        raise TodayError("Only posts planned by autopilot are edited here")
+    if job.version != body.version:
+        raise TodayError("This post changed since the page loaded; reload and check it")
+    if job.status not in EDITABLE_ON_TODAY:
+        raise TodayError(f"This post is already {job.status.value} and can no longer be edited")
+    was_approved = job.status not in PENDING
+    if (was_approved or body.approve) and not can_approve:
+        raise TodayError("Only admins can approve posts or edit approved ones")
+    min_gap = timedelta(minutes=settings.publication_min_gap_minutes)
+    tz = planner.organization_zone(organization)
+    earliest = (now or datetime.now(tz)) + APPROVAL_LEAD
+    when = body.scheduled_at or job.scheduled_at
+
+    content: dict = {}
+    if body.caption is not None and (body.caption.strip() or None) != (job.caption or None):
+        content["caption"] = body.caption
+    if body.product_ids is not None:
+        link_ids = []
+        for product_id in dict.fromkeys(body.product_ids):
+            product = products_service.get_product(session, organization.id, product_id)
+            if not (product.affiliate_url or "").strip():
+                raise TodayError(f"{product.name} has no affiliate link")
+            link = content_service.ensure_product_link(
+                session, organization.id, product, actor=identity.label
+            )
+            if link is not None:
+                link_ids.append(link.id)
+        current = [pl.affiliate_link_id for pl in sorted(job.links, key=lambda pl: pl.position)]
+        if link_ids != current:
+            content["link_ids"] = link_ids
+    if content:
+        job = publishing_service.update_content(
+            session,
+            organization.id,
+            job.id,
+            PublicationContentUpdate(version=job.version, **content),
+            identity=identity,
+        )
+
+    if was_approved or body.approve:
+        if job.status == PublicationStatus.DRAFT:
+            job = publishing_service.submit(
+                session, organization.id, job.id, version=job.version, note=None, identity=identity
+            )
+        if job.status in PENDING:
+            job = publishing_service.approve(
+                session,
+                organization.id,
+                job.id,
+                version=job.version,
+                note="edited on Today" if was_approved else "approved on Today",
+                identity=identity,
+            )
+        if when is None or when < earliest or body.scheduled_at is None:
+            when = _next_free_time(
+                session, organization, job, earliest=earliest, min_gap=min_gap, start=when
+            )
+        if job.status != PublicationStatus.SCHEDULED or job.scheduled_at != when:
+            job = publishing_service.schedule(
+                session,
+                organization.id,
+                job.id,
+                ScheduleRequest(version=job.version, scheduled_at=when),
+                identity=identity,
+                min_gap=min_gap,
+            )
+    elif body.scheduled_at is not None and body.scheduled_at != job.scheduled_at:
+        job = publishing_service.set_proposed_time(
+            session,
+            organization.id,
+            job.id,
+            version=job.version,
+            when=body.scheduled_at,
+            min_gap=min_gap,
+            identity=identity,
+        )
+    return job

@@ -10,6 +10,7 @@ import type {
   ProductStepList,
   TodayBoard,
   TodayCard,
+  TodayEdit,
 } from "@affilio/shared-types";
 import { queryOptions } from "@tanstack/react-query";
 
@@ -27,6 +28,9 @@ export const approveAll = (items: ApproveItem[]) =>
   send<ApproveResult[]>(`${BASE}/today/approve`, { items });
 export const movePost = (id: string, body: MoveRequest) =>
   send<TodayCard>(`${BASE}/today/${encodeURIComponent(id)}/time`, body);
+
+export const editPost = (id: string, body: TodayEdit) =>
+  send<TodayCard>(`${BASE}/today/${encodeURIComponent(id)}/edit`, body);
 
 export const fetchExceptions = () => apiFetch<ExceptionList>(`${BASE}/exceptions`);
 

@@ -65,6 +65,27 @@ class PlanResponse(BaseModel):
 # ---------------------------------------------------------------------------- Today (R1.3)
 
 
+class TodayLink(BaseModel):
+    url: str
+    product_id: uuid.UUID | None
+    product_name: str | None
+
+
+class TodayEdit(BaseModel):
+    """Edit a post on Today. Omitted fields stay as they are. An approved post stays approved:
+    it is re-approved and rescheduled in the same step."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    caption: str | None = Field(default=None, max_length=10_000)
+    # Products whose affiliate links go with the post (one comment each); [] = no link.
+    product_ids: list[uuid.UUID] | None = Field(default=None, max_length=5)
+    scheduled_at: AwareDatetime | None = None
+    # Approve (and schedule) after saving.
+    approve: bool = False
+
+
 class TodayCard(BaseModel):
     publication: PublicationSummary
     caption: str | None
@@ -74,6 +95,10 @@ class TodayCard(BaseModel):
     product_name: str | None
     # Waiting for review (draft or ready for review): editable and approvable.
     pending: bool
+    # Every attached link, in order (one comment each), with its product when known.
+    links: list[TodayLink] = Field(default_factory=list)
+    # Can still be edited on Today (pending, or approved and not yet publishing).
+    editable: bool = False
 
 
 class TodayCounts(BaseModel):

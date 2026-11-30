@@ -1,7 +1,12 @@
-import type { PlanResponse } from "@affilio/shared-types";
+import type { PlanResponse, TodayCard } from "@affilio/shared-types";
 import { describe, expect, it } from "vitest";
 
-import { formatTime, groupSkips, localDay } from "@/components/autopilot/today-board";
+import {
+  formatTime,
+  groupSkips,
+  localDay,
+  pickedFromCard,
+} from "@/components/autopilot/today-board";
 
 describe("localDay", () => {
   it("returns the day in the given time zone and shifts it", () => {
@@ -32,6 +37,23 @@ describe("groupSkips", () => {
     expect(groupSkips(plan)).toEqual([
       { reason: "no_product", titles: ["A", "C"] },
       { reason: "no_affiliate_link", titles: ["B"] },
+    ]);
+  });
+});
+
+describe("pickedFromCard", () => {
+  it("lists each product once, in link order", () => {
+    const card = {
+      links: [
+        { url: "https://s.shopee.vn/a", product_id: "1", product_name: "Áo" },
+        { url: "https://s.shopee.vn/b", product_id: null, product_name: null },
+        { url: "https://s.shopee.vn/c", product_id: "2", product_name: "Quần" },
+        { url: "https://s.shopee.vn/d", product_id: "1", product_name: "Áo" },
+      ],
+    } as unknown as TodayCard;
+    expect(pickedFromCard(card)).toEqual([
+      { id: "1", name: "Áo" },
+      { id: "2", name: "Quần" },
     ]);
   });
 });

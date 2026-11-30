@@ -70,6 +70,26 @@ export interface TodayCard {
   product_name: string | null;
   /** Waiting for review: editable and approvable on Today. */
   pending: boolean;
+  /** Every attached link, in order (one comment each). */
+  links: TodayLink[];
+  /** Can still be edited on Today (pending, or approved and not yet publishing). */
+  editable: boolean;
+}
+
+export interface TodayLink {
+  url: string;
+  product_id: string | null;
+  product_name: string | null;
+}
+
+/** Edit a post on Today; omitted fields stay. An approved post stays approved. */
+export interface TodayEdit {
+  version: number;
+  caption?: string;
+  /** Products whose affiliate links go with the post (max 5); [] = no link. */
+  product_ids?: string[];
+  scheduled_at?: string;
+  approve?: boolean;
 }
 
 export interface TodayCounts {

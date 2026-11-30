@@ -10,6 +10,7 @@ from fastapi import APIRouter, Query
 
 from affilio.api.deps import CurrentIdentity, DbSession, RequireAdmin, RequireEditor, SettingsDep
 from affilio.core.audit import record_audit
+from affilio.core.enums import MembershipRole
 from affilio.modules.autopilot import exceptions, planner, steps, today
 from affilio.modules.autopilot.schemas import (
     ApproveRequest,
@@ -23,10 +24,12 @@ from affilio.modules.autopilot.schemas import (
     ProductStepList,
     TodayBoard,
     TodayCard,
+    TodayEdit,
     VideoDeletionCheck,
     VideoDeletionRequested,
 )
 from affilio.modules.identity import automation
+from affilio.modules.identity.service import role_at_least
 from affilio.modules.publishing import service as publishing_service
 
 router = APIRouter(prefix="/autopilot", tags=["autopilot"])
@@ -98,6 +101,33 @@ def move_post(
         version=body.version,
         when=body.scheduled_at,
         identity=identity,
+    )
+    session.commit()
+    return today.card_for(
+        session, identity.organization, job.id, thumbnail_url_prefix=_thumbs(settings)
+    )
+
+
+@router.post(
+    "/today/{job_id}/edit",
+    response_model=TodayCard,
+    summary="Edit a post on Today: caption, products (links), time; optionally approve",
+)
+def edit_post(
+    job_id: uuid.UUID,
+    body: TodayEdit,
+    identity: RequireEditor,
+    session: DbSession,
+    settings: SettingsDep,
+) -> TodayCard:
+    job = today.edit(
+        session,
+        settings,
+        identity.organization,
+        job_id,
+        body,
+        identity=identity,
+        can_approve=role_at_least(identity.role, MembershipRole.ADMIN),
     )
     session.commit()
     return today.card_for(
