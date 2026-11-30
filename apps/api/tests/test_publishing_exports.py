@@ -108,8 +108,14 @@ def test_compatible_final_is_streamed_directly_from_the_finals_root(
 
 
 def test_incompatible_final_without_export_fails_with_an_actionable_error(
-    api: TestClient, world: dict, db_session: Session, organization, media_dirs
+    api: TestClient, world: dict, db_session: Session, organization, media_dirs, monkeypatch
 ) -> None:
+    # R1.11c: such a post first waits for an export (see test_autopilot_media_prep); with no
+    # waiting allowed it fails at once, with the actionable error.
+    monkeypatch.setenv("PUBLISHER_EXPORT_WAIT_MINUTES", "0")
+    from affilio.core.config import get_settings
+
+    get_settings.cache_clear()
     asset = make_final(db_session, organization, media_dirs, "no_export.mp4")
     make_final_incompatible(db_session, asset)
     job = _job(api, world, asset)

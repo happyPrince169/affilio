@@ -48,7 +48,7 @@ from affilio.core.enums import (
     MediaVariantKind,
     MediaVariantStatus,
 )
-from affilio.core.errors import NotFoundError
+from affilio.core.errors import AppError, NotFoundError
 from affilio.core.redaction import Redactor
 from affilio.modules.media import export_profile
 from affilio.modules.media.errors import (
@@ -1107,3 +1107,59 @@ def cleanup_orphan_temp_files(exports: RootBinding | None, *, older_than: timede
     if removed:
         log.warning("media.export.orphans_removed", count=removed)
     return removed
+
+
+def active_export_job(session: Session, asset_id: uuid.UUID) -> MediaExportJob | None:
+    """The queued or running publish-ready export of a video, if any."""
+    return session.scalar(
+        select(MediaExportJob)
+        .where(
+            MediaExportJob.media_asset_id == asset_id,
+            MediaExportJob.recipe_key == RECIPE_KEY,
+            MediaExportJob.status.in_([ExportJobStatus.QUEUED, ExportJobStatus.RUNNING]),
+        )
+        .order_by(MediaExportJob.created_at.desc())
+        .limit(1)
+    )
+
+
+def ensure_export(
+    session: Session, organization_id: uuid.UUID, asset: MediaAsset, settings: Settings, *, by: str
+) -> MediaExportJob | None:
+    """Queue the publish-ready export of a final Facebook would not take as is. Returns the
+    active export job (new or existing), or None when no export is needed or possible."""
+    state, _detail = readiness_from_db(asset, settings)
+    if state not in ("needs_export", "export_stale"):
+        return None
+    active = active_export_job(session, asset.id)
+    if active is not None:
+        return active
+    try:
+        with session.begin_nested():
+            return enqueue_export(
+                session, organization_id, asset.id, trigger=ExportTrigger.PUBLISH, requested_by=by
+            )
+    except AppError:
+        return None
+
+
+def stuck_exports(session: Session, organization_id: uuid.UUID, *, older_than: timedelta):
+    """(count, oldest created_at) of exports queued longer than `older_than` with nothing
+    running: the exporter is off or stuck."""
+    now = datetime.now(UTC)
+    running = session.scalar(
+        select(func.count(MediaExportJob.id)).where(
+            MediaExportJob.organization_id == organization_id,
+            MediaExportJob.status == ExportJobStatus.RUNNING,
+        )
+    )
+    if running:
+        return 0, None
+    count, oldest = session.execute(
+        select(func.count(MediaExportJob.id), func.min(MediaExportJob.created_at)).where(
+            MediaExportJob.organization_id == organization_id,
+            MediaExportJob.status == ExportJobStatus.QUEUED,
+            MediaExportJob.created_at < now - older_than,
+        )
+    ).one()
+    return int(count or 0), oldest

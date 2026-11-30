@@ -159,6 +159,15 @@ function PostCard({
     },
     onError: fail("Could not save"),
   });
+  const retry = useMutation({
+    mutationFn: () =>
+      runSimpleAction(pub.id, "retry", { version: pub.version, note: "retried on Today" }),
+    onSuccess: () => {
+      toast.success("Retrying: it goes out as soon as the video is ready");
+      void refresh();
+    },
+    onError: fail("Could not retry"),
+  });
   const rewrite = useMutation({
     mutationFn: () => rewriteCaptions([pub.id]),
     onSuccess: () => {
@@ -284,6 +293,16 @@ function PostCard({
         ) : (
           <>
             <p className="text-sm whitespace-pre-wrap text-muted-foreground">{card.caption}</p>
+            {pub.status === "failed" && canApprove ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" disabled={retry.isPending} onClick={() => retry.mutate()}>
+                  {retry.isPending ? <LoaderCircle className="animate-spin" /> : null} Retry
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  Tries again with the same caption and links.
+                </span>
+              </div>
+            ) : null}
             {card.links.length ? (
               <ul className="space-y-0.5 text-sm">
                 {card.links.map((link, i) => (

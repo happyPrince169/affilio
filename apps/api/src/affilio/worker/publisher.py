@@ -31,6 +31,7 @@ from affilio.core.logging import configure_logging
 from affilio.db.session import get_session_factory
 from affilio.modules.autopilot import captions as autopilot_captions
 from affilio.modules.autopilot import daily as autopilot_daily
+from affilio.modules.autopilot import media_prep as autopilot_media_prep
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.publishing import engine, link_delivery
 from affilio.modules.publishing.models import PublisherWorker
@@ -193,13 +194,23 @@ class Publisher:
 
     # ------------------------------------------------------------------ main loop
     def _caption_loop(self) -> None:
-        """R1.11: AI captions on their own thread, so a slow model never delays publishing."""
+        """R1.11: AI captions and video preparation on their own thread, so neither ever delays
+        publishing."""
+        next_exports = 0.0
         while not self.stop_event.is_set():
             settled = 0
             try:
                 settled = autopilot_captions.fill_pending(self.session_factory, self.settings)
             except Exception as exc:  # pragma: no cover - defensive
                 log.error("publisher.captions_failed", error=str(exc)[:300])
+            if time.monotonic() >= next_exports:
+                next_exports = time.monotonic() + 60.0
+                try:
+                    autopilot_media_prep.ensure_upcoming_exports(
+                        self.session_factory, self.settings
+                    )
+                except Exception as exc:  # pragma: no cover - defensive
+                    log.error("publisher.exports_prep_failed", error=str(exc)[:300])
             self.stop_event.wait(2.0 if settled else 15.0)
 
     def run_forever(self) -> None:

@@ -284,6 +284,9 @@ class Settings(BaseSettings):
     publisher_status_poll_seconds: float = 15.0
     publisher_publish_timeout_minutes: int = 30
     publisher_rate_limit_hold_minutes: int = 60
+    # A post whose video is still being converted waits this long for the export before it
+    # fails (the export is queued if it was not).
+    publisher_export_wait_minutes: int = Field(default=240, ge=0, le=1440)
     # Scheduled jobs missed during downtime (restart policy): within the grace window they are
     # released after the usual revalidation; beyond it `review` flags them for an operator
     # (per-job "Release now"), `publish` releases them anyway. Every decision is audited.

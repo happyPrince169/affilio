@@ -58,6 +58,7 @@ from affilio.modules.accounts.providers.base import (
     ReelUploadSession,
     TokenInvalidError,
 )
+from affilio.modules.media import exports as media_exports
 from affilio.modules.media.errors import InvalidMediaPathError
 from affilio.modules.media.fingerprint import quick_fingerprint
 from affilio.modules.media.models import MediaAsset
@@ -470,6 +471,8 @@ def _step_validate(
     asset = session.get(MediaAsset, upload.media_asset_id)
     check = check_reel_media(asset, registry, settings) if asset else None
     if check is None or not check.ok:
+        if asset is not None and _wait_for_export(session, settings, upload, asset):
+            return  # the video is being converted; checked again shortly
         raise _PermanentError("media_incompatible", check.summary() if check else "media missing")
     upload.file_root_key = check.root_key
     upload.file_relative_path = check.relative_path
@@ -485,6 +488,32 @@ def _step_validate(
         "export_state": check.export_state,
     }
     _set_phase(session, upload, UploadPhase.SESSION_STARTING)
+
+
+EXPORT_RECHECK = timedelta(minutes=2)
+
+
+def _wait_for_export(
+    session: Session, settings: Settings, upload: PublicationUpload, asset: MediaAsset
+) -> bool:
+    """A video Facebook would not take as is waits for its publish-ready export (queued now if
+    it was not) instead of failing, up to `publisher_export_wait_minutes` after the upload
+    started. True = keep waiting."""
+    started = upload.started_at or upload.created_at or _now()
+    if _now() - started > timedelta(minutes=settings.publisher_export_wait_minutes):
+        return False
+    job = media_exports.ensure_export(
+        session, upload.organization_id, asset, settings, by="publisher"
+    )
+    if job is None:
+        return False
+    upload.next_action_at = _now() + EXPORT_RECHECK
+    upload.last_status = {
+        **(upload.last_status or {}),
+        "waiting_for_export": str(job.id),
+        "export_status": job.status.value,
+    }
+    return True
 
 
 def _page_token(session: Session, settings: Settings, upload: PublicationUpload) -> str:

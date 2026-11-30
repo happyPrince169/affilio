@@ -6,7 +6,7 @@ happens on the existing screens (link tasks, the publication, Accounts, Today).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from affilio.core.enums import (
 from affilio.modules.accounts import service as accounts_service
 from affilio.modules.autopilot.schemas import ExceptionCounts, ExceptionItem, ExceptionList
 from affilio.modules.identity.models import Organization
+from affilio.modules.media import exports as media_exports
 from affilio.modules.publishing import link_delivery
 from affilio.modules.publishing import service as publishing_service
 
@@ -136,6 +137,34 @@ def _page_items(session: Session, organization: Organization) -> list[ExceptionI
     return items
 
 
+STUCK_EXPORT_AFTER = timedelta(minutes=30)
+
+
+def _export_items(session: Session, organization: Organization) -> list[ExceptionItem]:
+    count, oldest = media_exports.stuck_exports(
+        session, organization.id, older_than=STUCK_EXPORT_AFTER
+    )
+    if not count:
+        return []
+    return [
+        ExceptionItem(
+            kind="page",
+            severity="critical",
+            title="Videos are not being converted for Facebook",
+            detail=(
+                f"{count} video(s) have waited more than 30 minutes for conversion and nothing "
+                "is converting. Check that the exporter runs on the NAS "
+                "(COMPOSE_PROFILES=exports). Posts wait for their video, then fail."
+            ),
+            page_name=None,
+            since=oldest,
+            due_at=None,
+            href="/content",
+            ref_id=organization.id,
+        )
+    ]
+
+
 def collect(
     session: Session,
     settings: Settings,
@@ -148,6 +177,7 @@ def collect(
         *_link_items(session, organization),
         *_publication_items(session, organization, now),
         *_page_items(session, organization),
+        *_export_items(session, organization),
     ]
     for item in items:
         item.overdue = bool(item.due_at and item.due_at < now)

@@ -383,3 +383,19 @@ captions in each Page's voice; approve all, selected, by day or by Page.
 - **Exports queued at planning:** a planned video Facebook would not take as is (HEVC 10-bit,
   4K, stale export) gets its publish-ready export queued (`trigger = publish`); the exporter
   service (compose profile `exports`) must run on the NAS. Today notes how many still need it.
+
+### R1.11c — videos are converted ahead, posts wait for them (2026-11-30)
+
+Found on production: no export had been queued for posts planned before R1.11b, so their
+HEVC 10-bit finals were never converted and the 18:00 post failed at validation.
+
+- The publisher's background thread queues the publish-ready export of **every upcoming
+  autopilot post** whose video needs one (`media_prep.ensure_upcoming_exports`, each minute).
+- A post whose video is still converting **waits** (`VALIDATING`, rechecked every 2 minutes, the
+  export queued if missing) for up to `PUBLISHER_EXPORT_WAIT_MINUTES` (240) before failing with
+  the actionable error.
+- **Needs attention** shows "Videos are not being converted for Facebook" when exports have
+  waited over 30 minutes with nothing running.
+- A failed card on Today has **Retry**.
+- Tests: `tests/test_autopilot_media_prep.py`; `test_publishing_exports` keeps the immediate
+  failure when no waiting is allowed.

@@ -2620,3 +2620,27 @@ def page_samples(
     if not products and not titles:
         products, titles = _pick(page_only=False)
     return products, titles
+
+
+def upcoming_autopilot_assets(session: Session, *, within: timedelta) -> list[tuple]:
+    """(organization_id, media_asset_id) of autopilot posts not yet published whose time is
+    within `within` (or not set), for preparing their videos ahead of time."""
+    now = _now()
+    rows = session.execute(
+        select(PublicationJob.organization_id, PublicationJob.media_asset_id)
+        .where(
+            PublicationJob.planned_by == PlannedBy.AUTOPILOT,
+            PublicationJob.status.in_(
+                [
+                    PublicationStatus.DRAFT,
+                    PublicationStatus.READY_FOR_REVIEW,
+                    PublicationStatus.APPROVED,
+                    PublicationStatus.SCHEDULED,
+                    PublicationStatus.READY_TO_PUBLISH,
+                ]
+            ),
+            (PublicationJob.scheduled_at.is_(None)) | (PublicationJob.scheduled_at <= now + within),
+        )
+        .distinct()
+    )
+    return list(rows)
