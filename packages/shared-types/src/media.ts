@@ -280,6 +280,20 @@ export interface HandoffDecision {
   note?: string | null;
 }
 
+/** Several finals reviewed at once with one note (max 200); each succeeds or fails alone. */
+export interface HandoffBulkDecision {
+  asset_ids: string[];
+  status: HandoffStatus;
+  note: string;
+}
+
+export interface HandoffBulkResult {
+  asset_id: string;
+  ok: boolean;
+  status: HandoffStatus | null;
+  error: string | null;
+}
+
 export interface MediaAssetFilters {
   q?: string;
   status?: MediaAssetStatus;

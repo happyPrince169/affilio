@@ -258,6 +258,26 @@ class HandoffDecision(BaseModel):
     note: str | None = Field(default=None, max_length=5_000)
 
 
+MAX_BULK_HANDOFF = 200
+
+
+class HandoffBulkDecision(BaseModel):
+    """Several finals reviewed at once with one note (Videos screen, select many)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    asset_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_BULK_HANDOFF)
+    status: HandoffStatus
+    note: str | None = Field(default=None, max_length=5_000)
+
+
+class HandoffBulkResult(BaseModel):
+    asset_id: uuid.UUID
+    ok: bool
+    status: HandoffStatus | None = None
+    error: str | None = None
+
+
 class CreateScanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

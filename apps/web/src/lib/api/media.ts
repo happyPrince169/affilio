@@ -1,6 +1,8 @@
 import type {
   CreateScanRequest,
   ExportJob,
+  HandoffBulkDecision,
+  HandoffBulkResult,
   HandoffDecision,
   MediaAssetDetail,
   MediaAssetFilters,
@@ -98,6 +100,14 @@ export function createExport(assetId: string): Promise<ExportJob> {
 export function cancelExport(jobId: string): Promise<ExportJob> {
   return apiFetch<ExportJob>(`${MEDIA}/exports/${encodeURIComponent(jobId)}/cancel`, {
     method: "POST",
+  });
+}
+
+export function reviewHandoffBulk(body: HandoffBulkDecision): Promise<HandoffBulkResult[]> {
+  return apiFetch<HandoffBulkResult[]>(`${MEDIA}/handoff/bulk`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
 }
 

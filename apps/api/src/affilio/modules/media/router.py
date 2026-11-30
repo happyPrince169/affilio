@@ -39,6 +39,7 @@ from affilio.core.enums import (
     ThumbnailStatus,
     UploadStatus,
 )
+from affilio.core.errors import AppError
 from affilio.modules.media import classification, facets, owner_mappings, service, uploads
 from affilio.modules.media import exports as exports_module
 from affilio.modules.media.errors import UploadForbiddenError, UploadStorageUnavailableError
@@ -56,6 +57,8 @@ from affilio.modules.media.schemas import (
     FolderRuleCreate,
     FolderRuleResponse,
     FolderRuleUpdate,
+    HandoffBulkDecision,
+    HandoffBulkResult,
     HandoffDecision,
     MediaAssetDetail,
     MediaRootStatus,
@@ -259,28 +262,15 @@ def cancel_asset_export(
     return service.export_job_response(job)
 
 
-@router.post(
-    "/assets/{asset_id}/handoff",
-    response_model=MediaAssetDetail,
-    summary="Review a final video (approve / reject) — admin",
-)
-def review_handoff(
-    request: Request,
-    asset_id: uuid.UUID,
-    body: HandoffDecision,
-    session: DbSession,
-    organization: CurrentOrganization,
-    settings: SettingsDep,
-    identity: RequireAdmin,
-) -> MediaAssetDetail:
-    previous = service.get_asset(session, organization.id, asset_id).handoff_status
-    asset = service.review_handoff(session, organization.id, asset_id, body, actor=identity.label)
+def _review_and_audit(session, organization_id, asset_id, body: HandoffDecision, identity):
+    previous = service.get_asset(session, organization_id, asset_id).handoff_status
+    asset = service.review_handoff(session, organization_id, asset_id, body, actor=identity.label)
     # Every review decision is audited (W1): who decided what, from which state, with the
     # note the decision was made with. The note is the reviewer's own text, as shown to the
     # editor in "My uploads".
     record_audit(
         session,
-        organization_id=organization.id,
+        organization_id=organization_id,
         identity=identity,
         action=f"media.handoff_{body.status.value}",
         entity_type="media_asset",
@@ -298,6 +288,51 @@ def review_handoff(
             ),
         },
     )
+    return asset
+
+
+@router.post(
+    "/handoff/bulk",
+    response_model=list[HandoffBulkResult],
+    summary="Review several final videos at once with one note — admin; each one alone",
+)
+def review_handoff_bulk(
+    body: HandoffBulkDecision,
+    session: DbSession,
+    organization: CurrentOrganization,
+    identity: RequireAdmin,
+) -> list[HandoffBulkResult]:
+    if body.status != HandoffStatus.PENDING_REVIEW and not (body.note or "").strip():
+        raise service.HandoffNoteRequiredError("Approving or rejecting finals requires a note")
+    results: list[HandoffBulkResult] = []
+    decision = HandoffDecision(status=body.status, note=body.note)
+    for asset_id in dict.fromkeys(body.asset_ids):  # each id once, in order
+        try:
+            with session.begin_nested():
+                asset = _review_and_audit(session, organization.id, asset_id, decision, identity)
+        except AppError as exc:
+            results.append(HandoffBulkResult(asset_id=asset_id, ok=False, error=exc.message))
+            continue
+        results.append(HandoffBulkResult(asset_id=asset_id, ok=True, status=asset.handoff_status))
+    session.commit()
+    return results
+
+
+@router.post(
+    "/assets/{asset_id}/handoff",
+    response_model=MediaAssetDetail,
+    summary="Review a final video (approve / reject) — admin",
+)
+def review_handoff(
+    request: Request,
+    asset_id: uuid.UUID,
+    body: HandoffDecision,
+    session: DbSession,
+    organization: CurrentOrganization,
+    settings: SettingsDep,
+    identity: RequireAdmin,
+) -> MediaAssetDetail:
+    _review_and_audit(session, organization.id, asset_id, body, identity)
     session.commit()
     asset = service.get_asset(session, organization.id, asset_id)
     return service.asset_detail(

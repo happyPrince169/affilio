@@ -3,11 +3,23 @@ import type { MediaAssetSummary } from "@affilio/shared-types";
 import { MediaCard } from "@/components/media/media-card";
 import { Skeleton } from "@/components/ui/skeleton";
 
-export function MediaGrid({ assets }: { assets: MediaAssetSummary[] }) {
+interface MediaGridProps {
+  assets: MediaAssetSummary[];
+  /** Bulk review: when set, cards are picked instead of opened. */
+  selection?: { selected: Set<string>; onToggle: (id: string) => void };
+}
+
+export function MediaGrid({ assets, selection }: MediaGridProps) {
   return (
     <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
       {assets.map((asset) => (
-        <MediaCard key={asset.id} asset={asset} />
+        <MediaCard
+          key={asset.id}
+          asset={asset}
+          selectable={selection !== undefined}
+          selected={selection?.selected.has(asset.id) ?? false}
+          onToggle={() => selection?.onToggle(asset.id)}
+        />
       ))}
     </div>
   );

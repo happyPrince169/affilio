@@ -9,11 +9,13 @@ import type {
   MediaSortKey,
 } from "@affilio/shared-types";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { TriangleAlert } from "lucide-react";
+import { ListChecks, TriangleAlert } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 
+import { useAuth } from "@/components/auth/auth-provider";
 import { PageHeader } from "@/components/layout/page-header";
+import { BulkReviewBar, MAX_BULK_REVIEW } from "@/components/media/bulk-review-bar";
 import { HandoffSummaryCard } from "@/components/media/handoff-summary-card";
 import { MediaEmptyState } from "@/components/media/media-empty-state";
 import { MediaFilters } from "@/components/media/media-filters";
@@ -107,6 +109,16 @@ export function ContentLibrary() {
   );
 
   const assets = useQuery({ ...mediaQueries.assets(filters), placeholderData: keepPreviousData });
+  const { can } = useAuth();
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else if (next.size < MAX_BULK_REVIEW) next.add(id);
+      return next;
+    });
   const stats = useQuery(mediaQueries.stats());
   const scanStatus = useQuery(mediaQueries.scanStatus());
 
@@ -198,6 +210,25 @@ export function ContentLibrary() {
 
       <MediaFilters filters={filters} onChange={setFilters} disabled={assets.isPending} />
 
+      {can("approve") && !selecting ? (
+        <div>
+          <Button variant="outline" size="sm" onClick={() => setSelecting(true)}>
+            <ListChecks /> Select videos to approve
+          </Button>
+        </div>
+      ) : null}
+      {selecting && assets.data ? (
+        <BulkReviewBar
+          assets={assets.data.items}
+          selected={selected}
+          onSelect={setSelected}
+          onClose={() => {
+            setSelecting(false);
+            setSelected(new Set());
+          }}
+        />
+      ) : null}
+
       {assets.isPending ? (
         <MediaGridSkeleton />
       ) : assets.isError ? (
@@ -224,7 +255,10 @@ export function ContentLibrary() {
         />
       ) : (
         <div className={assets.isFetching ? "opacity-70 transition-opacity" : undefined}>
-          <MediaGrid assets={assets.data.items} />
+          <MediaGrid
+            assets={assets.data.items}
+            selection={selecting ? { selected, onToggle: toggle } : undefined}
+          />
           <div className="mt-4">
             <MediaPagination
               page={assets.data.page}
