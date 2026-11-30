@@ -12,6 +12,7 @@ it never invents product claims, and Facebook's affiliate disclosure is always k
 
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,11 +23,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from affilio.core.config import Settings
-from affilio.core.enums import CaptionSource, PlannedBy
+from affilio.core.enums import (
+    CaptionSource,
+    MediaVariantKind,
+    MediaVariantStatus,
+    PlannedBy,
+)
 from affilio.core.errors import AppError
 from affilio.modules.autopilot import planner, today
 from affilio.modules.autopilot.schemas import ApproveItem
 from affilio.modules.identity.models import Organization
+from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.publishing import service as publishing_service
 from affilio.modules.publishing.models import PublicationJob
 
@@ -69,6 +76,9 @@ class CaptionRequest:
     products: list[dict]  # name, price, category
     has_links: bool
     recent_captions: list[str]
+    # A frame from the video (the library thumbnail, JPEG), so the caption can match what is
+    # on screen. Optional: without it the caption uses the facts alone.
+    image_jpeg: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +93,70 @@ class CaptionWriterError(Exception):
 
 class CaptionWriter(Protocol):
     def write(self, request: CaptionRequest) -> CaptionResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class StyleRequest:
+    page_name: str
+    current_voice: str | None
+    product_samples: list[str]
+    video_samples: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class StyleSuggestion:
+    voice: str
+    caption_template: str
+    no_link_template: str
+
+
+STYLE_SYSTEM_PROMPT = """You set up the caption style of a Vietnamese shop's Facebook Page.
+
+From the Page name and samples of what it posts, write in Vietnamese:
+- voice: 2-4 sentences: who the Page talks to, tone, emoji use, typical hashtags.
+- caption_template: a lively caption template used when AI is unavailable. Only these
+  placeholders are allowed: {product_name} {price} {category} {hashtags}. 2-4 short lines, a
+  hook first. It MUST contain the exact line
+  "Link sản phẩm ở bình luận đầu tiên 👇 (link tiếp thị liên kết)".
+- no_link_template: a short template for videos without an affiliate link. Only the placeholder
+  {title} is allowed; no prices, no buying, no links. 1-3 lines that invite people to follow.
+No other placeholders, no curly braces except the placeholders. Answer with the JSON object only."""
+
+STYLE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "voice": {"type": "string"},
+        "caption_template": {"type": "string"},
+        "no_link_template": {"type": "string"},
+    },
+    "required": ["voice", "caption_template", "no_link_template"],
+    "additionalProperties": False,
+}
+
+
+def user_content(request: CaptionRequest) -> list[dict]:
+    """The user turn: the video frame (when there is one) before the facts."""
+    blocks: list[dict] = []
+    if request.image_jpeg:
+        blocks.append(
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/jpeg",
+                    "data": base64.b64encode(request.image_jpeg).decode(),
+                },
+            }
+        )
+    text = user_prompt(request)
+    if request.image_jpeg:
+        text = (
+            "The image is one frame of the video. Use what is clearly visible (people, setting, "
+            "colours, mood) to make the caption fit; do not guess details you cannot see.\n\n"
+            + text
+        )
+    blocks.append({"type": "text", "text": text})
+    return blocks
 
 
 def user_prompt(request: CaptionRequest) -> str:
@@ -125,7 +199,7 @@ class ClaudeCaptionWriter:
         )
         self._model = settings.ai_caption_model
 
-    def write(self, request: CaptionRequest) -> CaptionResult:
+    def _ask(self, system: str, content, schema: dict) -> dict:
         import anthropic
 
         try:
@@ -134,12 +208,12 @@ class ClaudeCaptionWriter:
                 max_tokens=4_000,
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
-                system=SYSTEM_PROMPT,
+                system=system,
                 output_config={
                     "effort": "low",
-                    "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA},
+                    "format": {"type": "json_schema", "schema": schema},
                 },
-                messages=[{"role": "user", "content": user_prompt(request)}],
+                messages=[{"role": "user", "content": content}],
             )
         except anthropic.APIError as exc:
             raise CaptionWriterError(f"{type(exc).__name__}: {str(exc)[:200]}") from exc
@@ -148,8 +222,38 @@ class ClaudeCaptionWriter:
         text = next((b.text for b in response.content if b.type == "text"), "")
         try:
             data = json.loads(text)
+        except ValueError as exc:
+            raise CaptionWriterError("unreadable answer") from exc
+        if not isinstance(data, dict):
+            raise CaptionWriterError("unreadable answer")
+        return data
+
+    def write(self, request: CaptionRequest) -> CaptionResult:
+        data = self._ask(SYSTEM_PROMPT, user_content(request), OUTPUT_SCHEMA)
+        try:
             return CaptionResult(caption=str(data["caption"]), hashtags=list(data["hashtags"]))
-        except (ValueError, KeyError, TypeError) as exc:
+        except (KeyError, TypeError) as exc:
+            raise CaptionWriterError("unreadable answer") from exc
+
+    def suggest_style(self, request: StyleRequest) -> StyleSuggestion:
+        facts = {
+            "page": request.page_name,
+            "current_voice": request.current_voice,
+            "products_it_sells": request.product_samples,
+            "videos_it_posts": request.video_samples,
+        }
+        data = self._ask(
+            STYLE_SYSTEM_PROMPT,
+            "Set up this Page.\n\n" + json.dumps(facts, ensure_ascii=False, indent=2),
+            STYLE_SCHEMA,
+        )
+        try:
+            return StyleSuggestion(
+                voice=str(data["voice"]).strip(),
+                caption_template=str(data["caption_template"]).strip(),
+                no_link_template=str(data["no_link_template"]).strip(),
+            )
+        except (KeyError, TypeError) as exc:
             raise CaptionWriterError("unreadable answer") from exc
 
 
@@ -159,7 +263,7 @@ def _writer(settings: Settings) -> CaptionWriter | None:
     return ClaudeCaptionWriter(settings)
 
 
-def _request_for(session: Session, job: PublicationJob) -> CaptionRequest:
+def _request_for(session: Session, job: PublicationJob, settings: Settings) -> CaptionRequest:
     links = sorted(job.links, key=lambda pl: pl.position)
     products = []
     for pl in links:
@@ -183,7 +287,26 @@ def _request_for(session: Session, job: PublicationJob) -> CaptionRequest:
         products=products,
         has_links=bool(links),
         recent_captions=recent,
+        image_jpeg=_thumbnail_bytes(job, settings),
     )
+
+
+MAX_IMAGE_BYTES = 2_000_000
+
+
+def _thumbnail_bytes(job: PublicationJob, settings: Settings) -> bytes | None:
+    """The video's library thumbnail, read through the thumbnails root (read-only here)."""
+    asset = job.media_asset
+    variant = asset.variant(MediaVariantKind.THUMBNAIL) if asset is not None else None
+    if variant is None or variant.status != MediaVariantStatus.PRESENT:
+        return None
+    try:
+        path = MediaRootRegistry.from_settings(settings).resolve_variant(variant)
+        if path.stat().st_size > MAX_IMAGE_BYTES:
+            return None
+        return path.read_bytes()
+    except (OSError, AppError, ValueError):
+        return None
 
 
 def fill_pending(
@@ -222,7 +345,7 @@ def fill_pending(
             result: CaptionResult | None = None
             if writer is not None:
                 try:
-                    request = _request_for(session, job)
+                    request = _request_for(session, job, settings)
                     result = clean(writer.write(request), has_links=request.has_links)
                 except CaptionWriterError as exc:
                     job.caption_attempts += 1
@@ -278,3 +401,67 @@ __all__ = [
     "clean",
     "fill_pending",
 ]
+
+
+# ============================================================================ Page style
+
+
+def suggest_style(
+    session: Session,
+    settings: Settings,
+    organization_id,
+    account,
+    *,
+    writer=None,
+) -> StyleSuggestion:
+    """Ask Claude for a Page voice and both caption templates. Nothing is saved: the person
+    reviews the suggestion in the Page's autopilot settings and saves it."""
+    from affilio.modules.accounts import autopilot as page_rules
+
+    writer = writer or _writer(settings)
+    if writer is None:
+        raise CaptionWriterError("AI is not set up on the server (ANTHROPIC_API_KEY)")
+    products, videos = publishing_service.page_samples(
+        session, organization_id, account.id, limit=12
+    )
+    suggestion = writer.suggest_style(
+        StyleRequest(
+            page_name=account.display_name,
+            current_voice=account.caption_voice,
+            product_samples=products,
+            video_samples=videos,
+        )
+    )
+    template = suggestion.caption_template
+    if DISCLOSURE_COMMENT not in template:
+        template = f"{template}\n{DISCLOSURE_COMMENT}"
+    try:
+        page_rules.validate_caption_template(template)
+        page_rules.validate_no_link_template(suggestion.no_link_template)
+    except ValueError as exc:
+        raise CaptionWriterError(f"the suggested template is not valid: {exc}") from exc
+    return StyleSuggestion(
+        voice=suggestion.voice[:2_000],
+        caption_template=template[: page_rules.MAX_CAPTION_TEMPLATE_CHARS],
+        no_link_template=suggestion.no_link_template[: page_rules.MAX_CAPTION_TEMPLATE_CHARS],
+    )
+
+
+def request_rewrite(session: Session, organization_id, job_ids: list) -> int:
+    """Mark posts waiting for review for a new AI caption (a person asked, so a caption they
+    edited is rewritten too). Returns how many were marked."""
+    marked = 0
+    for job_id in dict.fromkeys(job_ids):
+        job = session.get(PublicationJob, job_id)
+        if (
+            job is None
+            or job.organization_id != organization_id
+            or job.planned_by != PlannedBy.AUTOPILOT
+            or job.status not in today.PENDING
+        ):
+            continue
+        job.caption_source = CaptionSource.PENDING_AI
+        job.caption_attempts = 0
+        marked += 1
+    session.flush()
+    return marked

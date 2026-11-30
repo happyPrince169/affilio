@@ -132,6 +132,11 @@ x-thumbnails: &thumbnails
   type: bind
   source: ${AFFILIO_THUMBNAILS_HOST_PATH:?set AFFILIO_THUMBNAILS_HOST_PATH}
   target: /data/thumbnails
+x-thumbnails-ro: &thumbnails-ro
+  type: bind
+  source: ${AFFILIO_THUMBNAILS_HOST_PATH:?set AFFILIO_THUMBNAILS_HOST_PATH}
+  target: /data/thumbnails
+  read_only: true
 x-exports: &exports
   type: bind
   source: ${AFFILIO_EXPORTS_HOST_PATH:?set AFFILIO_EXPORTS_HOST_PATH}
@@ -255,12 +260,13 @@ services:
     environment:
       <<: *api-env
     # Finals (legacy and uploaded) and exports, all read-only (E2): the publisher streams
-    # either the final or its publish-ready export; it never touches originals, proxies or
-    # thumbnails and never transcodes.
+    # either the final or its publish-ready export; it never touches originals or proxies and
+    # never transcodes. Thumbnails (read-only, R1.11) let AI captions see the video.
     volumes:
       - *finals
       - *uploads-ro
       - *exports-ro
+      - *thumbnails-ro
     depends_on:
       postgres:
         condition: service_healthy

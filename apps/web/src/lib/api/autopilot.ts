@@ -6,6 +6,7 @@ import type {
   ExceptionList,
   MoveRequest,
   PlanRequest,
+  PageStyleSuggestion,
   PlanResponse,
   ProductStepList,
   TodayBoard,
@@ -31,6 +32,11 @@ export const movePost = (id: string, body: MoveRequest) =>
 
 export const editPost = (id: string, body: TodayEdit) =>
   send<TodayCard>(`${BASE}/today/${encodeURIComponent(id)}/edit`, body);
+
+export const rewriteCaptions = (ids: string[]) =>
+  send<{ marked: number }>(`${BASE}/today/captions/rewrite`, { ids });
+export const suggestPageStyle = (accountId: string) =>
+  send<PageStyleSuggestion>(`${BASE}/pages/${encodeURIComponent(accountId)}/style-suggestion`, {});
 
 export const fetchExceptions = () => apiFetch<ExceptionList>(`${BASE}/exceptions`);
 

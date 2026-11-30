@@ -135,6 +135,7 @@ def board(
         plan_hour=switches.daily_plan_hour,
         live_publishing_enabled=switches.live_publishing,
         comment_automation_enabled=switches.comment_automation,
+        ai_captions_enabled=planner.ai_captions_on(settings, organization),
         counts=counts,
         pages=pages,
         cards=cards,

@@ -135,6 +135,8 @@ class TodayBoard(BaseModel):
     plan_hour: int
     live_publishing_enabled: bool
     comment_automation_enabled: bool
+    # R1.11: Claude writes captions (switch on and a key on the server).
+    ai_captions_enabled: bool = False
     counts: TodayCounts
     pages: list[TodayPage]
     cards: list[TodayCard]
@@ -256,3 +258,21 @@ class VideoDeletionCheck(BaseModel):
 class VideoDeletionRequested(BaseModel):
     asset_id: uuid.UUID
     deletion_requested_at: datetime
+
+
+class PageStyleSuggestion(BaseModel):
+    """AI-suggested Page voice and caption templates; not saved until the person saves."""
+
+    voice: str
+    caption_template: str
+    no_link_template: str
+
+
+class CaptionRewriteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+
+
+class CaptionRewriteResult(BaseModel):
+    marked: int

@@ -2584,3 +2584,39 @@ def set_generated_caption(
         data={"content_version": job.content_version, "chars": len(caption)},
     )
     session.flush()
+
+
+def page_samples(
+    session: Session, organization_id: uuid.UUID, social_account_id: uuid.UUID, *, limit: int = 12
+) -> tuple[list[str], list[str]]:
+    """Product names and video titles this Page posted lately (organization-wide when the Page
+    has none yet), for AI style suggestions."""
+    from affilio.modules.content.models import AffiliateLink
+    from affilio.modules.media.models import MediaAsset
+    from affilio.modules.products.models import Product
+
+    def _pick(page_only: bool) -> tuple[list[str], list[str]]:
+        jobs = select(PublicationJob.id).where(PublicationJob.organization_id == organization_id)
+        if page_only:
+            jobs = jobs.where(PublicationJob.social_account_id == social_account_id)
+        products = session.scalars(
+            select(Product.name)
+            .join(AffiliateLink, AffiliateLink.product_id == Product.id)
+            .join(PublicationLink, PublicationLink.affiliate_link_id == AffiliateLink.id)
+            .where(PublicationLink.job_id.in_(jobs))
+            .distinct()
+            .limit(limit)
+        ).all()
+        titles = session.scalars(
+            select(MediaAsset.title)
+            .join(PublicationJob, PublicationJob.media_asset_id == MediaAsset.id)
+            .where(PublicationJob.id.in_(jobs))
+            .distinct()
+            .limit(limit)
+        ).all()
+        return list(products), list(titles)
+
+    products, titles = _pick(page_only=True)
+    if not products and not titles:
+        products, titles = _pick(page_only=False)
+    return products, titles

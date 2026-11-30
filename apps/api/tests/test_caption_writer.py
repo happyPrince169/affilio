@@ -57,7 +57,7 @@ def test_sends_structured_request_with_fallback_and_reads_json():
     assert sent["fallbacks"] == "default"
     assert sent["betas"] == ["server-side-fallback-2026-07-01"]
     assert sent["output_config"]["format"]["type"] == "json_schema"
-    assert "Áo polo" in sent["messages"][0]["content"]
+    assert "Áo polo" in sent["messages"][0]["content"][-1]["text"]
 
 
 def test_refusal_and_bad_json_are_errors():
@@ -81,3 +81,15 @@ def test_clean_keeps_disclosure_and_tidies_tags():
     assert clean(CaptionResult("x", []), has_links=False).caption == "x"
     with pytest.raises(CaptionWriterError):
         clean(CaptionResult("   ", []), has_links=False)
+
+
+def test_the_video_frame_goes_before_the_facts():
+    from dataclasses import replace
+
+    from affilio.modules.autopilot.captions import user_content
+
+    blocks = user_content(replace(REQUEST, image_jpeg=b"\xff\xd8jpeg"))
+    assert [b["type"] for b in blocks] == ["image", "text"]
+    assert blocks[0]["source"]["media_type"] == "image/jpeg"
+    assert "frame of the video" in blocks[1]["text"]
+    assert [b["type"] for b in user_content(REQUEST)] == ["text"]

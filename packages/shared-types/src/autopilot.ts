@@ -125,6 +125,8 @@ export interface TodayBoard {
   plan_hour: number;
   live_publishing_enabled: boolean;
   comment_automation_enabled: boolean;
+  /** Claude writes captions (switch on and a key on the server). */
+  ai_captions_enabled: boolean;
   counts: TodayCounts;
   pages: TodayPage[];
   cards: TodayCard[];
@@ -219,4 +221,11 @@ export interface ProductStep {
 
 export interface ProductStepList {
   items: ProductStep[];
+}
+
+/** AI-suggested Page voice and caption templates (nothing saved until Save). */
+export interface PageStyleSuggestion {
+  voice: string;
+  caption_template: string;
+  no_link_template: string;
 }

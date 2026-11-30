@@ -134,3 +134,75 @@ def test_a_plan_covers_the_horizon(api, db_session, organization, media_dirs):
     assert len(days) == 3
     again = _plan(api, days=3)
     assert again["planned"] == []  # each day only fills its free slots
+
+
+class FakeStyleWriter(FakeWriter):
+    def suggest_style(self, request):
+        self.requests.append(request)
+        return captions.StyleSuggestion(
+            voice="Trẻ trung, cho dân văn phòng",
+            caption_template="{product_name} chỉ {price}đ 🔥\n{hashtags}",
+            no_link_template="{title}\nFollow Page nhé 👍",
+        )
+
+
+def test_style_suggestion_is_valid_and_not_saved(api, db_session, organization, monkeypatch):
+    pages = _pages(api)
+    writer = FakeStyleWriter()
+    monkeypatch.setattr(captions, "_writer", lambda settings: writer)
+    response = api.post(f"/api/v1/autopilot/pages/{pages[ALPHA]['id']}/style-suggestion")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["voice"] == "Trẻ trung, cho dân văn phòng"
+    assert captions.DISCLOSURE_COMMENT in body["caption_template"]  # always added
+    assert body["no_link_template"].startswith("{title}")
+    account = api.get(f"/api/v1/accounts/{pages[ALPHA]['id']}").json()
+    assert account["caption_voice"] is None  # nothing saved until the person saves
+
+
+def test_rewrite_asks_ai_again_even_for_edited_captions(api, db_session, organization, media_dirs):
+    _pages(api)
+    _video(db_session, organization, media_dirs, _product(api, "Polo"), api)
+    [post] = _plan(api)["planned"]
+    _fill(FakeWriter())
+    response = api.post(
+        "/api/v1/autopilot/today/captions/rewrite", json={"ids": [post["publication_id"]]}
+    )
+    assert response.status_code == 200 and response.json() == {"marked": 1}
+    db_session.expire_all()
+    assert db_session.get(PublicationJob, post["publication_id"]).caption_source == "pending_ai"
+    assert _fill(FakeWriter()) == 1
+
+
+def test_rewrite_is_refused_when_ai_is_off(api, db_session, organization, media_dirs):
+    organization.ai_captions_enabled = False
+    db_session.commit()
+    missing = "00000000-0000-0000-0000-000000000000"
+    response = api.post("/api/v1/autopilot/today/captions/rewrite", json={"ids": [missing]})
+    assert response.status_code == 409
+
+
+def test_planning_queues_the_export_a_video_needs(api, db_session, organization, media_dirs):
+    from sqlalchemy import select
+
+    from affilio.modules.media import exports as media_exports
+    from affilio.modules.media.models import MediaExportJob
+
+    _pages(api)
+    asset = _video(db_session, organization, media_dirs, _product(api, "Polo"), api)
+    state, _ = media_exports.readiness_from_db(asset, get_settings())
+    _plan(api)
+    db_session.expire_all()
+    queued = db_session.scalars(
+        select(MediaExportJob).where(MediaExportJob.media_asset_id == asset.id)
+    ).all()
+    if state in ("needs_export", "export_stale"):
+        assert len(queued) == 1 and queued[0].trigger == "publish"
+    else:
+        assert queued == []
+    _plan(api, days=2)  # planning again never queues a second one
+    db_session.expire_all()
+    again = db_session.scalars(
+        select(MediaExportJob).where(MediaExportJob.media_asset_id == asset.id)
+    ).all()
+    assert len(again) == len(queued)

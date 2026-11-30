@@ -27,7 +27,13 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { approveAll, autopilotQueries, editPost, planDay } from "@/lib/api/autopilot";
+import {
+  approveAll,
+  autopilotQueries,
+  editPost,
+  planDay,
+  rewriteCaptions,
+} from "@/lib/api/autopilot";
 import { runSimpleAction } from "@/lib/api/publishing";
 import { toLocalInputValue, zonedInputToIso } from "@/lib/format";
 
@@ -104,6 +110,7 @@ function PostCard({
   canApprove,
   selected = false,
   onToggle,
+  aiEnabled = false,
 }: {
   card: TodayCard;
   timeZone: string;
@@ -111,6 +118,7 @@ function PostCard({
   canApprove: boolean;
   selected?: boolean;
   onToggle?: () => void;
+  aiEnabled?: boolean;
 }) {
   const queryClient = useQueryClient();
   const pub = card.publication;
@@ -150,6 +158,14 @@ function PostCard({
       void refresh();
     },
     onError: fail("Could not save"),
+  });
+  const rewrite = useMutation({
+    mutationFn: () => rewriteCaptions([pub.id]),
+    onSuccess: () => {
+      toast.success("AI is writing a new caption");
+      void refresh();
+    },
+    onError: fail("Could not ask AI"),
   });
   const skip = useMutation({
     mutationFn: () =>
@@ -250,6 +266,16 @@ function PostCard({
                   <CheckCheck /> {dirty ? "Save & approve" : "Approve"}
                 </Button>
               ) : null}
+              {aiEnabled && card.pending && card.caption_source !== "pending_ai" ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || rewrite.isPending}
+                  onClick={() => rewrite.mutate()}
+                >
+                  <Sparkles /> AI rewrite
+                </Button>
+              ) : null}
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => skip.mutate()}>
                 <X /> Skip
               </Button>
@@ -306,6 +332,22 @@ function Notices({ board }: { board: TodayBoard }) {
     notes.push({
       title: "Link comments are off",
       text: "Reels are published without the product link in the first comment. Turn it on under Settings → Automation.",
+    });
+  if (!board.ai_captions_enabled)
+    notes.push({
+      title: "AI captions are off",
+      text: "Captions come from each Page's template. Turn on Settings → Automation → AI captions (the server needs an Anthropic API key), then use “AI captions” here to rewrite the waiting posts.",
+    });
+  const converting = board.cards.filter(
+    (c) =>
+      c.pending &&
+      (c.publication.media_readiness === "needs_export" ||
+        c.publication.media_readiness === "export_stale"),
+  ).length;
+  if (converting)
+    notes.push({
+      title: `${converting} video${converting === 1 ? "" : "s"} still need converting for Facebook`,
+      text: "AFFILIO queued them for the exporter (HEVC 10-bit or 4K files become 1080p H.264). They are ready once the badge disappears; the exporter must be running on the NAS.",
     });
   if (!board.daily_plan_enabled)
     notes.push({
@@ -395,6 +437,14 @@ export function TodayView() {
     },
     onError: (error) => toast.error("Could not plan", { description: error.message }),
   });
+  const rewriteAll = useMutation({
+    mutationFn: (cards: TodayCard[]) => rewriteCaptions(cards.map((c) => c.publication.id)),
+    onSuccess: (result) => {
+      toast.success(`AI is writing ${result.marked} caption${result.marked === 1 ? "" : "s"}`);
+      void refresh();
+    },
+    onError: (error) => toast.error("Could not ask AI", { description: error.message }),
+  });
   const approve = useMutation({
     mutationFn: (cards: TodayCard[]) => approveAll(toItems(cards)),
     onSuccess: (results) => {
@@ -443,6 +493,15 @@ export function TodayView() {
               <Button variant="outline" onClick={() => plan.mutate()} disabled={plan.isPending}>
                 {plan.isPending ? <LoaderCircle className="animate-spin" /> : <Sparkles />} Plan now
               </Button>
+              {board.data?.ai_captions_enabled && pending.length ? (
+                <Button
+                  variant="outline"
+                  onClick={() => rewriteAll.mutate(picked.length ? picked : pending)}
+                  disabled={rewriteAll.isPending}
+                >
+                  <Sparkles /> AI captions ({picked.length || pending.length})
+                </Button>
+              ) : null}
               {picked.length ? (
                 <Button
                   variant="outline"
@@ -550,6 +609,7 @@ export function TodayView() {
                         canApprove={canApprove}
                         selected={selected.has(card.publication.id)}
                         onToggle={() => toggle(card.publication.id)}
+                        aiEnabled={board.data.ai_captions_enabled}
                       />
                     ))}
                   </ul>

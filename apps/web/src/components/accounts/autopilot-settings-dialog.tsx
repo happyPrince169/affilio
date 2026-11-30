@@ -2,7 +2,7 @@
 
 import type { SocialAccount, SocialAccountUpdate } from "@affilio/shared-types";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bot, LoaderCircle } from "lucide-react";
+import { Bot, LoaderCircle, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { accountQueries, updateAccount } from "@/lib/api/accounts";
+import { suggestPageStyle } from "@/lib/api/autopilot";
 
 export const CAPTION_PLACEHOLDERS = ["product_name", "price", "category", "hashtags"] as const;
 
@@ -68,6 +69,17 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
       ? "The caption for videos without a link can only use {title}."
       : null,
   ].filter((p): p is string => p !== null);
+
+  const suggest = useMutation({
+    mutationFn: () => suggestPageStyle(account.id),
+    onSuccess: (style) => {
+      setVoice(style.voice);
+      setTemplate(style.caption_template);
+      setNoLinkTemplate(style.no_link_template);
+      toast.success("AI suggestion filled in. Review it, then Save.");
+    },
+    onError: (error) => toast.error("AI could not suggest", { description: error.message }),
+  });
 
   const save = useMutation({
     mutationFn: () => {
@@ -194,6 +206,21 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
               Placeholders: {CAPTION_PLACEHOLDERS.map((n) => `{${n}}`).join(" ")}. Leave empty for
               the default. Use a different wording per Page so captions are not identical.
             </p>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-lg border p-3">
+            <p className="text-sm text-muted-foreground">
+              Let AI write this Page&apos;s voice and both caption templates. Review, then Save.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={suggest.isPending}
+              onClick={() => suggest.mutate()}
+            >
+              {suggest.isPending ? <LoaderCircle className="animate-spin" /> : <Sparkles />} Suggest
+              with AI
+            </Button>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="ap-voice">Page voice (for AI captions)</Label>

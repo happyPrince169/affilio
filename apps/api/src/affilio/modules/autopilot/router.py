@@ -11,14 +11,19 @@ from fastapi import APIRouter, Query
 from affilio.api.deps import CurrentIdentity, DbSession, RequireAdmin, RequireEditor, SettingsDep
 from affilio.core.audit import record_audit
 from affilio.core.enums import MembershipRole
-from affilio.modules.autopilot import exceptions, planner, steps, today
+from affilio.core.errors import AppError
+from affilio.modules.accounts import service as accounts_service
+from affilio.modules.autopilot import captions, exceptions, planner, steps, today
 from affilio.modules.autopilot.schemas import (
     ApproveRequest,
     ApproveResult,
     AutomationSwitches,
     AutomationSwitchesUpdate,
+    CaptionRewriteRequest,
+    CaptionRewriteResult,
     ExceptionList,
     MoveRequest,
+    PageStyleSuggestion,
     PlanRequest,
     PlanResponse,
     ProductStepList,
@@ -262,3 +267,49 @@ def delete_video(
     return VideoDeletionRequested(
         asset_id=asset.id, deletion_requested_at=asset.deletion_requested_at
     )
+
+
+# ====================================================================== AI captions (R1.11)
+
+
+class AiCaptionError(AppError):
+    status_code = 409
+    code = "ai_captions"
+
+
+@router.post(
+    "/pages/{account_id}/style-suggestion",
+    response_model=PageStyleSuggestion,
+    summary="AI suggestion for a Page's voice and caption templates (admin; nothing is saved)",
+)
+def page_style_suggestion(
+    account_id: uuid.UUID, identity: RequireAdmin, session: DbSession, settings: SettingsDep
+) -> PageStyleSuggestion:
+    account = accounts_service.get_account(session, identity.organization.id, account_id)
+    try:
+        suggestion = captions.suggest_style(session, settings, identity.organization.id, account)
+    except captions.CaptionWriterError as exc:
+        raise AiCaptionError(f"AI could not suggest a style: {exc}") from exc
+    return PageStyleSuggestion(
+        voice=suggestion.voice,
+        caption_template=suggestion.caption_template,
+        no_link_template=suggestion.no_link_template,
+    )
+
+
+@router.post(
+    "/today/captions/rewrite",
+    response_model=CaptionRewriteResult,
+    summary="Ask AI to write new captions for these posts waiting for review (editor)",
+)
+def rewrite_captions(
+    body: CaptionRewriteRequest, identity: RequireEditor, session: DbSession, settings: SettingsDep
+) -> CaptionRewriteResult:
+    if not planner.ai_captions_on(settings, identity.organization):
+        raise AiCaptionError(
+            "AI captions are off: add ANTHROPIC_API_KEY on the server and switch on "
+            "Settings → Automation → AI captions"
+        )
+    marked = captions.request_rewrite(session, identity.organization.id, body.ids)
+    session.commit()
+    return CaptionRewriteResult(marked=marked)

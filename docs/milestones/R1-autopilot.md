@@ -368,3 +368,18 @@ captions in each Page's voice; approve all, selected, by day or by Page.
   writing caption…" / "AI caption".
 - Migration `0027_ai_captions_horizon`. Tests: `test_autopilot_captions.py` (fake writer),
   `test_caption_writer.py` (request shape, refusal, bad JSON, cleaning). No test calls Claude.
+
+### R1.11b — AI writes the Page style too; AI sees the video; exports queued (2026-11-30)
+
+- **Suggest with AI** (Pages → Autopilot): Claude drafts the Page voice, the caption template
+  and the no-link template from the Page name and what it posted; validated (placeholders,
+  disclosure line) and filled into the form; nothing is saved until Save.
+  `POST /autopilot/pages/{id}/style-suggestion` (admin).
+- **AI rewrite** on a Today card, and **AI captions (n)** for all waiting (or selected) posts:
+  `POST /autopilot/today/captions/rewrite` marks them `pending_ai` (a person asked, so an edited
+  caption is rewritten too).
+- **AI sees the video:** each caption request carries the video's library thumbnail (JPEG,
+  ≤ 2 MB) so the caption fits what is on screen; the publisher mounts thumbnails read-only.
+- **Exports queued at planning:** a planned video Facebook would not take as is (HEVC 10-bit,
+  4K, stale export) gets its publish-ready export queued (`trigger = publish`); the exporter
+  service (compose profile `exports`) must run on the NAS. Today notes how many still need it.

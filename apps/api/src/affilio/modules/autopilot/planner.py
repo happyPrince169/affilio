@@ -40,6 +40,7 @@ from affilio.core.audit import record_audit
 from affilio.core.config import Settings
 from affilio.core.enums import (
     CaptionSource,
+    ExportTrigger,
     LinkPlacement,
     MembershipRole,
     PlannedBy,
@@ -54,6 +55,7 @@ from affilio.modules.accounts.models import SocialAccount
 from affilio.modules.content import service as content_service
 from affilio.modules.identity.models import Organization
 from affilio.modules.media import classification
+from affilio.modules.media import exports as media_exports
 from affilio.modules.media import service as media_service
 from affilio.modules.media.models import MediaAsset
 from affilio.modules.products import service as products_service
@@ -249,6 +251,27 @@ def video_title(asset: MediaAsset, products: list[Product]) -> str:
     if len(products) == 1 and (products[0].name or "").strip():
         return products[0].name.strip()
     return (asset.title or "").strip()
+
+
+def _ensure_export(
+    session: Session, settings: Settings, organization: Organization, asset: MediaAsset
+) -> None:
+    """Queue the publish-ready export of a planned video that Facebook would not take as it is
+    (for example HEVC 10-bit or 4K), so it is ready before its time. Never blocks planning."""
+    state, _detail = media_exports.readiness_from_db(asset, settings)
+    if state not in ("needs_export", "export_stale"):
+        return
+    try:
+        with session.begin_nested():
+            media_exports.enqueue_export(
+                session,
+                organization.id,
+                asset.id,
+                trigger=ExportTrigger.PUBLISH,
+                requested_by=ACTOR,
+            )
+    except AppError:
+        pass  # already queued or not eligible: the engine reports it at publish time
 
 
 def ai_captions_on(settings: Settings, organization: Organization) -> bool:
@@ -663,6 +686,7 @@ def _create(
                 identity=identity,
                 min_gap=timedelta(minutes=settings.publication_min_gap_minutes),
             )
+    _ensure_export(session, settings, organization, asset)
     return PlannedPost(
         publication_id=job.id,
         media_asset_id=asset.id,
