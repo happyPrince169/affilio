@@ -22,8 +22,13 @@ const JSON_HEADERS = { "Content-Type": "application/json" };
 const send = <T>(path: string, body: unknown) =>
   apiFetch<T>(path, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
 
-export const fetchToday = (day?: string) =>
-  apiFetch<TodayBoard>(`${BASE}/today${day ? `?day=${encodeURIComponent(day)}` : ""}`);
+export const fetchToday = (day?: string, days?: number) => {
+  const params = new URLSearchParams();
+  if (day) params.set("day", day);
+  if (days) params.set("days", String(days));
+  const query = params.toString();
+  return apiFetch<TodayBoard>(`${BASE}/today${query ? `?${query}` : ""}`);
+};
 export const planDay = (body: PlanRequest) => send<PlanResponse>(`${BASE}/plan`, body);
 export const approveAll = (items: ApproveItem[]) =>
   send<ApproveResult[]>(`${BASE}/today/approve`, { items });
@@ -70,10 +75,10 @@ export const autopilotQueries = {
       queryFn: fetchSwitches,
       staleTime: 5_000,
     }),
-  today: (day?: string) =>
+  today: (day?: string, days?: number) =>
     queryOptions({
-      queryKey: [...autopilotQueries.all(), "today", day ?? "today"] as const,
-      queryFn: () => fetchToday(day),
+      queryKey: [...autopilotQueries.all(), "today", day ?? "today", days ?? 0] as const,
+      queryFn: () => fetchToday(day, days),
       staleTime: 5_000,
       refetchInterval: 30_000,
     }),

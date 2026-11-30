@@ -413,15 +413,38 @@ function PlanSummary({ plan }: { plan: PlanResponse }) {
 }
 
 /** Cards grouped by planned day, in day order. */
-export function groupByDay(cards: TodayCard[]): { day: string; cards: TodayCard[] }[] {
+export function groupByDay(
+  cards: TodayCard[],
+  newestFirst = false,
+): { day: string; cards: TodayCard[] }[] {
   const groups = new Map<string, TodayCard[]>();
   for (const card of cards) {
     const day = card.planned_for ?? "—";
     groups.set(day, [...(groups.get(day) ?? []), card]);
   }
   return [...groups.entries()]
-    .sort(([x], [y]) => x.localeCompare(y))
+    .sort(([x], [y]) => (newestFirst ? y.localeCompare(x) : x.localeCompare(y)))
     .map(([day, items]) => ({ day, cards: items }));
+}
+
+export type TodayTab = "upcoming" | "published" | "skipped";
+
+const timeOf = (c: TodayCard) =>
+  c.publication.scheduled_at ? new Date(c.publication.scheduled_at).getTime() : Infinity;
+
+/** Cards of one tab: upcoming soonest first; published and skipped newest first. */
+export function cardsForTab(cards: TodayCard[], tab: TodayTab): TodayCard[] {
+  if (tab === "published")
+    return cards
+      .filter((c) => c.publication.status === "published")
+      .sort((a, b) => timeOf(b) - timeOf(a));
+  if (tab === "skipped")
+    return cards
+      .filter((c) => c.publication.status === "cancelled")
+      .sort((a, b) => timeOf(b) - timeOf(a));
+  return cards
+    .filter((c) => c.publication.status !== "published" && c.publication.status !== "cancelled")
+    .sort((a, b) => timeOf(a) - timeOf(b));
 }
 
 const toItems = (cards: TodayCard[]) =>
@@ -441,7 +464,13 @@ export function TodayView() {
   const tz = timezone || "UTC";
   const queryClient = useQueryClient();
   const today = localDay(new Date(), tz, 0);
+  const [tab, setTab] = useState<TodayTab>("upcoming");
   const board = useQuery(autopilotQueries.today(today));
+  // Published and skipped look back a week, newest first.
+  const history = useQuery({
+    ...autopilotQueries.today(localDay(new Date(), tz, -7), 8),
+    enabled: tab !== "upcoming",
+  });
   const [lastPlan, setLastPlan] = useState<PlanResponse | null>(null);
   const [pageFilter, setPageFilter] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -480,7 +509,8 @@ export function TodayView() {
     onError: (error) => toast.error("Could not approve", { description: error.message }),
   });
 
-  const allCards = board.data?.cards ?? [];
+  const source = tab === "upcoming" ? board.data : history.data;
+  const allCards = cardsForTab(source?.cards ?? [], tab);
   const cards = pageFilter
     ? allCards.filter((c) => c.publication.social_account_id === pageFilter)
     : allCards;
@@ -568,6 +598,29 @@ export function TodayView() {
               </Link>
             ) : null}
           </div>
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Posts">
+            {(
+              [
+                ["upcoming", `Upcoming (${cardsForTab(board.data.cards, "upcoming").length})`],
+                ["published", "Published"],
+                ["skipped", "Skipped"],
+              ] as const
+            ).map(([value, label]) => (
+              <Button
+                key={value}
+                size="sm"
+                role="tab"
+                aria-selected={tab === value}
+                variant={tab === value ? "default" : "outline"}
+                onClick={() => {
+                  setTab(value);
+                  setSelected(new Set());
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
           {pageNames.size > 1 ? (
             <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by Page">
               <Button
@@ -591,13 +644,23 @@ export function TodayView() {
           ) : null}
           <Notices board={board.data} />
           {lastPlan ? <PlanSummary plan={lastPlan} /> : null}
-          {cards.length === 0 ? (
+          {tab !== "upcoming" && history.isPending ? (
+            <Skeleton className="h-64 rounded-xl" />
+          ) : cards.length === 0 ? (
             <p className="rounded-xl border border-dashed px-6 py-16 text-center text-sm text-muted-foreground">
-              Nothing planned yet.{" "}
-              {canApprove ? "Press Plan now to plan the coming days." : "An admin can plan them."}
+              {tab === "published"
+                ? "Nothing published in the last 7 days."
+                : tab === "skipped"
+                  ? "Nothing skipped in the last 7 days."
+                  : "Nothing planned yet. "}
+              {tab === "upcoming"
+                ? canApprove
+                  ? "Press Plan now to plan the coming days."
+                  : "An admin can plan them."
+                : null}
             </p>
           ) : (
-            groupByDay(cards).map((group) => {
+            groupByDay(cards, tab !== "upcoming").map((group) => {
               const dayPending = group.cards.filter((c) => c.pending);
               return (
                 <section key={group.day} className="space-y-3">

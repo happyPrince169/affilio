@@ -2,6 +2,7 @@ import type { PlanResponse, TodayCard } from "@affilio/shared-types";
 import { describe, expect, it } from "vitest";
 
 import {
+  cardsForTab,
   dayLabel,
   formatTime,
   groupByDay,
@@ -74,5 +75,25 @@ describe("groupByDay and dayLabel", () => {
       ["2026-12-02", 2],
     ]);
     expect(dayLabel("2026-11-30")).toBe("Mon 30/11");
+  });
+});
+
+describe("cardsForTab", () => {
+  const card = (id: string, status: string, at: string | null) =>
+    ({ publication: { id, status, scheduled_at: at } }) as unknown as TodayCard;
+  const cards = [
+    card("late", "scheduled", "2026-12-01T10:00:00Z"),
+    card("posted-old", "published", "2026-11-29T08:00:00Z"),
+    card("soon", "ready_for_review", "2026-11-30T16:00:00Z"),
+    card("posted-new", "published", "2026-11-30T08:00:00Z"),
+    card("dropped", "cancelled", null),
+  ];
+  const ids = (tab: Parameters<typeof cardsForTab>[1]) =>
+    cardsForTab(cards, tab).map((c) => c.publication.id);
+
+  it("shows what is coming, soonest first; published and skipped apart, newest first", () => {
+    expect(ids("upcoming")).toEqual(["soon", "late"]);
+    expect(ids("published")).toEqual(["posted-new", "posted-old"]);
+    expect(ids("skipped")).toEqual(["dropped"]);
   });
 });
