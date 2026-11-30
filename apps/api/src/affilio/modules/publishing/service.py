@@ -24,6 +24,7 @@ from affilio.core.audit import record_audit
 from affilio.core.config import Settings, get_settings
 from affilio.core.enums import (
     CampaignStatus,
+    CaptionSource,
     EvidenceKind,
     HandoffStatus,
     MediaAssetKind,
@@ -1152,6 +1153,8 @@ def update_content(
     link_ids = changes.pop("link_ids", None)
     for key, value in changes.items():
         setattr(job, key, (value.strip() or None) if isinstance(value, str) else value)
+    if "caption" in changes and job.caption_source is not None:
+        job.caption_source = CaptionSource.HUMAN  # R1.11: AI never overwrites a person
     if link_ids is not None:
         _set_links(session, organization_id, job, link_ids)
     job.content_version += 1
@@ -2355,15 +2358,18 @@ def placements(
     ]
 
 
-def autopilot_jobs(session: Session, organization_id: uuid.UUID, day: date) -> list[PublicationJob]:
-    """Publications the autopilot planned for a day, in posting order (R1.3 Today board)."""
+def autopilot_jobs(
+    session: Session, organization_id: uuid.UUID, day: date, days: int = 1
+) -> list[PublicationJob]:
+    """Publications the autopilot planned for `days` days from `day`, in posting order."""
     return list(
         session.scalars(
             _job_query()
             .where(
                 PublicationJob.organization_id == organization_id,
                 PublicationJob.planned_by == PlannedBy.AUTOPILOT,
-                PublicationJob.planned_for == day,
+                PublicationJob.planned_for >= day,
+                PublicationJob.planned_for < day + timedelta(days=days),
             )
             .order_by(PublicationJob.scheduled_at.asc().nulls_last(), PublicationJob.created_at)
         )
@@ -2527,3 +2533,54 @@ def request_video_deletion(
         data={"title": asset.title, "ingest_source": asset.ingest_source.value},
     )
     return asset
+
+
+# ============================================================================ AI captions (R1.11)
+
+
+def recent_captions(
+    session: Session,
+    organization_id: uuid.UUID,
+    social_account_id: uuid.UUID,
+    *,
+    exclude_id: uuid.UUID | None = None,
+    limit: int = 5,
+) -> list[str]:
+    """The Page's latest captions, so a new one does not repeat them."""
+    stmt = (
+        select(PublicationJob.caption)
+        .where(
+            PublicationJob.organization_id == organization_id,
+            PublicationJob.social_account_id == social_account_id,
+            PublicationJob.caption.is_not(None),
+            PublicationJob.status != PublicationStatus.CANCELLED,
+        )
+        .order_by(PublicationJob.created_at.desc())
+        .limit(limit)
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(PublicationJob.id != exclude_id)
+    return [c for c in session.scalars(stmt) if c]
+
+
+def set_generated_caption(
+    session: Session, job: PublicationJob, *, caption: str, hashtags: list[str]
+) -> None:
+    """Replace a pending post's placeholder caption with a generated one. The post keeps its
+    status (it is still waiting for review); the version moves so stale edits are refused."""
+    if job.status not in (PublicationStatus.DRAFT, PublicationStatus.READY_FOR_REVIEW):
+        raise InvalidPublicationTransitionError("Only posts waiting for review get a new caption")
+    job.caption = caption
+    job.hashtags = hashtags
+    job.content_version += 1
+    _bump(job)
+    record_audit(
+        session,
+        organization_id=job.organization_id,
+        identity=None,
+        action="publication.caption_generated",
+        entity_type="publication_job",
+        entity_id=job.id,
+        data={"content_version": job.content_version, "chars": len(caption)},
+    )
+    session.flush()

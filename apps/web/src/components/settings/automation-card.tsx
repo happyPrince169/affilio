@@ -32,6 +32,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { autopilotQueries, updateSwitches } from "@/lib/api/autopilot";
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
+const HORIZONS = [1, 2, 3, 5, 7, 10, 14];
 const SERVER_OFF =
   "Turned off on the server. The operator must allow it in the NAS settings before this switch has any effect.";
 
@@ -131,6 +132,37 @@ export function AutomationCard() {
             <span className="text-muted-foreground">{user.organization.timezone}</span>
           </div>
         </div>
+        <div className="flex items-center gap-2 text-sm">
+          <Label htmlFor="sw-horizon">Plan ahead</Label>
+          <Select
+            value={String(s.plan_horizon_days)}
+            onValueChange={(v) => set({ plan_horizon_days: Number(v) })}
+            disabled={!admin || busy}
+          >
+            <SelectTrigger id="sw-horizon" className="w-28" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {HORIZONS.map((d) => (
+                <SelectItem key={d} value={String(d)}>
+                  {d} day{d === 1 ? "" : "s"}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span className="text-muted-foreground">
+            each plan fills the free slots of these days
+          </span>
+        </div>
+        <SwitchRow
+          id="sw-ai"
+          label="AI captions"
+          text="Claude writes each planned post's caption in the Page's voice (Pages → Autopilot → Page voice). Captions you edit are never overwritten."
+          checked={s.ai_captions}
+          allowed={s.ai_captions_available}
+          disabled={!admin || busy}
+          onChange={(on) => set({ ai_captions: on })}
+        />
         {!admin ? (
           <p className="text-xs text-muted-foreground">Only admins can change these settings.</p>
         ) : null}

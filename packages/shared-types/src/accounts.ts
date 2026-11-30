@@ -55,6 +55,8 @@ export interface SocialAccount {
   caption_template: string | null;
   /** R1.8: caption for videos posted without an affiliate link (null = the video's title). */
   no_link_caption_template: string | null;
+  /** How the Page speaks, for AI captions. */
+  caption_voice: string | null;
   /** D2.2B.1: comment automation, independent of publishing. */
   can_comment: boolean;
   comment_permission_status: CommentPermissionStatus;
@@ -90,6 +92,7 @@ export interface SocialAccountUpdate {
   posting_window_end_hour?: number;
   caption_template?: string | null;
   no_link_caption_template?: string | null;
+  caption_voice?: string | null;
 }
 
 export interface SocialAccountStatusChange {

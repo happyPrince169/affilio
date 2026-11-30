@@ -54,6 +54,9 @@ def test_everything_starts_off_and_shows_the_server_caps(api):
         "comment_automation_allowed": True,
         "daily_plan": False,
         "daily_plan_hour": 6,
+        "plan_horizon_days": 3,
+        "ai_captions": False,
+        "ai_captions_available": False,  # no ANTHROPIC_API_KEY in tests
     }
 
 

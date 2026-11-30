@@ -344,3 +344,27 @@ approve**. `POST /autopilot/today/{id}/edit` (editor for pending posts; admin to
 edit an approved one). An approved post stays approved: it goes through submit → approve →
 schedule in the same transaction and keeps its time unless the time was changed. Cards list
 every link. Tests: `tests/test_autopilot_today_edit.py`.
+
+## R1.11 — 3-day plans, AI captions per Page, approve in bulk (2026-11-30)
+
+Asked by the operator: each plan schedules date and time in full, with an interesting caption
+fitting each Page, approved in bulk or all at once. Decisions: 3 days ahead; Claude writes the
+captions in each Page's voice; approve all, selected, by day or by Page.
+
+- **Horizon:** `organizations.plan_horizon_days` (3, 1–14, Settings → Automation). **Plan now**
+  and the daily run plan every day of the horizon; each day fills only its free slots, so a
+  re-run adds nothing twice. `POST /autopilot/plan` takes `days`.
+- **AI captions:** Settings → Automation → **AI captions** (needs `ANTHROPIC_API_KEY` on the
+  server; off by default). The planner writes the template caption and marks the post
+  `caption_source = pending_ai`; the publisher's caption thread asks Claude
+  (`AI_CAPTION_MODEL`, default `claude-opus-5-5`, structured JSON output, server-side refusal
+  fallback, low effort) for a caption in the Page's voice (`social_accounts.caption_voice`, Pages
+  → Autopilot), using only product facts and the video title, avoiding the Page's recent
+  captions, and always keeping the affiliate disclosure line when there are links. A caption a
+  person edits becomes `human` and is never overwritten. After `AI_CAPTION_MAX_ATTEMPTS` failures
+  the template stays. Fully automatic Pages are approved once the caption is settled.
+- **Today** shows the whole horizon grouped by day, filters by Page, and approves **all**
+  (visible), **selected**, **a day**, or **a Page** (filter, then Approve all). Cards show "AI
+  writing caption…" / "AI caption".
+- Migration `0027_ai_captions_horizon`. Tests: `test_autopilot_captions.py` (fake writer),
+  `test_caption_writer.py` (request shape, refusal, bad JSON, cleaning). No test calls Claude.

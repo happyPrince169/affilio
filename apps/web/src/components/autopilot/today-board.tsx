@@ -23,6 +23,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
@@ -101,11 +102,15 @@ function PostCard({
   timeZone,
   canEdit,
   canApprove,
+  selected = false,
+  onToggle,
 }: {
   card: TodayCard;
   timeZone: string;
   canEdit: boolean;
   canApprove: boolean;
+  selected?: boolean;
+  onToggle?: () => void;
 }) {
   const queryClient = useQueryClient();
   const pub = card.publication;
@@ -177,6 +182,13 @@ function PostCard({
       </div>
       <div className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
+          {card.pending && canApprove && onToggle ? (
+            <Checkbox
+              checked={selected}
+              onCheckedChange={() => onToggle()}
+              aria-label={`Select ${pub.media_title}`}
+            />
+          ) : null}
           <span className="font-mono text-sm tabular-nums">
             {formatTime(pub.scheduled_at, timeZone)}
           </span>
@@ -188,6 +200,15 @@ function PostCard({
             <Badge variant="destructive">video not publish-ready</Badge>
           ) : null}
           <span className="truncate text-sm text-muted-foreground">· {pub.media_title}</span>
+          {card.caption_source === "pending_ai" ? (
+            <Badge variant="outline" className="gap-1">
+              <Sparkles className="size-3" /> AI writing caption…
+            </Badge>
+          ) : card.caption_source === "ai" ? (
+            <Badge variant="outline" className="gap-1">
+              <Sparkles className="size-3" /> AI caption
+            </Badge>
+          ) : null}
         </div>
         {editable ? (
           <div className="space-y-3">
@@ -330,18 +351,43 @@ function PlanSummary({ plan }: { plan: PlanResponse }) {
   );
 }
 
+/** Cards grouped by planned day, in day order. */
+export function groupByDay(cards: TodayCard[]): { day: string; cards: TodayCard[] }[] {
+  const groups = new Map<string, TodayCard[]>();
+  for (const card of cards) {
+    const day = card.planned_for ?? "—";
+    groups.set(day, [...(groups.get(day) ?? []), card]);
+  }
+  return [...groups.entries()]
+    .sort(([x], [y]) => x.localeCompare(y))
+    .map(([day, items]) => ({ day, cards: items }));
+}
+
+const toItems = (cards: TodayCard[]) =>
+  cards.map((c) => ({ id: c.publication.id, version: c.publication.version }));
+
+/** "Sat 30/11" in the organization's time zone, from a YYYY-MM-DD day. */
+export function dayLabel(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  if (!y || !m || !d) return day;
+  const date = new Date(Date.UTC(y, m - 1, d, 12));
+  const weekday = date.toLocaleDateString("en-GB", { weekday: "short", timeZone: "UTC" });
+  return `${weekday} ${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}`;
+}
+
 export function TodayView() {
   const { can, timezone } = useAuth();
   const tz = timezone || "UTC";
   const queryClient = useQueryClient();
-  const [offset, setOffset] = useState(0);
-  const day = localDay(new Date(), tz, offset);
-  const board = useQuery(autopilotQueries.today(day));
+  const today = localDay(new Date(), tz, 0);
+  const board = useQuery(autopilotQueries.today(today));
   const [lastPlan, setLastPlan] = useState<PlanResponse | null>(null);
+  const [pageFilter, setPageFilter] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const refresh = () => queryClient.invalidateQueries({ queryKey: autopilotQueries.all() });
 
   const plan = useMutation({
-    mutationFn: () => planDay({ day }),
+    mutationFn: () => planDay({}),
     onSuccess: (result) => {
       setLastPlan(result);
       toast.success(`Planned ${result.planned.length} post(s)`);
@@ -349,10 +395,8 @@ export function TodayView() {
     },
     onError: (error) => toast.error("Could not plan", { description: error.message }),
   });
-  const pending = (board.data?.cards ?? []).filter((c) => c.pending);
   const approve = useMutation({
-    mutationFn: () =>
-      approveAll(pending.map((c) => ({ id: c.publication.id, version: c.publication.version }))),
+    mutationFn: (cards: TodayCard[]) => approveAll(toItems(cards)),
     onSuccess: (results) => {
       const ok = results.filter((r) => r.ok).length;
       const failed = results.filter((r) => !r.ok);
@@ -361,66 +405,79 @@ export function TodayView() {
           description: failed[0]?.error ?? undefined,
         });
       else toast.success(`${ok} post${ok === 1 ? "" : "s"} approved and scheduled`);
+      setSelected(new Set());
       void refresh();
     },
     onError: (error) => toast.error("Could not approve", { description: error.message }),
   });
 
+  const allCards = board.data?.cards ?? [];
+  const cards = pageFilter
+    ? allCards.filter((c) => c.publication.social_account_id === pageFilter)
+    : allCards;
+  const pending = cards.filter((c) => c.pending);
+  const picked = pending.filter((c) => selected.has(c.publication.id));
+  const canApprove = can("approve");
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const days = board.data?.days ?? 1;
+  const pageNames = new Map(
+    allCards.map((c) => [c.publication.social_account_id, c.publication.account_display_name]),
+  );
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Today"
-        description="What needs you first, then the day's planned posts: check them and approve them all at once."
+        description={`What needs you first, then the plan for the next ${days} day${
+          days === 1 ? "" : "s"
+        }: check the posts and approve them in one go.`}
         actions={
-          can("approve") ? (
+          canApprove ? (
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" onClick={() => plan.mutate()} disabled={plan.isPending}>
                 {plan.isPending ? <LoaderCircle className="animate-spin" /> : <Sparkles />} Plan now
               </Button>
+              {picked.length ? (
+                <Button
+                  variant="outline"
+                  onClick={() => approve.mutate(picked)}
+                  disabled={approve.isPending}
+                >
+                  <CheckCheck /> Approve selected ({picked.length})
+                </Button>
+              ) : null}
               <Button
-                onClick={() => approve.mutate()}
+                onClick={() => approve.mutate(pending)}
                 disabled={approve.isPending || pending.length === 0}
               >
                 {approve.isPending ? <LoaderCircle className="animate-spin" /> : <CheckCheck />}{" "}
-                Approve all ({pending.length})
+                Approve all{pageFilter ? " on this Page" : ""} ({pending.length})
               </Button>
             </div>
           ) : null
         }
       />
       <NeedsAttention />
-      <div className="flex flex-wrap items-center gap-2">
-        {[
-          { label: "Today", value: 0 },
-          { label: "Tomorrow", value: 1 },
-        ].map((option) => (
-          <Button
-            key={option.value}
-            size="sm"
-            variant={offset === option.value ? "default" : "outline"}
-            onClick={() => {
-              setOffset(option.value);
-              setLastPlan(null);
-            }}
-          >
-            {option.label}
-          </Button>
-        ))}
-        <span className="font-mono text-sm text-muted-foreground">
-          {day} · {tz}
-        </span>
-      </div>
       {board.isPending ? (
         <Skeleton className="h-64 rounded-xl" />
       ) : board.isError ? (
         <Alert variant="destructive">
           <TriangleAlert />
-          <AlertTitle>Could not load Today</AlertTitle>
+          <AlertTitle>Could not load the plan</AlertTitle>
           <AlertDescription>{board.error.message}</AlertDescription>
         </Alert>
       ) : (
         <>
-          <div className="flex flex-wrap gap-2 text-sm">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-mono text-muted-foreground">
+              {dayLabel(board.data.day)} + {days - 1} day{days === 2 ? "" : "s"} · {tz}
+            </span>
             <Badge variant="secondary">{board.data.counts.to_review} to approve</Badge>
             <Badge variant="outline">{board.data.counts.approved} approved</Badge>
             <Badge variant="outline">{board.data.counts.published} published</Badge>
@@ -433,25 +490,72 @@ export function TodayView() {
               </Link>
             ) : null}
           </div>
+          {pageNames.size > 1 ? (
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by Page">
+              <Button
+                size="sm"
+                variant={pageFilter === null ? "default" : "outline"}
+                onClick={() => setPageFilter(null)}
+              >
+                All Pages
+              </Button>
+              {[...pageNames.entries()].map(([id, name]) => (
+                <Button
+                  key={id}
+                  size="sm"
+                  variant={pageFilter === id ? "default" : "outline"}
+                  onClick={() => setPageFilter(id)}
+                >
+                  {name}
+                </Button>
+              ))}
+            </div>
+          ) : null}
           <Notices board={board.data} />
           {lastPlan ? <PlanSummary plan={lastPlan} /> : null}
-          {board.data.cards.length === 0 ? (
+          {cards.length === 0 ? (
             <p className="rounded-xl border border-dashed px-6 py-16 text-center text-sm text-muted-foreground">
-              Nothing planned for {day}.{" "}
-              {can("approve") ? "Press Plan now to plan it." : "An admin can plan it."}
+              Nothing planned yet.{" "}
+              {canApprove ? "Press Plan now to plan the coming days." : "An admin can plan them."}
             </p>
           ) : (
-            <ul className="space-y-3">
-              {board.data.cards.map((card) => (
-                <PostCard
-                  key={`${card.publication.id}:${card.publication.version}`}
-                  card={card}
-                  timeZone={tz}
-                  canEdit={can("edit")}
-                  canApprove={can("approve")}
-                />
-              ))}
-            </ul>
+            groupByDay(cards).map((group) => {
+              const dayPending = group.cards.filter((c) => c.pending);
+              return (
+                <section key={group.day} className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-semibold">{dayLabel(group.day)}</h2>
+                    <span className="text-sm text-muted-foreground">
+                      {group.cards.length} post{group.cards.length === 1 ? "" : "s"}
+                    </span>
+                    {canApprove && dayPending.length ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="ml-auto"
+                        onClick={() => approve.mutate(dayPending)}
+                        disabled={approve.isPending}
+                      >
+                        <CheckCheck /> Approve this day ({dayPending.length})
+                      </Button>
+                    ) : null}
+                  </div>
+                  <ul className="space-y-3">
+                    {group.cards.map((card) => (
+                      <PostCard
+                        key={`${card.publication.id}:${card.publication.version}`}
+                        card={card}
+                        timeZone={tz}
+                        canEdit={can("edit")}
+                        canApprove={canApprove}
+                        selected={selected.has(card.publication.id)}
+                        onToggle={() => toggle(card.publication.id)}
+                      />
+                    ))}
+                  </ul>
+                </section>
+              );
+            })
           )}
         </>
       )}

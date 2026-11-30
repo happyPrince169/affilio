@@ -46,6 +46,7 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
   const [end, setEnd] = useState(String(account.posting_window_end_hour));
   const [template, setTemplate] = useState(account.caption_template ?? "");
   const [noLinkTemplate, setNoLinkTemplate] = useState(account.no_link_caption_template ?? "");
+  const [voice, setVoice] = useState(account.caption_voice ?? "");
 
   const limitN = Number(limit);
   const startN = Number(start);
@@ -78,6 +79,7 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
         posting_window_end_hour: endN,
         caption_template: template.trim() || null,
         no_link_caption_template: noLinkTemplate.trim() || null,
+        caption_voice: voice.trim() || null,
       };
       return updateAccount(account.id, body);
     },
@@ -191,6 +193,20 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
             <p className="text-xs text-muted-foreground">
               Placeholders: {CAPTION_PLACEHOLDERS.map((n) => `{${n}}`).join(" ")}. Leave empty for
               the default. Use a different wording per Page so captions are not identical.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="ap-voice">Page voice (for AI captions)</Label>
+            <Textarea
+              id="ap-voice"
+              rows={3}
+              maxLength={2000}
+              value={voice}
+              placeholder="Ví dụ: Nam 20–35 tuổi, dân văn phòng. Giọng trẻ trung, hài hước nhẹ, 1–2 emoji, hashtag #antormen."
+              onChange={(e) => setVoice(e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              Who the Page talks to and how. Used when AI captions are on (Settings → Automation).
             </p>
           </div>
           <div className="space-y-1.5">

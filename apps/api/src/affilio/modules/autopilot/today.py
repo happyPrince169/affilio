@@ -78,6 +78,8 @@ def _card(job: PublicationJob, *, thumbnail_url_prefix: str) -> TodayCard:
             if pl.affiliate_link is not None
         ],
         editable=job.status in EDITABLE_ON_TODAY,
+        planned_for=job.planned_for,
+        caption_source=job.caption_source.value if job.caption_source else None,
         publication=publishing_service.job_summary(job, thumbnail_url_prefix=thumbnail_url_prefix),
         caption=job.caption,
         hashtags=list(job.hashtags or []),
@@ -95,10 +97,12 @@ def board(
     *,
     day: date | None,
     thumbnail_url_prefix: str,
+    days: int | None = None,
 ) -> TodayBoard:
     tz = planner.organization_zone(organization)
     day = day or datetime.now(tz).date()
-    jobs = publishing_service.autopilot_jobs(session, organization.id, day)
+    days = max(1, min(days or organization.plan_horizon_days or 1, 14))
+    jobs = publishing_service.autopilot_jobs(session, organization.id, day, days)
     cards = [_card(job, thumbnail_url_prefix=thumbnail_url_prefix) for job in jobs]
     pages = [
         TodayPage(
@@ -125,6 +129,7 @@ def board(
     switches = automation.switches(settings, organization)
     return TodayBoard(
         day=day,
+        days=days,
         timezone=tz.key,
         daily_plan_enabled=switches.daily_plan,
         plan_hour=switches.daily_plan_hour,

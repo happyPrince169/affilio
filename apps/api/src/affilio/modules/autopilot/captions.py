@@ -1,0 +1,280 @@
+"""AI captions for planned posts (R1.11).
+
+The planner creates each post with the Page's template caption and `caption_source =
+pending_ai`. The publisher worker then asks Claude for a caption in the Page's voice, a few posts
+per tick, and replaces the placeholder while the post still waits for review. A caption a person
+edited (`human`) is never overwritten. After `ai_caption_max_attempts` failures the template
+caption stays. Fully automatic Pages are approved once their caption is settled.
+
+Claude only writes text from facts AFFILIO gives it (product name, price, category, video title);
+it never invents product claims, and Facebook's affiliate disclosure is always kept.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Protocol
+
+import structlog
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from affilio.core.config import Settings
+from affilio.core.enums import CaptionSource, PlannedBy
+from affilio.core.errors import AppError
+from affilio.modules.autopilot import planner, today
+from affilio.modules.autopilot.schemas import ApproveItem
+from affilio.modules.identity.models import Organization
+from affilio.modules.publishing import service as publishing_service
+from affilio.modules.publishing.models import PublicationJob
+
+log = structlog.get_logger("affilio.autopilot.captions")
+
+DISCLOSURE_COMMENT = "Link sản phẩm ở bình luận đầu tiên 👇 (link tiếp thị liên kết)"
+MAX_CAPTION_CHARS = 1_200
+MAX_HASHTAGS = 6
+
+SYSTEM_PROMPT = """You write Facebook Reels captions in Vietnamese for a shop's Page.
+
+Rules:
+- Write in the Page's voice described by the operator. Natural, lively Vietnamese; a strong first
+  line (hook) that makes people stop scrolling; 2-5 short lines in total; a few fitting emoji.
+- Use ONLY the facts given (product names, prices, category, video title). Never invent
+  materials, sizes, discounts, results or claims. If a price is given you may mention it.
+- When the post has affiliate links, end with this exact line:
+  "Link sản phẩm ở bình luận đầu tiên 👇 (link tiếp thị liên kết)"
+  When it has none, do not mention links, prices you were not given, or buying.
+- Do not repeat the wording of the Page's recent captions shown to you.
+- Hashtags: 2-6 short Vietnamese or English tags without the '#', no spaces inside a tag.
+- Answer with the JSON object only."""
+
+OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "caption": {"type": "string"},
+        "hashtags": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["caption", "hashtags"],
+    "additionalProperties": False,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class CaptionRequest:
+    page_name: str
+    page_voice: str | None
+    video_title: str
+    products: list[dict]  # name, price, category
+    has_links: bool
+    recent_captions: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class CaptionResult:
+    caption: str
+    hashtags: list[str]
+
+
+class CaptionWriterError(Exception):
+    pass
+
+
+class CaptionWriter(Protocol):
+    def write(self, request: CaptionRequest) -> CaptionResult: ...
+
+
+def user_prompt(request: CaptionRequest) -> str:
+    facts = {
+        "page": request.page_name,
+        "page_voice": request.page_voice or "Friendly, short, practical; for Vietnamese shoppers.",
+        "video_title": request.video_title,
+        "products": request.products,
+        "has_affiliate_links": request.has_links,
+        "recent_captions_of_this_page": request.recent_captions,
+    }
+    return "Write the caption for this post.\n\n" + json.dumps(facts, ensure_ascii=False, indent=2)
+
+
+def clean(result: CaptionResult, *, has_links: bool) -> CaptionResult:
+    """Keep the disclosure when there are links, bound the length, tidy hashtags."""
+    text = result.caption.strip()[:MAX_CAPTION_CHARS].strip()
+    if not text:
+        raise CaptionWriterError("empty caption")
+    if has_links and DISCLOSURE_COMMENT not in text:
+        text = f"{text}\n{DISCLOSURE_COMMENT}"
+    tags: list[str] = []
+    for tag in result.hashtags:
+        tag = tag.strip().lstrip("#").replace(" ", "")
+        if tag and tag.lower() not in {t.lower() for t in tags}:
+            tags.append(tag[:50])
+    return CaptionResult(caption=text, hashtags=tags[:MAX_HASHTAGS])
+
+
+class ClaudeCaptionWriter:
+    """Anthropic Messages API, structured JSON output, server-side refusal fallback."""
+
+    def __init__(self, settings: Settings) -> None:
+        import anthropic
+
+        if settings.anthropic_api_key is None:
+            raise CaptionWriterError("ANTHROPIC_API_KEY is not set")
+        self._client = anthropic.Anthropic(
+            api_key=settings.anthropic_api_key.get_secret_value(), timeout=120.0, max_retries=2
+        )
+        self._model = settings.ai_caption_model
+
+    def write(self, request: CaptionRequest) -> CaptionResult:
+        import anthropic
+
+        try:
+            response = self._client.beta.messages.create(
+                model=self._model,
+                max_tokens=4_000,
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                system=SYSTEM_PROMPT,
+                output_config={
+                    "effort": "low",
+                    "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA},
+                },
+                messages=[{"role": "user", "content": user_prompt(request)}],
+            )
+        except anthropic.APIError as exc:
+            raise CaptionWriterError(f"{type(exc).__name__}: {str(exc)[:200]}") from exc
+        if response.stop_reason == "refusal":
+            raise CaptionWriterError("the model declined")
+        text = next((b.text for b in response.content if b.type == "text"), "")
+        try:
+            data = json.loads(text)
+            return CaptionResult(caption=str(data["caption"]), hashtags=list(data["hashtags"]))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise CaptionWriterError("unreadable answer") from exc
+
+
+def _writer(settings: Settings) -> CaptionWriter | None:
+    if settings.anthropic_api_key is None:
+        return None
+    return ClaudeCaptionWriter(settings)
+
+
+def _request_for(session: Session, job: PublicationJob) -> CaptionRequest:
+    links = sorted(job.links, key=lambda pl: pl.position)
+    products = []
+    for pl in links:
+        product = pl.affiliate_link.product if pl.affiliate_link is not None else None
+        if product is not None:
+            products.append(
+                {
+                    "name": product.name,
+                    "price_vnd": planner.format_price(product.observed_price) or None,
+                    "category": product.category,
+                }
+            )
+    recent = publishing_service.recent_captions(
+        session, job.organization_id, job.social_account_id, exclude_id=job.id, limit=5
+    )
+    account = job.social_account
+    return CaptionRequest(
+        page_name=account.display_name,
+        page_voice=account.caption_voice,
+        video_title=job.media_asset.title if job.media_asset is not None else (job.title or ""),
+        products=products,
+        has_links=bool(links),
+        recent_captions=recent,
+    )
+
+
+def fill_pending(
+    session_factory, settings: Settings, *, writer: CaptionWriter | None = None
+) -> int:
+    """Write captions for up to `ai_captions_per_run` posts. Returns how many were settled."""
+    with session_factory() as session:
+        ids = list(
+            session.scalars(
+                select(PublicationJob.id)
+                .where(
+                    PublicationJob.caption_source == CaptionSource.PENDING_AI,
+                    PublicationJob.planned_by == PlannedBy.AUTOPILOT,
+                )
+                .order_by(PublicationJob.scheduled_at)
+                .limit(settings.ai_captions_per_run)
+            )
+        )
+    if not ids:
+        return 0
+    writer = writer or _writer(settings)
+    settled = 0
+    for job_id in ids:
+        with session_factory() as session:
+            job = session.scalar(
+                select(PublicationJob)
+                .where(PublicationJob.id == job_id)
+                .with_for_update(skip_locked=True)
+            )
+            if job is None or job.caption_source != CaptionSource.PENDING_AI:
+                continue
+            if job.status not in today.PENDING:
+                job.caption_source = CaptionSource.TEMPLATE  # moved on; keep what it has
+                session.commit()
+                continue
+            result: CaptionResult | None = None
+            if writer is not None:
+                try:
+                    request = _request_for(session, job)
+                    result = clean(writer.write(request), has_links=request.has_links)
+                except CaptionWriterError as exc:
+                    job.caption_attempts += 1
+                    log.warning(
+                        "autopilot.caption_failed", job_id=str(job.id), error=str(exc)[:200]
+                    )
+            if result is not None:
+                publishing_service.set_generated_caption(
+                    session, job, caption=result.caption, hashtags=result.hashtags
+                )
+                job.caption_source = CaptionSource.AI
+            elif writer is None or job.caption_attempts >= settings.ai_caption_max_attempts:
+                job.caption_source = CaptionSource.TEMPLATE  # give up: the template stays
+            else:
+                session.commit()
+                continue
+            session.commit()
+            settled += 1
+            _auto_approve(session, settings, job)
+    return settled
+
+
+def _auto_approve(session: Session, settings: Settings, job: PublicationJob) -> None:
+    """Fully automatic Pages: approve and schedule once the caption is settled."""
+    if not job.social_account.auto_approve or job.status not in today.PENDING:
+        return
+    organization = session.get(Organization, job.organization_id)
+    if organization is None:
+        return
+    try:
+        [result] = today.approve_all(
+            session,
+            settings,
+            organization,
+            [ApproveItem(id=job.id, version=job.version)],
+            identity=planner.system_identity(organization),
+            now=datetime.now(UTC),
+        )
+        session.commit()
+        if not result.ok:
+            log.warning("autopilot.auto_approve_failed", job_id=str(job.id), error=result.error)
+    except AppError as exc:
+        session.rollback()
+        log.warning("autopilot.auto_approve_failed", job_id=str(job.id), error=exc.message)
+
+
+__all__ = [
+    "CaptionRequest",
+    "CaptionResult",
+    "CaptionWriter",
+    "CaptionWriterError",
+    "ClaudeCaptionWriter",
+    "clean",
+    "fill_pending",
+]

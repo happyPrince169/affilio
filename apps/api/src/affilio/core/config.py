@@ -238,6 +238,11 @@ class Settings(BaseSettings):
     # R1 autopilot planner. The daily run and its hour are switched in Settings per organization
     # (R1.7, `organizations.daily_plan_*`); only the lead time is a server setting.
     autopilot_lead_minutes: int = Field(default=30, ge=0, le=720)
+    # R1.11 AI captions (Claude). No key = no AI: posts keep the Page's caption template.
+    anthropic_api_key: SecretStr | None = None
+    ai_caption_model: str = "claude-opus-5-5"
+    ai_captions_per_run: int = Field(default=5, ge=1, le=50)
+    ai_caption_max_attempts: int = Field(default=3, ge=1, le=10)
 
     @field_validator("meta_comment_required_scopes", "meta_comment_oauth_scopes")
     @classmethod

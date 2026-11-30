@@ -3,8 +3,10 @@ import type { PublicationSummary } from "./publishing";
 // Mirrors apps/api/src/affilio/modules/autopilot/schemas.py (R1.2, R1.3).
 
 export interface PlanRequest {
-  /** Day in the organization's time zone (YYYY-MM-DD); today when omitted. */
+  /** First day in the organization's time zone (YYYY-MM-DD); today when omitted. */
   day?: string;
+  /** Days to plan from `day` (1-14); the organization's horizon when omitted. */
+  days?: number;
   /** Compute and report the plan without creating anything. */
   dry_run?: boolean;
 }
@@ -74,6 +76,9 @@ export interface TodayCard {
   links: TodayLink[];
   /** Can still be edited on Today (pending, or approved and not yet publishing). */
   editable: boolean;
+  /** The day it was planned for (YYYY-MM-DD, organization time zone). */
+  planned_for: string | null;
+  caption_source: "template" | "pending_ai" | "ai" | "human" | null;
 }
 
 export interface TodayLink {
@@ -113,6 +118,8 @@ export interface TodayPage {
 
 export interface TodayBoard {
   day: string;
+  /** The board covers `days` days from `day` (the plan horizon by default). */
+  days: number;
   timezone: string;
   daily_plan_enabled: boolean;
   plan_hour: number;
@@ -178,6 +185,12 @@ export interface AutomationSwitches {
   daily_plan: boolean;
   /** 0-23, in the organization's time zone. */
   daily_plan_hour: number;
+  /** How many days each plan covers (1-14). */
+  plan_horizon_days: number;
+  /** Claude writes the captions of planned posts. */
+  ai_captions: boolean;
+  /** False when the server has no Anthropic API key. */
+  ai_captions_available: boolean;
 }
 
 export interface AutomationSwitchesUpdate {
@@ -185,6 +198,8 @@ export interface AutomationSwitchesUpdate {
   comment_automation?: boolean;
   daily_plan?: boolean;
   daily_plan_hour?: number;
+  plan_horizon_days?: number;
+  ai_captions?: boolean;
 }
 
 // ---- Product steps (R2.1)

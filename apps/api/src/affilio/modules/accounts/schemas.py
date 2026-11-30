@@ -91,6 +91,13 @@ class SocialAccountUpdate(_AccountFieldRules):
     no_link_caption_template: str | None = Field(
         default=None, max_length=autopilot.MAX_CAPTION_TEMPLATE_CHARS
     )
+    # R1.11: how the Page speaks, for AI captions (audience, tone, emoji, hashtags).
+    caption_voice: str | None = Field(default=None, max_length=2_000)
+
+    @field_validator("caption_voice")
+    @classmethod
+    def _voice(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
 
     @field_validator("caption_template")
     @classmethod
@@ -144,6 +151,7 @@ class SocialAccountResponse(AccountModel):
     posting_window_end_hour: int = autopilot.DEFAULT_WINDOW_END_HOUR
     caption_template: str | None = None
     no_link_caption_template: str | None = None
+    caption_voice: str | None = None
     is_mock: bool = False
     can_publish: bool = False
     # D2.2B.1: comment automation, independent of publishing.

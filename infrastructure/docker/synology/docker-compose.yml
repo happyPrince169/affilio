@@ -86,6 +86,10 @@ x-api-env: &api-env
   LINK_COMMENT_GAP_SECONDS: ${LINK_COMMENT_GAP_SECONDS:-30}
   # Autopilot planner (R1.2). The daily run is switched in Settings (R1.7).
   AUTOPILOT_LEAD_MINUTES: ${AUTOPILOT_LEAD_MINUTES:-30}
+  # R1.11 AI captions (Claude). Empty key = no AI; the switch is in Settings → Automation.
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  AI_CAPTION_MODEL: ${AI_CAPTION_MODEL:-claude-opus-5-5}
+  AI_CAPTIONS_PER_RUN: ${AI_CAPTIONS_PER_RUN:-5}
   MEDIA_ORIGINALS_PATH: /media/originals
   MEDIA_PROXIES_PATH: /media/proxies
   MEDIA_FINALS_PATH: /media/finals

@@ -462,3 +462,12 @@ class IngestItemStatus(StrEnum):
     UNCHANGED = "unchanged"
     CONFLICT = "conflict"
     REJECTED = "rejected"
+
+
+class CaptionSource(StrEnum):
+    """Where an autopilot post's caption came from (R1.11)."""
+
+    TEMPLATE = "template"
+    PENDING_AI = "pending_ai"
+    AI = "ai"
+    HUMAN = "human"

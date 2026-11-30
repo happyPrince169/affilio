@@ -13,8 +13,10 @@ from affilio.modules.publishing.schemas import PublicationSummary
 class PlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Day in the organization's time zone; today when omitted.
+    # First day in the organization's time zone; today when omitted.
     day: date | None = None
+    # How many days to plan from `day`; the organization's horizon (Settings) when omitted.
+    days: int | None = Field(default=None, ge=1, le=14)
     # Compute the plan and report it without creating anything.
     dry_run: bool = False
 
@@ -99,6 +101,10 @@ class TodayCard(BaseModel):
     links: list[TodayLink] = Field(default_factory=list)
     # Can still be edited on Today (pending, or approved and not yet publishing).
     editable: bool = False
+    # The day it was planned for, in the organization's time zone.
+    planned_for: date | None = None
+    # template | pending_ai (AI caption on its way) | ai | human
+    caption_source: str | None = None
 
 
 class TodayCounts(BaseModel):
@@ -122,6 +128,8 @@ class TodayPage(BaseModel):
 
 class TodayBoard(BaseModel):
     day: date
+    # R1.11: the board covers `days` days from `day` (the plan horizon by default).
+    days: int = 1
     timezone: str
     daily_plan_enabled: bool
     plan_hour: int
@@ -202,6 +210,11 @@ class AutomationSwitches(BaseModel):
     comment_automation_allowed: bool
     daily_plan: bool
     daily_plan_hour: int
+    # R1.11
+    plan_horizon_days: int = 3
+    ai_captions: bool = False
+    # False when the server has no Anthropic API key: AI captions cannot run.
+    ai_captions_available: bool = False
 
 
 class AutomationSwitchesUpdate(BaseModel):
@@ -211,6 +224,8 @@ class AutomationSwitchesUpdate(BaseModel):
     comment_automation: bool | None = None
     daily_plan: bool | None = None
     daily_plan_hour: int | None = Field(default=None, ge=0, le=23)
+    plan_horizon_days: int | None = Field(default=None, ge=1, le=14)
+    ai_captions: bool | None = None
 
 
 class ProductStep(BaseModel):

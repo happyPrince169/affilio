@@ -43,8 +43,13 @@ router = APIRouter(prefix="/autopilot", tags=["autopilot"])
 def plan(
     body: PlanRequest, identity: RequireAdmin, session: DbSession, settings: SettingsDep
 ) -> PlanResponse:
-    result = planner.plan_day(
-        session, settings, identity.organization, day=body.day, dry_run=body.dry_run
+    result = planner.plan_days(
+        session,
+        settings,
+        identity.organization,
+        start=body.day,
+        days=body.days,
+        dry_run=body.dry_run,
     )
     session.commit()
     return PlanResponse.model_validate(planner.as_dict(result))
@@ -60,9 +65,15 @@ def today_board(
     session: DbSession,
     settings: SettingsDep,
     day: Annotated[date | None, Query()] = None,
+    days: Annotated[int | None, Query(ge=1, le=14)] = None,
 ) -> TodayBoard:
     return today.board(
-        session, settings, identity.organization, day=day, thumbnail_url_prefix=_thumbs(settings)
+        session,
+        settings,
+        identity.organization,
+        day=day,
+        days=days,
+        thumbnail_url_prefix=_thumbs(settings),
     )
 
 
@@ -158,6 +169,9 @@ def _switches(settings, organization) -> AutomationSwitches:
         comment_automation_allowed=bool(settings.meta_comment_automation_enabled),
         daily_plan=org.daily_plan_enabled,
         daily_plan_hour=org.daily_plan_hour,
+        plan_horizon_days=org.plan_horizon_days,
+        ai_captions=org.ai_captions_enabled,
+        ai_captions_available=settings.anthropic_api_key is not None,
     )
 
 
@@ -188,6 +202,8 @@ def put_switches(
         comment_automation=body.comment_automation,
         daily_plan=body.daily_plan,
         daily_plan_hour=body.daily_plan_hour,
+        plan_horizon_days=body.plan_horizon_days,
+        ai_captions=body.ai_captions,
     )
     if changes:
         record_audit(

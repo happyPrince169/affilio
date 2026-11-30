@@ -87,6 +87,7 @@ def to_response(account: SocialAccount) -> SocialAccountResponse:
         posting_window_end_hour=account.posting_window_end_hour,
         caption_template=account.caption_template,
         no_link_caption_template=account.no_link_caption_template,
+        caption_voice=account.caption_voice,
         is_mock=account.is_mock,
         can_publish=account.can_publish,
         permission_status=account.permission_status,

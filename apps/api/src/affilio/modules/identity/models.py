@@ -34,6 +34,7 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "organizations"
     __table_args__ = (
         CheckConstraint("daily_plan_hour BETWEEN 0 AND 23", name="daily_plan_hour_range"),
+        CheckConstraint("plan_horizon_days BETWEEN 1 AND 14", name="plan_horizon_days_range"),
     )
 
     name: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -56,6 +57,13 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     daily_plan_hour: Mapped[int] = mapped_column(
         Integer, nullable=False, default=6, server_default=text("6")
+    )
+    # R1.11: how many days each plan covers, and whether Claude writes the captions.
+    plan_horizon_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3, server_default=text("3")
+    )
+    ai_captions_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
 
     memberships: Mapped[list[OrganizationMembership]] = relationship(

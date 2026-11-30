@@ -39,6 +39,7 @@ from affilio.api.deps import Identity
 from affilio.core.audit import record_audit
 from affilio.core.config import Settings
 from affilio.core.enums import (
+    CaptionSource,
     LinkPlacement,
     MembershipRole,
     PlannedBy,
@@ -248,6 +249,47 @@ def video_title(asset: MediaAsset, products: list[Product]) -> str:
     if len(products) == 1 and (products[0].name or "").strip():
         return products[0].name.strip()
     return (asset.title or "").strip()
+
+
+def ai_captions_on(settings: Settings, organization: Organization) -> bool:
+    """Claude writes captions when the organization turned it on and the server has a key."""
+    return bool(organization.ai_captions_enabled) and settings.anthropic_api_key is not None
+
+
+def plan_days(
+    session: Session,
+    settings: Settings,
+    organization: Organization,
+    *,
+    start: date | None = None,
+    days: int | None = None,
+    now: datetime | None = None,
+    dry_run: bool = False,
+) -> PlanResult:
+    """Plan `days` days from `start` (default: today and the organization's horizon). Each day
+    fills only its free slots, so running it again adds nothing twice (R1.11)."""
+    tz = organization_zone(organization)
+    now = now or datetime.now(tz)
+    start = start or now.astimezone(tz).date()
+    days = max(1, min(days or organization.plan_horizon_days or 1, 14))
+    merged = PlanResult(day=start, timezone=tz.key, dry_run=dry_run)
+    skipped: dict[uuid.UUID, SkippedVideo] = {}
+    for offset in range(days):
+        result = plan_day(
+            session,
+            settings,
+            organization,
+            day=start + timedelta(days=offset),
+            now=now,
+            dry_run=dry_run,
+        )
+        merged.planned.extend(result.planned)
+        merged.pages.extend(result.pages)
+        for skip in result.skipped:
+            skipped[skip.media_asset_id] = skip  # the last day's reason
+    placed = {p.media_asset_id for p in merged.planned}
+    merged.skipped = [s for asset_id, s in skipped.items() if asset_id not in placed]
+    return merged
 
 
 def week_campaign_name(day: date) -> str:
@@ -595,11 +637,15 @@ def _create(
         )
         job.planned_by = PlannedBy.AUTOPILOT
         job.planned_for = day
+        ai = ai_captions_on(settings, organization)
+        job.caption_source = CaptionSource.PENDING_AI if ai else CaptionSource.TEMPLATE
         session.flush()  # submit() re-reads the row with a lock; persist these first
         job = publishing_service.submit(
             session, organization.id, job.id, version=job.version, note=None, identity=identity
         )
-        auto = page.auto_approve
+        # With AI captions, a fully automatic Page is approved once the caption is written
+        # (autopilot.captions), never with the placeholder caption.
+        auto = page.auto_approve and not ai
         if auto:
             job = publishing_service.approve(
                 session,

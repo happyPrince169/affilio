@@ -78,6 +78,7 @@ def make_video(db_session, organization, media_dirs, product: dict | None, api: 
 
 def plan(api: TestClient, expected: int = 200, **body) -> dict:
     body.setdefault("day", DAY.isoformat())
+    body.setdefault("days", 1)  # these tests describe one day; R1.11 plans the horizon
     response = api.post("/api/v1/autopilot/plan", json=body)
     assert response.status_code == expected, response.text
     return response.json()

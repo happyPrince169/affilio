@@ -170,6 +170,8 @@ class SocialAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     caption_template: Mapped[str | None] = mapped_column(Text, nullable=True)
     # R1.8: caption for videos posted without an affiliate link (the link is optional).
     no_link_caption_template: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # R1.11: how this Page speaks (audience, tone, emoji, hashtags) for AI captions.
+    caption_voice: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     organization: Mapped[Organization] = relationship(back_populates="social_accounts")
     connection: Mapped[PlatformConnection | None] = relationship(back_populates="accounts")

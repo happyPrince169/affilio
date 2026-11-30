@@ -26,6 +26,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from affilio.core.enums import (
     CampaignStatus,
+    CaptionSource,
     CommentRequestStatus,
     CommentTargetStrategy,
     CommentVerification,
@@ -241,6 +242,14 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         str_enum(PlannedBy, "planned_by"), nullable=True
     )
     planned_for: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # R1.11: where the caption came from: template | pending_ai | ai | human. A human edit is
+    # never overwritten by AI.
+    caption_source: Mapped[CaptionSource | None] = mapped_column(
+        str_enum(CaptionSource, "caption_source"), nullable=True
+    )
+    caption_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     # D2.1 per-publication overrides of the Page's link defaults (NULL = use the Page's).
     link_placement: Mapped[LinkPlacement | None] = mapped_column(
         str_enum(LinkPlacement, "link_placement"), nullable=True

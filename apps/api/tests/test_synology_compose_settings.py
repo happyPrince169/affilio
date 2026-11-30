@@ -293,3 +293,14 @@ def test_rendered_config_carries_env_values_to_the_application(tmp_path, clean_e
     assert settings.link_verify_delays_seconds == [3, 9]
     assert settings.link_max_comment_sends == 1
     assert settings.link_automation_budget_seconds == 300
+
+
+def test_ai_caption_settings_reach_the_api_image_without_a_default_key(compose):
+    """R1.11: the key is passed through empty by default (no AI); the model has a safe default."""
+    env = compose["x-api-env"]
+    assert env["ANTHROPIC_API_KEY"] == "${ANTHROPIC_API_KEY:-}"
+    assert env["AI_CAPTION_MODEL"] == "${AI_CAPTION_MODEL:-claude-opus-5-5}"
+    assert env["AI_CAPTIONS_PER_RUN"] == "${AI_CAPTIONS_PER_RUN:-5}"
+    for service in ("web", "postgres"):
+        environment = compose["services"][service].get("environment") or {}
+        assert "ANTHROPIC_API_KEY" not in environment

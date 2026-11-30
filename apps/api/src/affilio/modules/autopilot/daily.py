@@ -42,7 +42,7 @@ def maybe_run(session_factory, settings: Settings, *, now: datetime | None = Non
             if local.hour < organization.daily_plan_hour or _done.get(org_id) == local.date():
                 continue
             try:
-                planner.plan_day(session, settings, organization, day=local.date(), now=local)
+                planner.plan_days(session, settings, organization, start=local.date(), now=local)
                 session.commit()
             except Exception as exc:
                 session.rollback()

@@ -2,7 +2,9 @@ import type { PlanResponse, TodayCard } from "@affilio/shared-types";
 import { describe, expect, it } from "vitest";
 
 import {
+  dayLabel,
   formatTime,
+  groupByDay,
   groupSkips,
   localDay,
   pickedFromCard,
@@ -55,5 +57,22 @@ describe("pickedFromCard", () => {
       { id: "1", name: "Áo" },
       { id: "2", name: "Quần" },
     ]);
+  });
+});
+
+describe("groupByDay and dayLabel", () => {
+  it("groups cards by planned day in order", () => {
+    const card = (id: string, day: string) =>
+      ({ planned_for: day, publication: { id } }) as unknown as TodayCard;
+    const groups = groupByDay([
+      card("a", "2026-12-02"),
+      card("b", "2026-11-30"),
+      card("c", "2026-12-02"),
+    ]);
+    expect(groups.map((g) => [g.day, g.cards.length])).toEqual([
+      ["2026-11-30", 1],
+      ["2026-12-02", 2],
+    ]);
+    expect(dayLabel("2026-11-30")).toBe("Mon 30/11");
   });
 });

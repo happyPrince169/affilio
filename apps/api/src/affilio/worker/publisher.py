@@ -29,6 +29,7 @@ from affilio import __version__
 from affilio.core.config import Settings, get_settings
 from affilio.core.logging import configure_logging
 from affilio.db.session import get_session_factory
+from affilio.modules.autopilot import captions as autopilot_captions
 from affilio.modules.autopilot import daily as autopilot_daily
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.publishing import engine, link_delivery
@@ -191,6 +192,16 @@ class Publisher:
         self._reap()
 
     # ------------------------------------------------------------------ main loop
+    def _caption_loop(self) -> None:
+        """R1.11: AI captions on their own thread, so a slow model never delays publishing."""
+        while not self.stop_event.is_set():
+            settled = 0
+            try:
+                settled = autopilot_captions.fill_pending(self.session_factory, self.settings)
+            except Exception as exc:  # pragma: no cover - defensive
+                log.error("publisher.captions_failed", error=str(exc)[:300])
+            self.stop_event.wait(2.0 if settled else 15.0)
+
     def run_forever(self) -> None:
         def _stop(signum, _frame) -> None:
             log.info("publisher.stopping", signal=signum)
@@ -206,6 +217,10 @@ class Publisher:
             live_publishing=self.settings.meta_live_publishing_enabled,
             finals_root=bool(self.registry.finals),
         )
+        captions_thread = threading.Thread(
+            target=self._caption_loop, name="ai-captions", daemon=True
+        )
+        captions_thread.start()
         try:
             while not self.stop_event.is_set():
                 try:
