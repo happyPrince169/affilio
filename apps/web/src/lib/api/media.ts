@@ -4,6 +4,7 @@ import type {
   HandoffBulkDecision,
   HandoffBulkResult,
   HandoffDecision,
+  VideoDeletionCheck,
   MediaAssetDetail,
   MediaAssetFilters,
   MediaRootStatus,
@@ -102,6 +103,19 @@ export function cancelExport(jobId: string): Promise<ExportJob> {
     method: "POST",
   });
 }
+
+export const fetchDeletionCheck = (assetId: string) =>
+  apiFetch<VideoDeletionCheck>(
+    `${API_V1_PREFIX}/autopilot/videos/${encodeURIComponent(assetId)}/deletion`,
+  );
+
+/** Admin: delete a video uploaded through AFFILIO that was never used (the worker removes
+ * its files). */
+export const deleteVideo = (assetId: string) =>
+  apiFetch<{ asset_id: string; deletion_requested_at: string }>(
+    `${API_V1_PREFIX}/autopilot/videos/${encodeURIComponent(assetId)}`,
+    { method: "DELETE" },
+  );
 
 export function reviewHandoffBulk(body: HandoffBulkDecision): Promise<HandoffBulkResult[]> {
   return apiFetch<HandoffBulkResult[]>(`${MEDIA}/handoff/bulk`, {

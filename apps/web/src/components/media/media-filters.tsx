@@ -235,7 +235,14 @@ export function MediaFilters({ filters, onChange, disabled }: MediaFiltersProps)
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => onChange({ sort: filters.sort, page: 1, page_size: filters.page_size })}
+            onClick={() =>
+              onChange({
+                view: filters.view,
+                sort: filters.sort,
+                page: 1,
+                page_size: filters.page_size,
+              })
+            }
           >
             <X /> Clear
           </Button>

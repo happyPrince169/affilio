@@ -20,6 +20,9 @@ back inside a transaction.
 
 ## Foundation tables (migration `0001_foundation`)
 
+`media_assets` gained `published_count`, `first_published_at` (kept by publishing) and
+`deletion_requested_at` / `deletion_requested_by` in `0026_video_published_deletion`.
+
 `organizations` later gained `timezone` and, in `0023_automation_switches` (R1.7, ADR 0015),
 `live_publishing_enabled`, `comment_automation_enabled`, `daily_plan_enabled` (all false) and
 `daily_plan_hour` (6, CHECK 0–23): the Settings → Automation switches.

@@ -7,6 +7,7 @@ import type {
   MediaAssetKind,
   MediaAssetStatus,
   MediaSortKey,
+  MediaView,
 } from "@affilio/shared-types";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ListChecks, TriangleAlert } from "lucide-react";
@@ -34,7 +35,7 @@ const PAGE_SIZE = 24;
 const STATUSES: MediaAssetStatus[] = ["active", "missing", "unsupported"];
 const SORTS: MediaSortKey[] = ["newest", "oldest", "title", "duration", "size", "last_seen"];
 
-function parseFilters(params: URLSearchParams): MediaAssetFilters {
+export function parseFilters(params: URLSearchParams): MediaAssetFilters {
   const status = params.get("status");
   const orientation = params.get("orientation");
   const sort = params.get("sort");
@@ -42,7 +43,9 @@ function parseFilters(params: URLSearchParams): MediaAssetFilters {
   const kind = params.get("asset_kind");
   const handoff = params.get("handoff_status");
   const source = params.get("ingest_source");
+  const view = params.get("view");
   return {
+    view: view === "all" ? undefined : view === "published" ? "published" : "library",
     production_owner_id: params.get("production_owner_id") ?? undefined,
     product_category_id: params.get("product_category_id") ?? undefined,
     content_type_id: params.get("content_type_id") ?? undefined,
@@ -72,8 +75,10 @@ function parseFilters(params: URLSearchParams): MediaAssetFilters {
   };
 }
 
-function serializeFilters(filters: MediaAssetFilters): string {
+export function serializeFilters(filters: MediaAssetFilters): string {
   const params = new URLSearchParams();
+  if (filters.view === "published") params.set("view", "published");
+  else if (filters.view === undefined) params.set("view", "all");
   if (filters.q) params.set("q", filters.q);
   if (filters.asset_kind) params.set("asset_kind", filters.asset_kind);
   if (filters.handoff_status) params.set("handoff_status", filters.handoff_status);
@@ -169,6 +174,27 @@ export function ContentLibrary() {
       <ScanStatusCard />
       <HandoffSummaryCard />
 
+      <Tabs
+        value={filters.view ?? "all"}
+        onValueChange={(value) =>
+          setFilters({
+            ...filters,
+            view: value === "all" ? undefined : (value as MediaView),
+            page: 1,
+          })
+        }
+      >
+        <TabsList>
+          <TabsTrigger value="library" title="Not posted yet; rejected videos hidden">
+            Library
+          </TabsTrigger>
+          <TabsTrigger value="published" title="Videos with at least one published post">
+            Published
+          </TabsTrigger>
+          <TabsTrigger value="all">All</TabsTrigger>
+        </TabsList>
+      </Tabs>
+
       <div className="flex flex-wrap items-center gap-3">
         <Tabs
           value={filters.asset_kind ?? "all"}
@@ -251,7 +277,9 @@ export function ContentLibrary() {
         <MediaEmptyState
           scanStatus={scanStatus.data}
           hasFilters={hasFilters}
-          onClearFilters={() => setFilters({ sort: filters.sort, page: 1, page_size: PAGE_SIZE })}
+          onClearFilters={() =>
+            setFilters({ view: filters.view, sort: filters.sort, page: 1, page_size: PAGE_SIZE })
+          }
         />
       ) : (
         <div className={assets.isFetching ? "opacity-70 transition-opacity" : undefined}>

@@ -37,6 +37,7 @@ from affilio.modules.media.models import (
     MediaFileVariant,
     MediaRoot,
     MediaScanJob,
+    MediaUpload,
 )
 from affilio.modules.media.roots import ROOT_KEYS, SCANNABLE_KINDS, MediaRootRegistry
 from affilio.modules.media.schemas import (
@@ -80,6 +81,9 @@ class AssetFilters:
     content_type_id: uuid.UUID | None = None
     ingest_source: IngestSource | None = None
     uploaded_by_user_id: uuid.UUID | None = None
+    # Videos tabs: "library" hides published videos, and rejected ones unless the review filter
+    # asks for them; "published" shows only videos with a published publication; None = all.
+    view: str | None = None
     sort: SortKey = "newest"
     page: int = 1
     page_size: int = 24
@@ -431,6 +435,19 @@ def _apply_filters(
         stmt = stmt.where(MediaAsset.asset_kind == filters.asset_kind)
     if filters.handoff_status:
         stmt = stmt.where(MediaAsset.handoff_status == filters.handoff_status)
+    # A video being deleted is gone for everyone.
+    stmt = stmt.where(MediaAsset.deletion_requested_at.is_(None))
+    if filters.view == "library":
+        stmt = stmt.where(MediaAsset.published_count == 0)
+        if not filters.handoff_status:
+            stmt = stmt.where(
+                or_(
+                    MediaAsset.handoff_status.is_(None),
+                    MediaAsset.handoff_status != HandoffStatus.REJECTED,
+                )
+            )
+    elif filters.view == "published":
+        stmt = stmt.where(MediaAsset.published_count > 0)
     if filters.orientation == "vertical":
         stmt = stmt.where(MediaAsset.height > MediaAsset.width)
     elif filters.orientation == "horizontal":
@@ -565,6 +582,7 @@ def _summary_fields(asset: MediaAsset, *, thumbnail_url_prefix: str) -> dict:
         "ingest_source": asset.ingest_source,
         "uploaded_by_user_id": asset.uploaded_by_user_id,
         "revision_of_asset_id": asset.revision_of_asset_id,
+        "published_count": asset.published_count or 0,
         "root_key": original.root.key if original is not None else None,
         "preview_url": f"{thumbnail_url_prefix}/{asset.id}/stream" if previewable else None,
         "folder_path": (
@@ -864,3 +882,49 @@ def list_approved_finals(session: Session, organization_id: uuid.UUID) -> list[M
             .order_by(MediaAsset.created_at.desc())
         )
     )
+
+
+# ---------------------------------------------------------------------------- published, delete
+
+
+def set_published_stats(
+    session: Session, asset_id: uuid.UUID, *, count: int, first_at: datetime | None
+) -> None:
+    """Called by the publishing module, which owns publications (Videos > Published tab)."""
+    asset = session.get(MediaAsset, asset_id)
+    if asset is not None:
+        asset.published_count = count
+        asset.first_published_at = first_at
+
+
+class VideoNotDeletableError(AppError):
+    status_code = 409
+    code = "video_not_deletable"
+
+
+def deletion_blocker(session: Session, asset: MediaAsset) -> str | None:
+    """Why this video cannot be deleted by AFFILIO, or None. Publications are checked by the
+    caller (publishing owns them)."""
+    if asset.deletion_requested_at is not None:
+        return "This video is already being deleted"
+    if asset.asset_kind != MediaAssetKind.FINAL or asset.ingest_source != IngestSource.UPLOAD:
+        return (
+            "Only videos uploaded through AFFILIO can be deleted here; footage and videos in the "
+            "shared FINAL folder are never deleted by AFFILIO"
+        )
+    replaced = session.scalar(
+        select(func.count(MediaUpload.id)).where(MediaUpload.replaces_asset_id == asset.id)
+    )
+    if replaced:
+        return "A newer upload is a revision of this video"
+    return None
+
+
+def request_deletion(session: Session, asset: MediaAsset, *, actor: str) -> MediaAsset:
+    reason = deletion_blocker(session, asset)
+    if reason:
+        raise VideoNotDeletableError(reason)
+    asset.deletion_requested_at = datetime.now(UTC)
+    asset.deletion_requested_by = actor[:255]
+    session.flush()
+    return asset

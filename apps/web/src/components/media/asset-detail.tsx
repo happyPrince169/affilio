@@ -6,6 +6,7 @@ import { ArrowLeft, Copy, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 
 import { PageHeader } from "@/components/layout/page-header";
+import { DeleteVideoButton } from "@/components/media/delete-video-button";
 import { AssetStatusBadge, ThumbnailStatusBadge } from "@/components/media/media-badges";
 import { HandoffBadge } from "@/components/media/handoff-badge";
 import { AssetCategoriesCard } from "@/components/media/asset-categories-card";
@@ -107,6 +108,7 @@ function Detail({ asset }: { asset: MediaAssetDetail }) {
                 </Link>
               </Button>
             ) : null}
+            <DeleteVideoButton asset={asset} />
             <Button asChild variant="ghost" size="sm">
               <Link href="/content">
                 <ArrowLeft /> Library

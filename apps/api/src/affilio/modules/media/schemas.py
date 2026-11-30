@@ -126,6 +126,8 @@ class MediaAssetSummary(MediaModel):
     relative_path: str | None = None
     file_name: str | None = None
     has_proxy: bool = False
+    # Publications of this video that are published (Videos > Published tab).
+    published_count: int = 0
     thumbnail_status: ThumbnailStatus
     thumbnail_url: str | None = None
     duplicate_of_id: uuid.UUID | None = None

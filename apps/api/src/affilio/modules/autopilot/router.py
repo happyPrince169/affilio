@@ -23,8 +23,11 @@ from affilio.modules.autopilot.schemas import (
     ProductStepList,
     TodayBoard,
     TodayCard,
+    VideoDeletionCheck,
+    VideoDeletionRequested,
 )
 from affilio.modules.identity import automation
+from affilio.modules.publishing import service as publishing_service
 
 router = APIRouter(prefix="/autopilot", tags=["autopilot"])
 
@@ -177,3 +180,39 @@ def put_switches(
 )
 def product_steps(identity: CurrentIdentity, session: DbSession) -> ProductStepList:
     return steps.product_steps(session, identity.organization.id)
+
+
+# ====================================================================== delete a video
+
+
+@router.get(
+    "/videos/{asset_id}/deletion",
+    response_model=VideoDeletionCheck,
+    summary="Can this video be deleted? (admin)",
+)
+def video_deletion_check(
+    asset_id: uuid.UUID, identity: RequireAdmin, session: DbSession
+) -> VideoDeletionCheck:
+    asset, reason = publishing_service.deletion_check(session, identity.organization.id, asset_id)
+    return VideoDeletionCheck(
+        asset_id=asset.id, title=asset.title, allowed=reason is None, reason=reason
+    )
+
+
+@router.delete(
+    "/videos/{asset_id}",
+    response_model=VideoDeletionRequested,
+    status_code=202,
+    summary="Delete a video uploaded through AFFILIO that was never used (admin, audited)",
+)
+def delete_video(
+    asset_id: uuid.UUID, identity: RequireAdmin, session: DbSession
+) -> VideoDeletionRequested:
+    asset = publishing_service.request_video_deletion(
+        session, identity.organization.id, asset_id, identity=identity
+    )
+    session.commit()
+    assert asset.deletion_requested_at is not None  # noqa: S101
+    return VideoDeletionRequested(
+        asset_id=asset.id, deletion_requested_at=asset.deletion_requested_at
+    )

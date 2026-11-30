@@ -104,6 +104,11 @@ class MediaAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_media_assets_organization_id_created_at", "organization_id", "created_at"),
         Index("ix_media_assets_thumbnail_status", "thumbnail_status"),
         Index("ix_media_assets_organization_id_asset_kind", "organization_id", "asset_kind"),
+        Index(
+            "ix_media_assets_deletion_requested_at",
+            "deletion_requested_at",
+            postgresql_where=text("deletion_requested_at IS NOT NULL"),
+        ),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -193,6 +198,20 @@ class MediaAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     revision_of_asset_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("media_assets.id", ondelete="SET NULL"), nullable=True
     )
+    # Kept by the publishing module (it owns publications): how many publications of this
+    # video are published, and when the first one was. Drives the Published tab.
+    published_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    first_published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Delete requested by an admin: hidden everywhere; the worker removes the files it owns,
+    # then the row. Only for videos uploaded through AFFILIO and never used in a publication.
+    deletion_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    deletion_requested_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     variants: Mapped[list[MediaFileVariant]] = relationship(
         back_populates="asset", cascade="all, delete-orphan", order_by="MediaFileVariant.kind"
     )

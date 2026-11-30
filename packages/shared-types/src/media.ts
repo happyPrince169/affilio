@@ -178,6 +178,8 @@ export interface MediaAssetSummary {
   relative_path: string | null;
   file_name: string | null;
   has_proxy: boolean;
+  /** Publications of this video that are published. */
+  published_count: number;
   thumbnail_status: ThumbnailStatus;
   thumbnail_url: string | null;
   duplicate_of_id: string | null;
@@ -312,6 +314,9 @@ export interface MediaAssetFilters {
   content_type_id?: string;
   ingest_source?: IngestSource;
   uploaded_by_user_id?: string;
+  /** Videos tabs: "library" hides published videos and (unless asked) rejected ones;
+   * "published" shows only videos with a published post; omitted = everything. */
+  view?: MediaView;
   sort?: MediaSortKey;
   page?: number;
   page_size?: number;
@@ -550,4 +555,14 @@ export interface UploadManifest {
   expected_size: number;
   committed_offset: number;
   digests: string[];
+}
+
+export type MediaView = "library" | "published";
+
+/** Whether a video can be deleted (only uploads never used in a publication). */
+export interface VideoDeletionCheck {
+  asset_id: string;
+  title: string;
+  allowed: boolean;
+  reason: string | null;
 }

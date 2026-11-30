@@ -24,6 +24,7 @@ from affilio.modules.media.scanner import JobFence, MediaScanner
 from affilio.modules.media.service import recover_stale_scan_jobs, scan_retry_backoff
 from affilio.modules.media.thumbnails import ThumbnailGenerator
 from affilio.modules.media.upload_finalize import Finalizer
+from affilio.worker import deletions
 from affilio.worker.maintenance import run_maintenance
 
 log = structlog.get_logger("affilio.worker")
@@ -175,6 +176,9 @@ def run_once(
             )
             if finalizer.run_next() is not None:
                 return True
+        # Requested video deletions: files live in the uploads root, writable only here.
+        if deletions.process_next(session_factory, registry):
+            return True
 
     generator = ThumbnailGenerator(settings, registry)
     return generator.process_pending(session_factory) > 0

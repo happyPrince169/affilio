@@ -1201,6 +1201,9 @@ def _transition(
     previous = job.status
     _set_status(job, target or computed)
     _bump(job)
+    if PublicationStatus.PUBLISHED in (previous, job.status) and previous != job.status:
+        session.flush()
+        refresh_published_stats(session, job.media_asset_id)
     record_audit(
         session,
         organization_id=organization_id,
@@ -2458,3 +2461,69 @@ def published_counts_by_media(session: Session, organization_id: uuid.UUID) -> d
         .group_by(PublicationJob.media_asset_id)
     )
     return {asset_id: int(count) for asset_id, count in rows}
+
+
+# ============================================================================ videos (Videos tabs)
+
+
+def refresh_published_stats(session: Session, media_asset_id: uuid.UUID) -> None:
+    """Recount a video's published publications into the media module (Published tab)."""
+    count, first_at = session.execute(
+        select(
+            func.count(PublicationJob.id),
+            func.min(func.coalesce(PublicationJob.published_at, PublicationJob.status_changed_at)),
+        ).where(
+            PublicationJob.media_asset_id == media_asset_id,
+            PublicationJob.status == PublicationStatus.PUBLISHED,
+        )
+    ).one()
+    media_service.set_published_stats(
+        session, media_asset_id, count=int(count or 0), first_at=first_at
+    )
+
+
+def video_usage(session: Session, organization_id: uuid.UUID, media_asset_id: uuid.UUID) -> int:
+    """Publications and campaign entries that use this video (any status)."""
+    jobs = session.scalar(
+        select(func.count(PublicationJob.id)).where(
+            PublicationJob.organization_id == organization_id,
+            PublicationJob.media_asset_id == media_asset_id,
+        )
+    )
+    in_campaigns = session.scalar(
+        select(func.count(CampaignMedia.id)).where(CampaignMedia.media_asset_id == media_asset_id)
+    )
+    return int(jobs or 0) + int(in_campaigns or 0)
+
+
+def deletion_check(
+    session: Session, organization_id: uuid.UUID, media_asset_id: uuid.UUID
+) -> tuple[Any, str | None]:
+    """(asset, reason it cannot be deleted or None)."""
+    asset = media_service.get_asset(session, organization_id, media_asset_id)
+    reason = media_service.deletion_blocker(session, asset)
+    if reason is None and video_usage(session, organization_id, media_asset_id):
+        reason = (
+            "This video is used in a publication or campaign; keep it (reject it to stop it "
+            "from being posted)"
+        )
+    return asset, reason
+
+
+def request_video_deletion(
+    session: Session, organization_id: uuid.UUID, media_asset_id: uuid.UUID, *, identity: Any
+):
+    asset, reason = deletion_check(session, organization_id, media_asset_id)
+    if reason:
+        raise media_service.VideoNotDeletableError(reason)
+    asset = media_service.request_deletion(session, asset, actor=identity.label)
+    record_audit(
+        session,
+        organization_id=organization_id,
+        identity=identity,
+        action="media.delete_requested",
+        entity_type="media_asset",
+        entity_id=asset.id,
+        data={"title": asset.title, "ingest_source": asset.ingest_source.value},
+    )
+    return asset

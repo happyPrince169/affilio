@@ -202,3 +202,17 @@ class ProductStep(BaseModel):
 
 class ProductStepList(BaseModel):
     items: list[ProductStep]
+
+
+class VideoDeletionCheck(BaseModel):
+    """Whether a video can be deleted, and why not (Videos > Delete)."""
+
+    asset_id: uuid.UUID
+    title: str
+    allowed: bool
+    reason: str | None = None
+
+
+class VideoDeletionRequested(BaseModel):
+    asset_id: uuid.UUID
+    deletion_requested_at: datetime
