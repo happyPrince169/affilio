@@ -79,6 +79,27 @@ class Settings(BaseSettings):
     media_finals_path: Path | None = None
     media_thumbnails_path: Path | None = None
     media_exports_path: Path | None = None
+    # AFFILIO Studio (F0): the only root Studio writes (CFR working copies). Unset = Studio
+    # ingest is off; nothing else depends on it.
+    media_studio_path: Path | None = None
+    studio_working_long_edge: int = Field(default=1920, ge=320, le=3840)
+    studio_working_crf: int = Field(default=23, ge=14, le=32)
+    studio_working_preset: str = "veryfast"
+    studio_threads: int = Field(default=2, ge=1, le=16)
+    studio_nice: int = Field(default=10, ge=0, le=19)
+    studio_scene_threshold: float = Field(default=0.30, gt=0.0, lt=1.0)
+    studio_min_shot_seconds: float = Field(default=0.5, ge=0.0, le=10.0)
+    studio_slate_samples_per_second: float = Field(default=2.0, gt=0.0, le=10.0)
+    studio_job_max_attempts: int = Field(default=3, ge=1, le=10)
+    studio_heartbeat_seconds: int = Field(default=15, ge=1, le=300)
+    studio_stale_after_seconds: int = Field(default=900, ge=10)
+    studio_poll_interval_seconds: float = Field(default=10.0, gt=0)
+    # A file written to more recently than this may still be copying: ingest waits.
+    studio_settle_seconds: int = Field(default=60, ge=0)
+    studio_min_free_bytes: int = Field(default=5 * 1024**3, ge=0)
+    studio_timeout_min_seconds: int = 600
+    studio_timeout_factor: float = 60.0
+    studio_heartbeat_path: Path = Path("/tmp/affilio-studio-heartbeat")  # noqa: S108
     media_video_extensions: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: [
             ".mp4",

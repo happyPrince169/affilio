@@ -20,3 +20,4 @@ export * from "./publishing";
 export * from "./taxonomy";
 export * from "./routing";
 export * from "./autopilot";
+export * from "./studio";

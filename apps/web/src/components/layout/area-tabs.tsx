@@ -13,6 +13,7 @@ export const AREAS = {
   videos: [
     { label: "Videos", href: "/content" },
     { label: "Upload videos", href: "/uploads" },
+    { label: "Studio", href: "/studio" },
   ],
 } as const;
 

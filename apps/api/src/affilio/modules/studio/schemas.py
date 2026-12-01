@@ -1,0 +1,521 @@
+"""Studio request and response shapes (mirrored in packages/shared-types)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from affilio.core.enums import (
+    StudioIdentification,
+    StudioIngestJobStatus,
+    StudioIngestStage,
+    StudioMediaType,
+    StudioProcessingStatus,
+    StudioProductionMode,
+    StudioProjectStatus,
+    StudioProxyState,
+    StudioRightsSubject,
+    StudioShotOrigin,
+    StudioSourceType,
+    WorkspaceType,
+)
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
+UsageScope = Literal["internal", "organic_social", "paid_ads", "website", "client_delivery", "any"]
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Row(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+class StatusResponse(BaseModel):
+    """`configured`: this installation has a Studio folder (MEDIA_STUDIO_PATH)."""
+
+    configured: bool
+
+
+# --------------------------------------------------------------------------- workspaces
+
+
+class BrandFont(Body):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    reference: Annotated[str, StringConstraints(max_length=500)] | None = None
+    license_note: Annotated[str, StringConstraints(max_length=500)] | None = None
+
+
+class BrandColor(Body):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
+    hex: Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
+
+
+class CaptionStyle(Body):
+    font: Annotated[str, StringConstraints(max_length=120)] | None = None
+    size: Annotated[int, Field(ge=1, le=500)] | None = None
+    color: Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")] | None = None
+    background: Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")] | None = None
+    position: Literal["top", "middle", "bottom"] | None = None
+    notes: Annotated[str, StringConstraints(max_length=1000)] | None = None
+
+
+class BrandKit(Body):
+    logo_reference: Annotated[str, StringConstraints(max_length=500)] | None = None
+    fonts: list[BrandFont] = Field(default_factory=list, max_length=20)
+    colors: list[BrandColor] = Field(default_factory=list, max_length=30)
+    caption_style: CaptionStyle = Field(default_factory=CaptionStyle)
+
+
+class WorkspaceCreate(Body):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    type: WorkspaceType
+    source_prefix: Annotated[str, StringConstraints(max_length=500)] | None = None
+    brand_kit: BrandKit = Field(default_factory=BrandKit)
+
+
+class WorkspaceUpdate(Body):
+    name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+        | None
+    ) = None
+    brand_kit: BrandKit | None = None
+
+
+class WorkspaceResponse(Row):
+    id: uuid.UUID
+    name: str
+    type: WorkspaceType
+    source_prefix: str | None
+    brand_kit: BrandKit
+
+
+class MembersUpdate(Body):
+    user_ids: list[uuid.UUID] = Field(max_length=200)
+
+
+class MembersResponse(BaseModel):
+    user_ids: list[uuid.UUID]
+
+
+# ------------------------------------------------------------- projects, shoots, looks
+
+
+class ProjectCreate(Body):
+    workspace_id: uuid.UUID
+    name: Name
+    production_mode: StudioProductionMode
+    notes: Note | None = None
+
+
+class ProjectUpdate(Body):
+    name: Name | None = None
+    production_mode: StudioProductionMode | None = None
+    status: StudioProjectStatus | None = None
+    notes: Note | None = None
+
+
+class ProjectResponse(Row):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    name: str
+    production_mode: StudioProductionMode
+    status: StudioProjectStatus
+    notes: str | None
+
+
+class LookItem(Body):
+    product_id: uuid.UUID | None = None
+    sku_label: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+        | None
+    ) = None
+
+    @model_validator(mode="after")
+    def _some(self) -> LookItem:
+        if self.product_id is None and self.sku_label is None:
+            raise ValueError("Give a product or a SKU")
+        return self
+
+
+class LookCreate(Body):
+    shoot_id: uuid.UUID
+    name: Name
+    items: list[LookItem] = Field(default_factory=list, max_length=30)
+    notes: Note | None = None
+
+
+class LookUpdate(Body):
+    name: Name | None = None
+    items: list[LookItem] | None = Field(default=None, max_length=30)
+    notes: Note | None = None
+
+
+class LookItemResponse(BaseModel):
+    product_id: uuid.UUID | None
+    product_name: str | None
+    sku_label: str | None
+
+
+class LookResponse(BaseModel):
+    id: uuid.UUID
+    shoot_id: uuid.UUID
+    name: str
+    notes: str | None
+    items: list[LookItemResponse]
+
+
+class ShootCreate(Body):
+    project_id: uuid.UUID
+    name: Name
+    shoot_date: date | None = None
+    notes: Note | None = None
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class ShootUpdate(Body):
+    name: Name | None = None
+    shoot_date: date | None = None
+    notes: Note | None = None
+    meta: dict[str, Any] | None = None
+
+
+class ShootResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID
+    name: str
+    shoot_date: date | None
+    notes: str | None
+    meta: dict[str, Any]
+    looks: list[LookResponse]
+
+
+# ------------------------------------------------------------------------------ assets
+
+
+class Provenance(Body):
+    """Where imported or AI media came from. Every field is optional."""
+
+    tool: Annotated[str, StringConstraints(max_length=200)] | None = None
+    provider: Annotated[str, StringConstraints(max_length=200)] | None = None
+    model: Annotated[str, StringConstraints(max_length=200)] | None = None
+    version: Annotated[str, StringConstraints(max_length=100)] | None = None
+    prompt: Annotated[str, StringConstraints(max_length=20_000)] | None = None
+    parameters: dict[str, Any] | None = None
+    rights: Annotated[str, StringConstraints(max_length=2000)] | None = None
+    disclosure: Annotated[str, StringConstraints(max_length=2000)] | None = None
+
+
+class EnrolRequest(Body):
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID | None = None
+    shoot_id: uuid.UUID | None = None
+    source_type: StudioSourceType = StudioSourceType.REAL
+    asset_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
+    # Files already placed under the originals root (the only way to add images and audio).
+    relative_paths: list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] = Field(
+        default_factory=list, max_length=200
+    )
+    slate_not_required: bool = False
+    provenance: Provenance | None = None
+    retention_date: date | None = None
+
+
+class EnrolResult(BaseModel):
+    reference: str
+    ok: bool
+    asset_id: uuid.UUID | None = None
+    queued: bool = False
+    error: str | None = None
+
+
+class FootageItem(BaseModel):
+    media_asset_id: uuid.UUID
+    title: str
+    relative_path: str
+    duration_seconds: float | None
+    file_size: int
+
+
+class AssetUpdate(Body):
+    project_id: uuid.UUID | None = None
+    shoot_id: uuid.UUID | None = None
+    source_type: StudioSourceType | None = None
+    provenance: Provenance | None = None
+    retention_date: date | None = None
+    recorded_at: datetime | None = None
+    notes: Note | None = None
+    reviewed: Literal[True] | None = None
+
+
+class IdentifyRequest(Body):
+    """Correct a clip without a readable slate."""
+
+    mode: Literal["manual", "not_required"]
+    shoot_id: uuid.UUID | None = None
+    look_id: uuid.UUID | None = None
+
+
+class JobResponse(Row):
+    status: StudioIngestJobStatus
+    stage: StudioIngestStage
+    attempt: int
+    max_attempts: int
+    error_code: str | None
+    error: str | None
+    stats: dict[str, Any]
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class AssetResponse(BaseModel):
+    id: uuid.UUID
+    media_asset_id: uuid.UUID
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID | None
+    shoot_id: uuid.UUID | None
+    title: str
+    relative_path: str | None
+    proxy_path: str | None
+    working_path: str | None
+    source_type: StudioSourceType
+    media_type: StudioMediaType
+    processing_status: StudioProcessingStatus
+    processing_error: str | None
+    identification: StudioIdentification
+    review_notes: list[str]
+    proxy_state: StudioProxyState
+    content_hash: str | None
+    fingerprint: str | None
+    file_size: int | None
+    working_size: int | None
+    width: int | None
+    height: int | None
+    duration_seconds: float | None
+    video_codec: str | None
+    audio_codec: str | None
+    fps_num: int | None
+    fps_den: int | None
+    frame_count: int | None
+    variable_frame_rate: bool
+    recorded_at: datetime | None
+    recorded_at_source: str | None
+    provenance: Provenance | None
+    retention_date: date | None
+    notes: str | None
+    reused: bool
+    preview_url: str | None
+    thumbnail_url: str | None
+    job: JobResponse | None
+    created_at: datetime
+
+
+class AssetPage(BaseModel):
+    items: list[AssetResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class TakeResponse(Row):
+    id: uuid.UUID
+    studio_asset_id: uuid.UUID
+    shoot_id: uuid.UUID
+    look_id: uuid.UUID | None
+    take_order: int
+    order_source: str
+    in_frame: int
+    out_frame: int
+    source_start_seconds: float
+    source_end_seconds: float
+    recorded_at: datetime | None
+    identification: StudioIdentification
+    notes: str | None
+
+
+class TakeCreate(Body):
+    studio_asset_id: uuid.UUID
+    shoot_id: uuid.UUID
+    look_id: uuid.UUID | None = None
+    in_frame: int | None = Field(default=None, ge=0)
+    out_frame: int | None = Field(default=None, ge=1)
+
+
+class TakeUpdate(Body):
+    shoot_id: uuid.UUID | None = None
+    look_id: uuid.UUID | None = None
+    take_order: int | None = Field(default=None, ge=1, le=10_000)
+    automatic_order: Literal[True] | None = None
+    in_frame: int | None = Field(default=None, ge=0)
+    out_frame: int | None = Field(default=None, ge=1)
+    notes: Note | None = None
+
+
+# ------------------------------------------------------------------------------- shots
+
+
+class ShotResponse(BaseModel):
+    id: uuid.UUID
+    studio_asset_id: uuid.UUID
+    media_asset_id: uuid.UUID
+    take_id: uuid.UUID | None
+    take_order: int | None
+    look_id: uuid.UUID | None
+    look_name: str | None
+    source_title: str
+    source_path: str | None
+    processing_status: StudioProcessingStatus
+    in_frame: int
+    out_frame: int
+    source_in_frame: int
+    source_out_frame: int
+    in_seconds: float
+    out_seconds: float
+    fps_num: int
+    fps_den: int
+    origin: StudioShotOrigin
+    is_slate: bool
+    label: str | None
+    notes: str | None
+    meta: dict[str, Any]
+    version: int
+    reused: bool
+    preview_url: str
+    thumbnail_url: str | None
+
+
+class ShotPage(BaseModel):
+    items: list[ShotResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class ShotUpdate(Body):
+    version: int
+    in_frame: int | None = Field(default=None, ge=0)
+    out_frame: int | None = Field(default=None, ge=1)
+    label: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = None
+    notes: Note | None = None
+    meta: dict[str, Any] | None = None
+    look_id: uuid.UUID | None = None
+
+
+class ShotCreate(Body):
+    studio_asset_id: uuid.UUID
+    in_frame: int = Field(ge=0)
+    out_frame: int = Field(ge=1)
+    label: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = None
+
+
+class ShotSplit(Body):
+    version: int
+    at_frame: int = Field(ge=1)
+
+
+class ShotMerge(Body):
+    version: int
+    with_id: uuid.UUID
+    with_version: int
+
+
+# ---------------------------------------------------------------- rights, reuse, baseline
+
+
+class RightsCreate(Body):
+    workspace_id: uuid.UUID
+    media_asset_id: uuid.UUID | None = None
+    subject_type: StudioRightsSubject
+    subject_label: Name
+    usage_scope: list[UsageScope] = Field(default_factory=list, max_length=10)
+    permissions: dict[str, Any] = Field(default_factory=dict)
+    allowed_workspace_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
+    starts_at: datetime | None = None
+    expires_at: datetime | None = None
+    restrictions: Note | None = None
+    retention_date: date | None = None
+
+
+class RightsUpdate(Body):
+    usage_scope: list[UsageScope] | None = Field(default=None, max_length=10)
+    permissions: dict[str, Any] | None = None
+    allowed_workspace_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
+    starts_at: datetime | None = None
+    expires_at: datetime | None = None
+    restrictions: Note | None = None
+    retention_date: date | None = None
+    revoked: bool | None = None
+
+
+class RightsResponse(Row):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    media_asset_id: uuid.UUID | None
+    subject_type: StudioRightsSubject
+    subject_label: str
+    usage_scope: list[str]
+    permissions: dict[str, Any]
+    allowed_workspace_ids: list[uuid.UUID]
+    starts_at: datetime | None
+    expires_at: datetime | None
+    restrictions: str | None
+    retention_date: date | None
+    revoked_at: datetime | None
+
+
+class ReuseRequest(Body):
+    project_id: uuid.UUID
+    media_asset_id: uuid.UUID
+    usage: UsageScope
+
+
+class ReuseDecision(BaseModel):
+    allowed: bool
+    reason: str
+    rights_id: uuid.UUID | None = None
+
+
+class ReuseResponse(Row):
+    id: uuid.UUID
+    project_id: uuid.UUID
+    media_asset_id: uuid.UUID
+    rights_id: uuid.UUID
+    usage: str
+
+
+class BaselineCreate(Body):
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID | None = None
+    title: Name
+    video_type: Literal[StudioProductionMode.MONTAGE, StudioProductionMode.DIALOGUE]
+    manual_editing_minutes: int = Field(ge=0, le=100_000)
+    final_duration_seconds: float = Field(gt=0, le=36_000)
+    source_clip_count: int = Field(ge=0, le=10_000)
+    revisions: int = Field(ge=0, le=1000)
+    production_cost: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] | None = None
+    recorded_on: date
+    notes: Note | None = None
+
+
+class BaselineResponse(Row):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID | None
+    title: str
+    video_type: StudioProductionMode
+    manual_editing_minutes: int
+    final_duration_seconds: float
+    source_clip_count: int
+    revisions: int
+    production_cost: Decimal | None
+    currency: str | None
+    recorded_on: date
+    notes: str | None

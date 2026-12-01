@@ -19,6 +19,7 @@ dependencies = [
   "cryptography>=44",
   "httpx>=0.28",
   "anthropic>=2.14.0",
+  "zxing-cpp>=3.2.0.post1",
 ]
 
 [dependency-groups]

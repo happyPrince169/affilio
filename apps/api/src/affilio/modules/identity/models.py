@@ -20,7 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from affilio.core.enums import AuditActorKind, MembershipRole, UserStatus
+from affilio.core.enums import AuditActorKind, MembershipRole, UserStatus, WorkspaceType
 from affilio.db.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from affilio.db.types import str_enum
 
@@ -75,6 +75,47 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<Organization slug={self.slug!r}>"
+
+
+class Workspace(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A production scope inside one organization (Studio F0): the shop itself or one client.
+
+    Not a tenant: sign-in, roles and billing stay with the organization. A client workspace is
+    closed to staff who were not granted it, and its footage is hidden from the ordinary media
+    library. `source_prefix` is the folder under the originals root that belongs to it.
+    """
+
+    __tablename__ = "workspaces"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "name"),
+        UniqueConstraint("organization_id", "source_prefix"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    type: Mapped[WorkspaceType] = mapped_column(
+        str_enum(WorkspaceType, "workspace_type"), nullable=False
+    )
+    source_prefix: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    brand_kit: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+
+
+class WorkspaceMember(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """Staff granted a client workspace (admins always have access)."""
+
+    __tablename__ = "workspace_members"
+    __table_args__ = (UniqueConstraint("workspace_id", "user_id"),)
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
 
 
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):

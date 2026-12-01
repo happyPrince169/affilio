@@ -56,6 +56,19 @@ EXPECTED_TABLES = {
     "integration_api_keys",
     "product_ingest_batches",
     "product_ingest_items",
+    "workspaces",
+    "workspace_members",
+    "studio_projects",
+    "studio_shoots",
+    "studio_looks",
+    "studio_look_products",
+    "studio_assets",
+    "studio_ingest_jobs",
+    "studio_takes",
+    "studio_shots",
+    "studio_asset_rights",
+    "studio_asset_reuses",
+    "studio_baselines",
 }
 
 pytestmark = pytest.mark.database

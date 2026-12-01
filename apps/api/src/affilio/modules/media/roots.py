@@ -27,6 +27,7 @@ ROOT_KEYS: dict[str, tuple[MediaRootKind, MediaRootAccess, str]] = {
     "uploads": (MediaRootKind.UPLOAD, MediaRootAccess.READ_WRITE, "AFFILIO uploads (finals)"),
     "thumbnails": (MediaRootKind.THUMBNAIL, MediaRootAccess.READ_WRITE, "Generated thumbnails"),
     "exports": (MediaRootKind.EXPORT, MediaRootAccess.READ_WRITE, "Publish-ready exports"),
+    "studio": (MediaRootKind.WORKING, MediaRootAccess.READ_WRITE, "Studio working copies"),
 }
 
 _MAX_RELATIVE_PATH = 1024
@@ -116,6 +117,7 @@ class MediaRootRegistry:
         uploads: Path | None = None,
         thumbnails: Path | None = None,
         exports: Path | None = None,
+        studio: Path | None = None,
     ) -> MediaRootRegistry:
         provided = {
             "originals": originals,
@@ -124,6 +126,7 @@ class MediaRootRegistry:
             "uploads": uploads,
             "thumbnails": thumbnails,
             "exports": exports,
+            "studio": studio,
         }
         bindings: dict[str, RootBinding] = {}
         for key, path in provided.items():
@@ -142,6 +145,7 @@ class MediaRootRegistry:
             uploads=settings.media_uploads_path,
             thumbnails=settings.media_thumbnails_path,
             exports=settings.media_exports_path,
+            studio=settings.media_studio_path,
         )
 
     def get(self, key: str) -> RootBinding | None:
@@ -193,8 +197,13 @@ class MediaRootRegistry:
     def exports(self) -> RootBinding | None:
         return self._bindings.get("exports")
 
+    @property
+    def studio(self) -> RootBinding | None:
+        return self._bindings.get("studio")
+
     def ensure_db_roots(self, session: Session, organization_id: uuid.UUID) -> dict[str, MediaRoot]:
-        """Make sure a `media_roots` row exists for every known key (configured or not)."""
+        """Make sure a `media_roots` row exists for every known key (configured or not), except
+        the optional Studio root."""
         existing = {
             root.key: root
             for root in session.scalars(
@@ -202,8 +211,8 @@ class MediaRootRegistry:
             )
         }
         for key, (kind, access, name) in ROOT_KEYS.items():
-            if key in existing:
-                continue
+            if key in existing or (key == "studio" and self.studio is None):
+                continue  # no Studio row until it is configured: older code can still run
             root = MediaRoot(
                 organization_id=organization_id,
                 key=key,

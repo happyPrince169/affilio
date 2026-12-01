@@ -13,6 +13,7 @@ from affilio.modules.procurement import models as procurement_models
 from affilio.modules.production import models as production_models
 from affilio.modules.products import models as products_models
 from affilio.modules.publishing import models as publishing_models
+from affilio.modules.studio import models as studio_models
 from affilio.modules.taxonomy import models as taxonomy_models
 
 __all__ = [
@@ -25,5 +26,6 @@ __all__ = [
     "production_models",
     "products_models",
     "publishing_models",
+    "studio_models",
     "taxonomy_models",
 ]

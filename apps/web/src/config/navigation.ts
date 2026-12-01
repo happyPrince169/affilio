@@ -70,6 +70,14 @@ export const mainNavigation: NavItem[] = [
     parent: "/content",
   },
   {
+    title: "Studio",
+    href: "/studio",
+    icon: FolderOpen,
+    description: "Raw footage as a searchable shot library.",
+    section: "hidden",
+    parent: "/content",
+  },
+  {
     title: "Publishing",
     href: "/distribution",
     icon: CalendarCheck,

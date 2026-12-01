@@ -60,6 +60,7 @@ from affilio.core.enums import (
 )
 from affilio.core.errors import AppError
 from affilio.core.redaction import Redactor
+from affilio.modules.identity import workspaces
 from affilio.modules.media import classification, facets
 from affilio.modules.media.fingerprint import full_hash, quick_fingerprint
 from affilio.modules.media.models import MediaAsset, MediaFileVariant, MediaRoot
@@ -269,6 +270,17 @@ def classify(
         return False
 
 
+def assign_workspace(ctx: IngestContext, asset: MediaAsset, relative_path: str) -> None:
+    """Footage in a workspace's folder belongs to that workspace from its first row (Studio
+    F0), so client footage is never listed in the ordinary library, not even between a scan
+    and its enrolment. Ownership is sticky: a later move never takes it away."""
+    if ctx.root.kind != MediaRootKind.ORIGINAL or asset.workspace_id is not None:
+        return
+    workspace = workspaces.workspace_for_path(ctx.session, ctx.organization_id, relative_path)
+    if workspace is not None:
+        asset.workspace_id = workspace.id
+
+
 def queue_thumbnail(asset: MediaAsset) -> None:
     """Thumbnail rule for an asset whose file is new, changed, moved or rediscovered: a
     supported file renders (again), an unsupported one is skipped. Classification-only
@@ -332,6 +344,7 @@ def register_new(
         # Derived from the first ingestion time only; never rewritten by later scans.
         production_period=facets.production_period_for(ctx.now),
     )
+    assign_workspace(ctx, asset, entry.relative_path)
     variant = MediaFileVariant(
         asset=asset,
         media_root_id=ctx.root.id,
@@ -471,6 +484,99 @@ def _reconcile_existing(
         probe_ok=probe_ok,
         classification_changed=classification_changed,
     )
+
+
+def register_import(
+    ctx: IngestContext, relative_path: str, *, probe: Mapping[str, Any] | None
+) -> MediaAsset:
+    """Register an image or audio file that was placed under the originals root (Studio F0).
+    Not footage: the scanner ignores it and the ordinary library never lists it. `probe` holds
+    asset columns measured by the caller. Same file again → the same asset. Never commits."""
+    entry = stat_entry(ctx.binding, relative_path)
+    fingerprint = fingerprint_entry(ctx, entry)
+    if fingerprint is None:
+        raise IngestFileError("File could not be read for fingerprinting")
+    variant = ctx.session.scalar(
+        select(MediaFileVariant)
+        .options(selectinload(MediaFileVariant.asset).selectinload(MediaAsset.variants))
+        .where(
+            MediaFileVariant.media_root_id == ctx.root.id,
+            MediaFileVariant.kind == MediaVariantKind.ORIGINAL,
+            MediaFileVariant.relative_path == entry.relative_path,
+        )
+    )
+    if variant is None:
+        asset = MediaAsset(
+            id=uuid.uuid4(),
+            organization_id=ctx.organization_id,
+            title=title_from_name(entry.path.name),
+            status=MediaAssetStatus.ACTIVE,
+            asset_kind=MediaAssetKind.IMPORT,
+            thumbnail_status=ThumbnailStatus.SKIPPED,
+            first_seen_at=ctx.now,
+            last_seen_at=ctx.now,
+        )
+        assign_workspace(ctx, asset, entry.relative_path)
+        variant = MediaFileVariant(
+            asset=asset,
+            media_root_id=ctx.root.id,
+            kind=MediaVariantKind.ORIGINAL,
+            file_size=entry.size,
+            modified_at=mtime_from_ns(entry.mtime_ns),
+        )
+        ctx.session.add(asset)
+    apply_location(variant, entry)
+    if variant.fingerprint not in (None, fingerprint):
+        variant.content_hash = None
+    variant.fingerprint = fingerprint
+    variant.last_seen_at = ctx.now
+    variant.asset.last_seen_at = ctx.now
+    for key, value in (probe or {}).items():
+        setattr(variant, key, value)
+        setattr(variant.asset, key, value)
+    ctx.session.flush()
+    return variant.asset
+
+
+def record_working_copy(
+    session: Session,
+    asset: MediaAsset,
+    root: MediaRoot,
+    *,
+    relative_path: str,
+    size: int,
+    modified_at: datetime,
+    fingerprint: str,
+    recipe_key: str,
+    probe: ProbeResult,
+    now: datetime,
+) -> MediaFileVariant:
+    """Create or refresh the Studio working-copy row of an asset (one per asset)."""
+    source = asset.variant(MediaVariantKind.ORIGINAL)
+    variant = asset.variant(MediaVariantKind.WORKING)
+    if variant is None:
+        variant = MediaFileVariant(asset=asset, kind=MediaVariantKind.WORKING)
+        session.add(variant)
+    path = PurePosixPath(relative_path)
+    variant.media_root_id = root.id
+    variant.relative_path = path.as_posix()
+    variant.file_name = path.name
+    variant.extension = path.suffix.lower()
+    variant.status = MediaVariantStatus.PRESENT
+    variant.missing_since = None
+    variant.file_size = size
+    variant.modified_at = modified_at
+    variant.fingerprint = fingerprint
+    variant.recipe_key = recipe_key
+    variant.last_seen_at = now
+    if source is not None:
+        variant.derived_from_variant_id = source.id
+        variant.source_fingerprint = source.fingerprint
+        variant.source_file_size = source.file_size
+        variant.source_modified_at = source.modified_at
+    apply_probe(variant, probe, now)
+    session.flush()
+    return variant
 
 
 def _apply_asset_fields(asset: MediaAsset, fields: Mapping[str, Any] | None) -> None:

@@ -4,6 +4,7 @@
 #   worker  – background scan/thumbnail worker
 #   publisher – Reels publisher worker (M3B.2A); reads only the finals mount
 #   exporter  – publish-ready export worker (E1); reads finals, writes only the exports mount
+#   studio  – Studio ingest worker (F0); reads originals/proxies, writes only the Studio mount
 #   migrate – apply migrations and exit
 #   <cmd>   – anything else is exec'd verbatim (e.g. `python -m affilio.scripts.media_scan`)
 set -eu
@@ -31,6 +32,9 @@ case "${1:-api}" in
     ;;
   exporter)
     exec python -m affilio.worker.exporter
+    ;;
+  studio)
+    exec python -m affilio.worker.studio
     ;;
   migrate)
     exec alembic upgrade head

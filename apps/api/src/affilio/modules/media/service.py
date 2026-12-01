@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import Select, and_, case, exists, func, or_, select
+from sqlalchemy import Select, and_, case, exists, func, or_, select, update
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from affilio.core.enums import (
@@ -23,6 +23,7 @@ from affilio.core.enums import (
     ThumbnailStatus,
 )
 from affilio.core.errors import AppError, NotFoundError
+from affilio.modules.identity import workspaces
 from affilio.modules.media import classification
 from affilio.modules.media.errors import (
     InvalidMediaPathError,
@@ -98,8 +99,10 @@ def root_statuses(
     rows = registry.ensure_db_roots(session, organization_id)
     statuses: list[MediaRootStatus] = []
     for key, (kind, access, name) in ROOT_KEYS.items():
-        row = rows[key]
         binding = registry.get(key)
+        if key == "studio" and binding is None:
+            continue  # Studio is optional: an installation without it shows no extra root
+        row = rows[key]
         availability = binding.availability() if binding else None
         statuses.append(
             MediaRootStatus(
@@ -479,7 +482,7 @@ def list_assets(
     base = (
         select(MediaAsset)
         .outerjoin(original, original.c.asset_id == MediaAsset.id)
-        .where(MediaAsset.organization_id == organization_id)
+        .where(MediaAsset.organization_id == organization_id, library_visible())
     )
     base = _apply_filters(base, filters, original, organization_id=organization_id, session=session)
 
@@ -516,6 +519,54 @@ def list_assets(
     )
 
 
+def library_visible():
+    """Condition for the ordinary (organization-wide) library: no client workspace footage and
+    no Studio imports. Studio scopes its own assets by workspace instead."""
+    return and_(
+        MediaAsset.asset_kind != MediaAssetKind.IMPORT,
+        or_(
+            MediaAsset.workspace_id.is_(None),
+            MediaAsset.workspace_id.not_in(workspaces.client_workspace_ids()),
+        ),
+    )
+
+
+def owned_by_prefix(
+    session: Session, organization_id: uuid.UUID, prefix: str
+) -> list[tuple[uuid.UUID, uuid.UUID | None]]:
+    """(asset, workspace) of every original under a folder of the originals root."""
+    rows = session.execute(
+        select(MediaAsset.id, MediaAsset.workspace_id)
+        .join(MediaFileVariant, MediaFileVariant.asset_id == MediaAsset.id)
+        .where(
+            MediaAsset.organization_id == organization_id,
+            MediaFileVariant.kind == MediaVariantKind.ORIGINAL,
+            MediaFileVariant.relative_path.startswith(f"{prefix}/", autoescape=True),
+        )
+    )
+    return [(row[0], row[1]) for row in rows]
+
+
+def set_workspace(
+    session: Session,
+    organization_id: uuid.UUID,
+    asset_ids: list[uuid.UUID],
+    workspace_id: uuid.UUID,
+) -> int:
+    """Give unowned assets to a workspace. Owned assets are never moved."""
+    done = session.execute(
+        update(MediaAsset)
+        .where(
+            MediaAsset.organization_id == organization_id,
+            MediaAsset.id.in_(asset_ids),
+            MediaAsset.workspace_id.is_(None),
+        )
+        .values(workspace_id=workspace_id)
+        .execution_options(synchronize_session="fetch")
+    )
+    return done.rowcount
+
+
 def get_asset(session: Session, organization_id: uuid.UUID, asset_id: uuid.UUID) -> MediaAsset:
     asset = session.scalar(
         select(MediaAsset)
@@ -525,7 +576,11 @@ def get_asset(session: Session, organization_id: uuid.UUID, asset_id: uuid.UUID)
                 MediaContentCategory.category
             ),
         )
-        .where(MediaAsset.organization_id == organization_id, MediaAsset.id == asset_id)
+        .where(
+            MediaAsset.organization_id == organization_id,
+            MediaAsset.id == asset_id,
+            library_visible(),
+        )
     )
     if asset is None:
         raise NotFoundError("Media asset not found")
@@ -755,7 +810,7 @@ def media_stats(session: Session, organization_id: uuid.UUID) -> MediaStats:
         )
         .select_from(MediaAsset)
         .outerjoin(original, original.c.asset_id == MediaAsset.id)
-        .where(MediaAsset.organization_id == organization_id)
+        .where(MediaAsset.organization_id == organization_id, library_visible())
     ).one()
     return MediaStats(
         total=row[0],

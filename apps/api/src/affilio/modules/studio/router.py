@@ -1,0 +1,589 @@
+"""Studio HTTP routes (F0). Everything is scoped by workspace in the service."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi.responses import FileResponse
+
+from affilio.api.deps import (
+    CurrentIdentity,
+    DbSession,
+    ForbiddenError,
+    Identity,
+    MediaRegistry,
+    RequireAdmin,
+    RequireEditor,
+    SettingsDep,
+)
+from affilio.core.audit import record_audit
+from affilio.core.enums import StudioProcessingStatus
+from affilio.modules.identity import workspaces
+from affilio.modules.identity.workspaces import Actor
+from affilio.modules.studio import schemas as s
+from affilio.modules.studio import service
+
+router = APIRouter(prefix="/studio", tags=["studio"])
+
+
+def actor_of(identity: Identity) -> Actor:
+    if identity.user is None:
+        raise ForbiddenError("Studio is for signed-in people")
+    return Actor(identity.organization.id, identity.user_id, identity.role)
+
+
+def get_actor(identity: CurrentIdentity) -> Actor:
+    return actor_of(identity)
+
+
+CurrentActor = Annotated[Actor, Depends(get_actor)]
+Page = Annotated[int, Query(ge=1)]
+PageSize = Annotated[int, Query(ge=1, le=service.MAX_PAGE_SIZE)]
+Search = Annotated[str | None, Query(max_length=120)]
+
+
+def _audit(session, identity: Identity, action: str, kind: str, row: Any, **data: Any) -> None:
+    record_audit(
+        session,
+        organization_id=identity.organization.id,
+        identity=identity,
+        action=f"studio.{action}",
+        entity_type=kind,
+        entity_id=row.id,
+        data={k: str(v) if isinstance(v, uuid.UUID) else v for k, v in data.items()} or None,
+    )
+
+
+def _prefix(settings) -> str:
+    return f"{settings.api_v1_prefix}/studio"
+
+
+@router.get("/status", response_model=s.StatusResponse)
+def read_status(_actor: CurrentActor, registry: MediaRegistry):
+    return s.StatusResponse(configured=registry.studio is not None)
+
+
+# -------------------------------------------------------------------------- workspaces
+
+
+@router.get("/workspaces", response_model=list[s.WorkspaceResponse])
+def list_workspaces(session: DbSession, actor: CurrentActor):
+    return workspaces.list_workspaces(session, actor)
+
+
+@router.post("/workspaces", response_model=s.WorkspaceResponse, status_code=status.HTTP_201_CREATED)
+def create_workspace(body: s.WorkspaceCreate, session: DbSession, identity: RequireAdmin):
+    row = service.create_workspace(session, actor_of(identity), body)
+    _audit(session, identity, "workspace_created", "workspace", row, type=row.type.value)
+    session.commit()
+    return row
+
+
+@router.patch("/workspaces/{workspace_id}", response_model=s.WorkspaceResponse)
+def update_workspace(
+    workspace_id: uuid.UUID, body: s.WorkspaceUpdate, session: DbSession, identity: RequireAdmin
+):
+    row = service.update_workspace(session, actor_of(identity), workspace_id, body)
+    _audit(session, identity, "workspace_updated", "workspace", row)
+    session.commit()
+    return row
+
+
+@router.get("/workspaces/{workspace_id}/members", response_model=s.MembersResponse)
+def read_members(workspace_id: uuid.UUID, session: DbSession, identity: RequireAdmin):
+    row = workspaces.get_workspace(session, actor_of(identity), workspace_id)
+    return s.MembersResponse(user_ids=workspaces.member_ids(session, row))
+
+
+@router.put("/workspaces/{workspace_id}/members", response_model=s.MembersResponse)
+def set_members(
+    workspace_id: uuid.UUID, body: s.MembersUpdate, session: DbSession, identity: RequireAdmin
+):
+    row = workspaces.get_workspace(session, actor_of(identity), workspace_id)
+    ids = workspaces.set_members(session, row, body.user_ids)
+    _audit(session, identity, "workspace_members", "workspace", row, user_ids=[str(i) for i in ids])
+    session.commit()
+    return s.MembersResponse(user_ids=ids)
+
+
+# ------------------------------------------------------------- projects, shoots, looks
+
+
+@router.get("/projects", response_model=list[s.ProjectResponse])
+def list_projects(workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor):
+    return service.list_projects(session, actor, workspace_id)
+
+
+@router.post("/projects", response_model=s.ProjectResponse, status_code=status.HTTP_201_CREATED)
+def create_project(body: s.ProjectCreate, session: DbSession, identity: RequireEditor):
+    row = service.create_project(session, actor_of(identity), body)
+    _audit(session, identity, "project_created", "studio_project", row)
+    session.commit()
+    return row
+
+
+@router.patch("/projects/{project_id}", response_model=s.ProjectResponse)
+def update_project(
+    project_id: uuid.UUID, body: s.ProjectUpdate, session: DbSession, identity: RequireEditor
+):
+    row = service.update_project(session, actor_of(identity), project_id, body)
+    _audit(session, identity, "project_updated", "studio_project", row)
+    session.commit()
+    return row
+
+
+@router.get("/shoots", response_model=list[s.ShootResponse])
+def list_shoots(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    project_id: uuid.UUID | None = None,
+):
+    return [
+        service.shoot_response(row)
+        for row in service.list_shoots(session, actor, workspace_id, project_id)
+    ]
+
+
+@router.post("/shoots", response_model=s.ShootResponse, status_code=status.HTTP_201_CREATED)
+def create_shoot(body: s.ShootCreate, session: DbSession, identity: RequireEditor):
+    row = service.create_shoot(session, actor_of(identity), body)
+    _audit(session, identity, "shoot_created", "studio_shoot", row)
+    session.commit()
+    return service.shoot_response(row)
+
+
+@router.patch("/shoots/{shoot_id}", response_model=s.ShootResponse)
+def update_shoot(
+    shoot_id: uuid.UUID, body: s.ShootUpdate, session: DbSession, identity: RequireEditor
+):
+    row = service.update_shoot(session, actor_of(identity), shoot_id, body)
+    _audit(session, identity, "shoot_updated", "studio_shoot", row)
+    session.commit()
+    return service.shoot_response(row)
+
+
+@router.get("/shoots/{shoot_id}/slate.svg", summary="Printable QR slate")
+def read_slate(
+    shoot_id: uuid.UUID, session: DbSession, actor: CurrentActor, look_id: uuid.UUID | None = None
+) -> Response:
+    payload, svg = service.slate_for(session, actor, shoot_id, look_id)
+    return Response(
+        svg,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "private, no-store", "X-Slate-Payload": payload},
+    )
+
+
+@router.post("/looks", response_model=s.LookResponse, status_code=status.HTTP_201_CREATED)
+def create_look(body: s.LookCreate, session: DbSession, identity: RequireEditor):
+    row = service.create_look(session, actor_of(identity), body)
+    _audit(session, identity, "look_created", "studio_look", row, items=len(body.items))
+    session.commit()
+    return service.look_response(row)
+
+
+@router.patch("/looks/{look_id}", response_model=s.LookResponse)
+def update_look(
+    look_id: uuid.UUID, body: s.LookUpdate, session: DbSession, identity: RequireEditor
+):
+    row = service.update_look(session, actor_of(identity), look_id, body)
+    _audit(session, identity, "look_updated", "studio_look", row)
+    session.commit()
+    return service.look_response(row)
+
+
+# ------------------------------------------------------------------------------ assets
+
+
+@router.get("/footage", response_model=list[s.FootageItem], summary="Footage not yet in Studio")
+def list_footage(
+    workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor, q: Search = None
+):
+    return service.unenrolled_footage(session, actor, workspace_id, q)
+
+
+@router.post("/assets/enrol", response_model=list[s.EnrolResult], summary="Add files to Studio")
+def enrol(
+    body: s.EnrolRequest,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+    registry: MediaRegistry,
+):
+    results = service.enrol(session, actor_of(identity), body, settings=settings, registry=registry)
+    record_audit(
+        session,
+        organization_id=identity.organization.id,
+        identity=identity,
+        action="studio.assets_enrolled",
+        entity_type="workspace",
+        entity_id=body.workspace_id,
+        data={"ok": sum(r.ok for r in results), "refused": sum(not r.ok for r in results)},
+    )
+    session.commit()
+    return results
+
+
+@router.get("/assets", response_model=s.AssetPage)
+def list_assets(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    settings: SettingsDep,
+    project_id: uuid.UUID | None = None,
+    shoot_id: uuid.UUID | None = None,
+    status_filter: Annotated[StudioProcessingStatus | None, Query(alias="status")] = None,
+    q: Search = None,
+    page: Page = 1,
+    page_size: PageSize = 50,
+):
+    items, total = service.list_assets(
+        session,
+        actor,
+        service.AssetFilters(workspace_id, project_id, shoot_id, status_filter, q, page, page_size),
+    )
+    return s.AssetPage(
+        items=[
+            service.asset_response(
+                a, prefix=_prefix(settings), reused=a.workspace_id != workspace_id
+            )
+            for a in items
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/assets/{asset_id}", response_model=s.AssetResponse)
+def read_asset(asset_id: uuid.UUID, session: DbSession, actor: CurrentActor, settings: SettingsDep):
+    asset, reused = service.readable_asset(session, actor, asset_id)
+    return service.asset_response(asset, prefix=_prefix(settings), reused=reused)
+
+
+def _saved_asset(session, identity: Identity, settings, asset_id: uuid.UUID) -> s.AssetResponse:
+    session.commit()
+    session.expire_all()
+    asset, reused = service.readable_asset(session, actor_of(identity), asset_id)
+    return service.asset_response(asset, prefix=_prefix(settings), reused=reused)
+
+
+@router.patch("/assets/{asset_id}", response_model=s.AssetResponse)
+def update_asset(
+    asset_id: uuid.UUID,
+    body: s.AssetUpdate,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+):
+    row = service.update_asset(session, actor_of(identity), asset_id, body)
+    _audit(
+        session,
+        identity,
+        "asset_updated",
+        "studio_asset",
+        row,
+        fields=sorted(body.model_fields_set),
+    )
+    return _saved_asset(session, identity, settings, asset_id)
+
+
+@router.post("/assets/{asset_id}/retry", response_model=s.AssetResponse)
+def retry_asset(
+    asset_id: uuid.UUID,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+    restart: bool = False,
+):
+    row = service.retry(session, actor_of(identity), asset_id, settings=settings, restart=restart)
+    _audit(session, identity, "asset_retried", "studio_asset", row, restart=restart)
+    return _saved_asset(session, identity, settings, asset_id)
+
+
+@router.post("/assets/{asset_id}/identify", response_model=s.AssetResponse)
+def identify_asset(
+    asset_id: uuid.UUID,
+    body: s.IdentifyRequest,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+):
+    row = service.identify(session, actor_of(identity), asset_id, body)
+    _audit(session, identity, "asset_identified", "studio_asset", row, mode=body.mode)
+    return _saved_asset(session, identity, settings, asset_id)
+
+
+@router.get("/assets/{asset_id}/preview", response_class=FileResponse)
+def stream_preview(
+    asset_id: uuid.UUID, session: DbSession, actor: CurrentActor, registry: MediaRegistry
+) -> Response:
+    path, media_type = service.preview_path(session, actor, asset_id, registry)
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/assets/{asset_id}/thumbnail", response_class=FileResponse)
+def read_thumbnail(
+    asset_id: uuid.UUID, session: DbSession, actor: CurrentActor, registry: MediaRegistry
+) -> Response:
+    return FileResponse(
+        service.thumbnail_path(session, actor, asset_id, registry),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+# ------------------------------------------------------------------------------- takes
+
+
+@router.get("/takes", response_model=list[s.TakeResponse])
+def list_takes(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    shoot_id: uuid.UUID | None = None,
+    look_id: uuid.UUID | None = None,
+    studio_asset_id: uuid.UUID | None = None,
+):
+    return service.list_takes(
+        session,
+        actor,
+        workspace_id,
+        shoot_id=shoot_id,
+        look_id=look_id,
+        studio_asset_id=studio_asset_id,
+    )
+
+
+@router.post("/takes", response_model=s.TakeResponse, status_code=status.HTTP_201_CREATED)
+def create_take(body: s.TakeCreate, session: DbSession, identity: RequireEditor):
+    row = service.create_take(session, actor_of(identity), body)
+    _audit(session, identity, "take_created", "studio_take", row)
+    session.commit()
+    return row
+
+
+@router.patch("/takes/{take_id}", response_model=s.TakeResponse)
+def update_take(
+    take_id: uuid.UUID, body: s.TakeUpdate, session: DbSession, identity: RequireEditor
+):
+    row = service.update_take(session, actor_of(identity), take_id, body)
+    _audit(
+        session, identity, "take_updated", "studio_take", row, fields=sorted(body.model_fields_set)
+    )
+    session.commit()
+    return row
+
+
+@router.delete("/takes/{take_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_take(take_id: uuid.UUID, session: DbSession, identity: RequireEditor) -> None:
+    service.delete_take(session, actor_of(identity), take_id)
+    record_audit(
+        session,
+        organization_id=identity.organization.id,
+        identity=identity,
+        action="studio.take_deleted",
+        entity_type="studio_take",
+        entity_id=take_id,
+    )
+    session.commit()
+
+
+# ------------------------------------------------------------------------------- shots
+
+
+@router.get("/shots", response_model=s.ShotPage, summary="Search the shot library")
+def list_shots(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    settings: SettingsDep,
+    project_id: uuid.UUID | None = None,
+    shoot_id: uuid.UUID | None = None,
+    look_id: uuid.UUID | None = None,
+    take_id: uuid.UUID | None = None,
+    studio_asset_id: uuid.UUID | None = None,
+    status_filter: Annotated[StudioProcessingStatus | None, Query(alias="status")] = None,
+    q: Search = None,
+    include_slates: bool = False,
+    page: Page = 1,
+    page_size: PageSize = 50,
+):
+    items, total = service.list_shots(
+        session,
+        actor,
+        service.ShotFilters(
+            workspace_id=workspace_id,
+            project_id=project_id,
+            shoot_id=shoot_id,
+            look_id=look_id,
+            take_id=take_id,
+            studio_asset_id=studio_asset_id,
+            status=status_filter,
+            q=q,
+            include_slates=include_slates,
+            page=page,
+            page_size=page_size,
+        ),
+    )
+    return s.ShotPage(
+        items=[
+            service.shot_response(i, prefix=_prefix(settings), workspace_id=workspace_id)
+            for i in items
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+def _shot(shot, settings) -> s.ShotResponse:
+    return service.shot_response(shot, prefix=_prefix(settings), workspace_id=shot.workspace_id)
+
+
+@router.post("/shots", response_model=s.ShotResponse, status_code=status.HTTP_201_CREATED)
+def create_shot(
+    body: s.ShotCreate, session: DbSession, identity: RequireEditor, settings: SettingsDep
+):
+    row = service.create_shot(session, actor_of(identity), body)
+    _audit(session, identity, "shot_created", "studio_shot", row)
+    session.commit()
+    return _shot(row, settings)
+
+
+@router.patch("/shots/{shot_id}", response_model=s.ShotResponse)
+def update_shot(
+    shot_id: uuid.UUID,
+    body: s.ShotUpdate,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+):
+    row = service.update_shot(session, actor_of(identity), shot_id, body)
+    _audit(
+        session, identity, "shot_updated", "studio_shot", row, fields=sorted(body.model_fields_set)
+    )
+    session.commit()
+    session.refresh(row)
+    return _shot(row, settings)
+
+
+@router.post("/shots/{shot_id}/split", response_model=list[s.ShotResponse])
+def split_shot(
+    shot_id: uuid.UUID,
+    body: s.ShotSplit,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+):
+    rows = service.split_shot(session, actor_of(identity), shot_id, body)
+    _audit(session, identity, "shot_split", "studio_shot", rows[0], at_frame=body.at_frame)
+    session.commit()
+    return [_shot(row, settings) for row in rows]
+
+
+@router.post("/shots/{shot_id}/merge", response_model=s.ShotResponse)
+def merge_shots(
+    shot_id: uuid.UUID,
+    body: s.ShotMerge,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+):
+    row = service.merge_shots(session, actor_of(identity), shot_id, body)
+    _audit(session, identity, "shot_merged", "studio_shot", row, with_id=body.with_id)
+    session.commit()
+    return _shot(row, settings)
+
+
+@router.delete("/shots/{shot_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_shot(
+    shot_id: uuid.UUID, version: int, session: DbSession, identity: RequireEditor
+) -> None:
+    service.delete_shot(session, actor_of(identity), shot_id, version)
+    record_audit(
+        session,
+        organization_id=identity.organization.id,
+        identity=identity,
+        action="studio.shot_deleted",
+        entity_type="studio_shot",
+        entity_id=shot_id,
+    )
+    session.commit()
+
+
+# ---------------------------------------------------------------- rights, reuse, baseline
+
+
+@router.get("/rights", response_model=list[s.RightsResponse])
+def list_rights(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    media_asset_id: uuid.UUID | None = None,
+):
+    return service.list_rights(session, actor, workspace_id, media_asset_id)
+
+
+@router.post("/rights", response_model=s.RightsResponse, status_code=status.HTTP_201_CREATED)
+def create_rights(body: s.RightsCreate, session: DbSession, identity: RequireAdmin):
+    row = service.create_rights(session, actor_of(identity), body)
+    _audit(session, identity, "rights_created", "studio_rights", row)
+    session.commit()
+    return row
+
+
+@router.patch("/rights/{rights_id}", response_model=s.RightsResponse)
+def update_rights(
+    rights_id: uuid.UUID, body: s.RightsUpdate, session: DbSession, identity: RequireAdmin
+):
+    row = service.update_rights(session, actor_of(identity), rights_id, body)
+    _audit(
+        session,
+        identity,
+        "rights_updated",
+        "studio_rights",
+        row,
+        fields=sorted(body.model_fields_set),
+    )
+    session.commit()
+    return row
+
+
+@router.post("/reuse/check", response_model=s.ReuseDecision, summary="May this asset be reused?")
+def check_reuse(body: s.ReuseRequest, session: DbSession, actor: CurrentActor):
+    return service.check_reuse(session, actor, body)
+
+
+@router.post("/reuse", response_model=s.ReuseResponse, status_code=status.HTTP_201_CREATED)
+def create_reuse(body: s.ReuseRequest, session: DbSession, identity: RequireEditor):
+    row = service.create_reuse(session, actor_of(identity), body)
+    _audit(
+        session, identity, "asset_reused", "studio_reuse", row, media_asset_id=body.media_asset_id
+    )
+    session.commit()
+    return row
+
+
+@router.get("/baselines", response_model=list[s.BaselineResponse])
+def list_baselines(workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor):
+    return service.list_baselines(session, actor, workspace_id)
+
+
+@router.post("/baselines", response_model=s.BaselineResponse, status_code=status.HTTP_201_CREATED)
+def create_baseline(body: s.BaselineCreate, session: DbSession, identity: RequireEditor):
+    row = service.create_baseline(session, actor_of(identity), body)
+    _audit(session, identity, "baseline_created", "studio_baseline", row)
+    session.commit()
+    return row

@@ -114,6 +114,11 @@ class MediaAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     organization_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
     )
+    # Studio workspace that owns the footage (F0). NULL: ordinary organization footage. Set
+    # once (never moved between workspaces); client workspaces are hidden from the library.
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id"), nullable=True, index=True
+    )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[MediaAssetStatus] = mapped_column(
         str_enum(MediaAssetStatus, "media_asset_status"),

@@ -21,7 +21,7 @@ mounts them in order; `DOMAIN_MODULES` is also what `/api/v1/system/info` report
 Modules are ordered. A module may depend on modules **to its left**, never to its right.
 
 ```
-identity → accounts → media → products → procurement → production → content → publishing → analytics → agents
+identity → accounts → media → products → procurement → production → studio → content → publishing → analytics → agents
 ```
 
 | Module       | Owns                                                        | May depend on                     | Milestone |
@@ -32,6 +32,7 @@ identity → accounts → media → products → procurement → production → 
 | `products`   | product catalog, research lifecycle, product↔media mapping  | identity, media                   | **M2 ✓** |
 | `procurement`| purchase requests, orders, items, receiving                 | identity, products                | **M2B ✓** |
 | `production` | filming/editing jobs, optional product + media associations | identity, media, products, procurement | **M2B ✓** |
+| `studio`     | raw footage library: projects, shoots, looks, ingest, takes, shots, rights | identity, media, products, production | **F0 ✓ (not deployed)** |
 | `content`    | platform-agnostic content items, variants, calendar states  | identity, accounts, media, products, production | M3 |
 | `publishing` | official platform clients, publish jobs, manual checklists  | identity, accounts, content       | M3        |
 | `analytics`  | performance imports, attribution, commission reporting      | identity, accounts, content, products | M4    |

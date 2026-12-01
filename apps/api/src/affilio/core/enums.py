@@ -47,6 +47,7 @@ class MediaRootKind(StrEnum):
     UPLOAD = "upload"  # read-write, application-managed: finals delivered through AFFILIO
     THUMBNAIL = "thumbnail"  # read-write: AFFILIO-generated thumbnails
     EXPORT = "export"  # read-write: future publish-ready H.264/AAC exports
+    WORKING = "working"  # read-write: Studio CFR working copies (F0)
 
 
 class MediaRootAccess(StrEnum):
@@ -66,11 +67,13 @@ class MediaVariantKind(StrEnum):
     FINAL = "final"
     THUMBNAIL = "thumbnail"
     EXPORT = "export"
+    WORKING = "working"  # Studio CFR working copy of footage (F0)
 
 
 class MediaAssetKind(StrEnum):
     FOOTAGE = "footage"  # indexed from the originals root
     FINAL = "final"  # indexed from the finals root (edited, ready for review)
+    IMPORT = "import"  # Studio import (image/audio); never scanned, never in the library
 
 
 class HandoffStatus(StrEnum):
@@ -471,3 +474,90 @@ class CaptionSource(StrEnum):
     PENDING_AI = "pending_ai"
     AI = "ai"
     HUMAN = "human"
+
+
+# ---------------------------------------------------------------- AFFILIO Studio (F0)
+
+
+class WorkspaceType(StrEnum):
+    INTERNAL = "internal"
+    CLIENT = "client"
+
+
+class StudioProductionMode(StrEnum):
+    MONTAGE = "montage"
+    DIALOGUE = "dialogue"
+    MIXED = "mixed"
+
+
+class StudioProjectStatus(StrEnum):
+    PLANNED = "planned"
+    ACTIVE = "active"
+    COMPLETED = "completed"
+    ARCHIVED = "archived"
+
+
+class StudioSourceType(StrEnum):
+    REAL = "real"
+    AI_GENERATED = "ai_generated"
+    IMPORTED = "imported"
+
+
+class StudioMediaType(StrEnum):
+    VIDEO = "video"
+    IMAGE = "image"
+    AUDIO = "audio"
+
+
+class StudioProcessingStatus(StrEnum):
+    QUEUED = "queued"
+    PROCESSING = "processing"
+    NEEDS_REVIEW = "needs_review"  # ingested, but no slate identified its takes
+    READY = "ready"
+    FAILED = "failed"
+
+
+class StudioIngestStage(StrEnum):
+    """Last completed stage; a resumed job continues after it."""
+
+    QUEUED = "queued"
+    FINGERPRINTED = "fingerprinted"
+    ANALYZED = "analyzed"
+    WORKING_COPY = "working_copy"
+    SHOTS = "shots"
+    DONE = "done"
+
+
+class StudioIngestJobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class StudioProxyState(StrEnum):
+    UNKNOWN = "unknown"
+    MISSING = "missing"  # the external proxy worker has not delivered one yet
+    MATCHED = "matched"  # same length as the source: frames map 1:1
+    MISMATCH = "mismatch"
+
+
+class StudioIdentification(StrEnum):
+    UNIDENTIFIED = "unidentified"
+    QR = "qr"
+    MANUAL = "manual"
+    NOT_REQUIRED = "not_required"
+
+
+class StudioShotOrigin(StrEnum):
+    AUTO = "auto"
+    MANUAL = "manual"
+
+
+class StudioRightsSubject(StrEnum):
+    FOOTAGE = "footage"
+    ACTOR = "actor"
+    MUSIC = "music"
+    FONT = "font"
+    LOGO = "logo"
+    OTHER = "other"

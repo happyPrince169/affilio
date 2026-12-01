@@ -19,17 +19,25 @@ export const MEDIA_ROOT_KINDS = [
   "upload",
   "thumbnail",
   "export",
+  "working",
 ] as const;
 export type MediaRootKind = (typeof MEDIA_ROOT_KINDS)[number];
 
 export const MEDIA_ASSET_STATUSES = ["active", "missing", "unsupported"] as const;
 export type MediaAssetStatus = (typeof MEDIA_ASSET_STATUSES)[number];
 
-export const MEDIA_VARIANT_KINDS = ["original", "proxy", "final", "thumbnail", "export"] as const;
+export const MEDIA_VARIANT_KINDS = [
+  "original",
+  "proxy",
+  "final",
+  "thumbnail",
+  "export",
+  "working",
+] as const;
 export type MediaVariantKind = (typeof MEDIA_VARIANT_KINDS)[number];
 
 export type MediaVariantStatus = "present" | "missing";
-export const MEDIA_ASSET_KINDS = ["footage", "final"] as const;
+export const MEDIA_ASSET_KINDS = ["footage", "final"] as const; // Studio imports are never listed
 export type MediaAssetKind = (typeof MEDIA_ASSET_KINDS)[number];
 export const HANDOFF_STATUSES = ["pending_review", "approved", "rejected"] as const;
 export type HandoffStatus = (typeof HANDOFF_STATUSES)[number];

@@ -415,3 +415,14 @@ def stats(session: Session, organization_id: uuid.UUID) -> ProductionStats:
     return ProductionStats(
         by_status=by_status, by_editing_status=by_editing, upcoming=upcoming, overdue=overdue
     )
+
+
+def linked_media_ids(session: Session, asset_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """Which of these media assets are linked to a production job."""
+    return set(
+        session.scalars(
+            select(ProductionJobMedia.media_asset_id).where(
+                ProductionJobMedia.media_asset_id.in_(asset_ids)
+            )
+        )
+    )

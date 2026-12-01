@@ -21,6 +21,7 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "products",
     "procurement",
     "production",
+    "studio",
     "content",
     "publishing",
     "routing",

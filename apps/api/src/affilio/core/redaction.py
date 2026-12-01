@@ -97,6 +97,7 @@ _ROOT_SETTINGS = (
     ("finals", "media_finals_path"),
     ("thumbnails", "media_thumbnails_path"),
     ("exports", "media_exports_path"),
+    ("studio", "media_studio_path"),
 )
 
 

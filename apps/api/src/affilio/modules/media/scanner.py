@@ -263,6 +263,9 @@ class MediaScanner:
             .where(
                 MediaFileVariant.media_root_id == ctx.root.id,
                 MediaFileVariant.kind == ctx.main_kind,
+                # Studio imports (images, audio) are not video files: the walk never sees them
+                # and must not report them missing.
+                MediaFileVariant.asset.has(MediaAsset.asset_kind != MediaAssetKind.IMPORT),
             )
         )
         return {variant.relative_path: variant for variant in self.session.scalars(stmt)}
@@ -403,6 +406,7 @@ class MediaScanner:
                 variant.last_seen_at = ctx.now
                 variant.asset.last_seen_at = ctx.now
                 variant.asset.title = ingest.title_from_name(entry.path.name)
+                ingest.assign_workspace(self._ingest(ctx), variant.asset, entry.relative_path)
                 ctx.stats.moved += 1
                 ctx.touched_assets[variant.asset.id] = variant.asset
                 self._classify(ctx, variant.asset, entry.relative_path)
@@ -442,9 +446,13 @@ class MediaScanner:
                 MediaFileVariant.fingerprint.is_not(None),
             )
         )
-        groups: dict[tuple[int, str], list[MediaFileVariant]] = defaultdict(list)
+        # Duplicates are looked for inside one workspace only: a link to another workspace's
+        # asset would disclose it (Studio F0).
+        groups: dict[tuple, list[MediaFileVariant]] = defaultdict(list)
         for variant in self.session.scalars(stmt):
-            groups[(variant.file_size, variant.fingerprint or "")].append(variant)
+            groups[
+                (variant.asset.workspace_id, variant.file_size, variant.fingerprint or "")
+            ].append(variant)
 
         duplicates = 0
         for members in groups.values():

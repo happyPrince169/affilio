@@ -556,3 +556,40 @@ R1.1 (`docs/milestones/R1-autopilot.md`). `social_accounts` gains `autopilot_ena
 CHECK `NOT auto_approve OR autopilot_enabled`. `publication_jobs` gains `planned_by` (NULL or
 `autopilot`) and `planned_for` (date) with a partial index on (social_account_id, planned_for).
 Existing rows: autopilot off, planning fields NULL. The downgrade drops all of them.
+
+## Studio foundation (migration `0028_studio_foundation`)
+
+F0 (`docs/milestones/R3.1-studio-foundation.md`, ADR 0017). Additive.
+
+```
+workspaces           organization_id, name UNIQUE, type internal|client, source_prefix UNIQUE NULL,
+                     brand_kit JSONB                                          (owned by identity)
+workspace_members    workspace_id, user_id
+media_assets         + workspace_id NULL                 -- NULL: ordinary footage; set once
+media_roots.kind, media_file_variants.kind  + working
+media_assets.asset_kind                     + import     -- image/audio, never in the library
+
+studio_projects      workspace_id, name, production_mode montage|dialogue|mixed, status, notes
+studio_shoots        workspace_id, project_id, name, shoot_date, notes, meta
+studio_looks         workspace_id, shoot_id, name, notes
+studio_look_products look_id, product_id NULL, sku_label NULL, position      -- several SKUs
+studio_assets        media_asset_id UNIQUE, workspace_id, project_id, shoot_id, source_type
+                     real|ai_generated|imported, media_type, provenance, retention_date,
+                     processing_status, processing_error, identification, review_notes,
+                     recorded_at(+source), content_hash, analysis, frame_map, fps, frame_count,
+                     proxy_state, notes
+studio_ingest_jobs   studio_asset_id UNIQUE, status, stage, attempt, heartbeat, source, stats
+studio_takes         studio_asset_id, shoot_id, look_id NULL, take_order, order_source,
+                     in/out_frame, source seconds, identification, slate_payload
+studio_shots         studio_asset_id, take_id NULL, look_id NULL, in/out_frame,
+                     source_in/out_frame, seconds, origin auto|manual, is_slate, label, notes,
+                     meta, version
+studio_asset_rights  workspace_id, media_asset_id NULL, subject, usage_scope, permissions,
+                     allowed_workspace_ids, starts/expires_at, restrictions, revoked_at
+studio_asset_reuses  project_id + media_asset_id UNIQUE, workspace_id (borrower), rights_id, usage
+studio_baselines     video_type, manual_editing_minutes, final_duration_seconds,
+                     source_clip_count, revisions, production_cost, currency, recorded_on
+```
+
+The downgrade drops these tables and the rows only Studio wrote (working copies, imports); files
+stay. It also forgets workspace ownership, so client footage becomes visible in the library.

@@ -1,0 +1,275 @@
+/** AFFILIO Studio (F0). Mirrors apps/api/src/affilio/modules/studio/schemas.py. */
+
+export type WorkspaceType = "internal" | "client";
+export type StudioProductionMode = "montage" | "dialogue" | "mixed";
+export type StudioProjectStatus = "planned" | "active" | "completed" | "archived";
+export type StudioSourceType = "real" | "ai_generated" | "imported";
+export type StudioMediaType = "video" | "image" | "audio";
+export const STUDIO_PROCESSING_STATUSES = [
+  "queued",
+  "processing",
+  "needs_review",
+  "ready",
+  "failed",
+] as const;
+export type StudioProcessingStatus = (typeof STUDIO_PROCESSING_STATUSES)[number];
+export type StudioProxyState = "unknown" | "missing" | "matched" | "mismatch";
+export type StudioIdentification = "unidentified" | "qr" | "manual" | "not_required";
+export const STUDIO_RIGHTS_SUBJECTS = [
+  "footage",
+  "actor",
+  "music",
+  "font",
+  "logo",
+  "other",
+] as const;
+export type StudioRightsSubject = (typeof STUDIO_RIGHTS_SUBJECTS)[number];
+export const STUDIO_USAGE_SCOPES = [
+  "internal",
+  "organic_social",
+  "paid_ads",
+  "website",
+  "client_delivery",
+  "any",
+] as const;
+export type StudioUsageScope = (typeof STUDIO_USAGE_SCOPES)[number];
+
+export interface StudioBrandKit {
+  logo_reference: string | null;
+  fonts: { name: string; reference: string | null; license_note: string | null }[];
+  colors: { name: string; hex: string }[];
+  caption_style: {
+    font: string | null;
+    size: number | null;
+    color: string | null;
+    background: string | null;
+    position: "top" | "middle" | "bottom" | null;
+    notes: string | null;
+  };
+}
+
+export interface StudioWorkspace {
+  id: string;
+  name: string;
+  type: WorkspaceType;
+  source_prefix: string | null;
+  brand_kit: StudioBrandKit;
+}
+
+export interface StudioProject {
+  id: string;
+  workspace_id: string;
+  name: string;
+  production_mode: StudioProductionMode;
+  status: StudioProjectStatus;
+  notes: string | null;
+}
+
+export interface StudioLookItem {
+  product_id: string | null;
+  product_name: string | null;
+  sku_label: string | null;
+}
+
+export interface StudioLook {
+  id: string;
+  shoot_id: string;
+  name: string;
+  notes: string | null;
+  items: StudioLookItem[];
+}
+
+export interface StudioShoot {
+  id: string;
+  workspace_id: string;
+  project_id: string;
+  name: string;
+  shoot_date: string | null;
+  notes: string | null;
+  meta: Record<string, unknown>;
+  looks: StudioLook[];
+}
+
+export interface StudioProvenance {
+  tool?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  version?: string | null;
+  prompt?: string | null;
+  parameters?: Record<string, unknown> | null;
+  rights?: string | null;
+  disclosure?: string | null;
+}
+
+export interface StudioFootageItem {
+  media_asset_id: string;
+  title: string;
+  relative_path: string;
+  duration_seconds: number | null;
+  file_size: number;
+}
+
+export interface StudioEnrolRequest {
+  workspace_id: string;
+  project_id?: string | null;
+  shoot_id?: string | null;
+  source_type?: StudioSourceType;
+  asset_ids?: string[];
+  relative_paths?: string[];
+  slate_not_required?: boolean;
+  provenance?: StudioProvenance | null;
+  retention_date?: string | null;
+}
+
+export interface StudioEnrolResult {
+  reference: string;
+  ok: boolean;
+  asset_id: string | null;
+  queued: boolean;
+  error: string | null;
+}
+
+export interface StudioJob {
+  status: "queued" | "running" | "succeeded" | "failed";
+  stage: "queued" | "fingerprinted" | "analyzed" | "working_copy" | "shots" | "done";
+  attempt: number;
+  max_attempts: number;
+  error_code: string | null;
+  error: string | null;
+  stats: Record<string, unknown>;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface StudioAsset {
+  id: string;
+  media_asset_id: string;
+  workspace_id: string;
+  project_id: string | null;
+  shoot_id: string | null;
+  title: string;
+  relative_path: string | null;
+  proxy_path: string | null;
+  working_path: string | null;
+  source_type: StudioSourceType;
+  media_type: StudioMediaType;
+  processing_status: StudioProcessingStatus;
+  processing_error: string | null;
+  identification: StudioIdentification;
+  review_notes: string[];
+  proxy_state: StudioProxyState;
+  content_hash: string | null;
+  fingerprint: string | null;
+  file_size: number | null;
+  working_size: number | null;
+  width: number | null;
+  height: number | null;
+  duration_seconds: number | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  fps_num: number | null;
+  fps_den: number | null;
+  frame_count: number | null;
+  variable_frame_rate: boolean;
+  recorded_at: string | null;
+  recorded_at_source: string | null;
+  provenance: StudioProvenance | null;
+  retention_date: string | null;
+  notes: string | null;
+  reused: boolean;
+  preview_url: string | null;
+  thumbnail_url: string | null;
+  job: StudioJob | null;
+  created_at: string;
+}
+
+export interface StudioTake {
+  id: string;
+  studio_asset_id: string;
+  shoot_id: string;
+  look_id: string | null;
+  take_order: number;
+  order_source: "timestamp" | "sequence" | "manual";
+  in_frame: number;
+  out_frame: number;
+  source_start_seconds: number;
+  source_end_seconds: number;
+  recorded_at: string | null;
+  identification: StudioIdentification;
+  notes: string | null;
+}
+
+export interface StudioShot {
+  id: string;
+  studio_asset_id: string;
+  media_asset_id: string;
+  take_id: string | null;
+  take_order: number | null;
+  look_id: string | null;
+  look_name: string | null;
+  source_title: string;
+  source_path: string | null;
+  processing_status: StudioProcessingStatus;
+  in_frame: number;
+  out_frame: number;
+  source_in_frame: number;
+  source_out_frame: number;
+  in_seconds: number;
+  out_seconds: number;
+  fps_num: number;
+  fps_den: number;
+  origin: "auto" | "manual";
+  is_slate: boolean;
+  label: string | null;
+  notes: string | null;
+  meta: Record<string, unknown>;
+  version: number;
+  reused: boolean;
+  preview_url: string;
+  thumbnail_url: string | null;
+}
+
+export interface StudioPage<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface StudioRights {
+  id: string;
+  workspace_id: string;
+  media_asset_id: string | null;
+  subject_type: StudioRightsSubject;
+  subject_label: string;
+  usage_scope: StudioUsageScope[];
+  permissions: Record<string, unknown>;
+  allowed_workspace_ids: string[];
+  starts_at: string | null;
+  expires_at: string | null;
+  restrictions: string | null;
+  retention_date: string | null;
+  revoked_at: string | null;
+}
+
+export interface StudioReuseDecision {
+  allowed: boolean;
+  reason: string;
+  rights_id: string | null;
+}
+
+export interface StudioBaseline {
+  id: string;
+  workspace_id: string;
+  project_id: string | null;
+  title: string;
+  video_type: "montage" | "dialogue";
+  manual_editing_minutes: number;
+  final_duration_seconds: number;
+  source_clip_count: number;
+  revisions: number;
+  production_cost: string | null;
+  currency: string | null;
+  recorded_on: string;
+  notes: string | null;
+}
