@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -39,6 +40,7 @@ from affilio.core.enums import (
     ExportTrigger,
     HandoffStatus,
     IngestSource,
+    LineageMethod,
     MediaAssetKind,
     MediaAssetStatus,
     MediaRootAccess,
@@ -48,10 +50,12 @@ from affilio.core.enums import (
     OwnerMappingStatus,
     ScanJobStatus,
     ScanTrigger,
+    SourceClass,
     ThumbnailStatus,
     UploadStatus,
+    UsageContext,
 )
-from affilio.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from affilio.db.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from affilio.db.types import str_enum
 from affilio.modules.identity.models import User
 from affilio.modules.taxonomy import service as taxonomy_service
@@ -92,6 +96,12 @@ class MediaAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __tablename__ = "media_assets"
     __table_args__ = (
+        CheckConstraint(
+            "(asset_kind = 'source') = (source_class IS NOT NULL)", name="source_has_class"
+        ),
+        CheckConstraint(
+            "asset_kind <> 'source' OR workspace_id IS NOT NULL", name="source_has_workspace"
+        ),
         # Production reporting (U6): finals by period, and revision chains.
         Index(
             "ix_media_assets_organization_id_asset_kind_production_period",
@@ -118,6 +128,10 @@ class MediaAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # once (never moved between workspaces); client workspaces are hidden from the library.
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("workspaces.id"), nullable=True, index=True
+    )
+    # External sources only (CHECK); NULL for everything filmed, imported or edited here.
+    source_class: Mapped[SourceClass | None] = mapped_column(
+        str_enum(SourceClass, "source_class"), nullable=True
     )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[MediaAssetStatus] = mapped_column(
@@ -731,6 +745,10 @@ class MediaUpload(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     verified_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     final_relative_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # Reup (optional): the sources this final was made from, as the uploader confirmed them.
+    source_asset_ids: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
     media_asset_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("media_assets.id", ondelete="SET NULL"), nullable=True
     )
@@ -780,3 +798,58 @@ taxonomy_service.register_reference("media_owner_mappings", "production_owner_ca
 taxonomy_service.register_reference("media_uploads", "production_owner_category_id")
 taxonomy_service.register_reference("media_uploads", "product_category_id")
 taxonomy_service.register_reference("media_uploads", "content_type_id")
+
+
+class MediaFinalSource(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """Lineage (Reup): this final was made from this source."""
+
+    __tablename__ = "media_final_sources"
+    __table_args__ = (UniqueConstraint("final_asset_id", "source_asset_id"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    final_asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    # No cascade: a source that contributed to a final cannot be removed.
+    source_asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_assets.id"), nullable=False, index=True
+    )
+    method: Mapped[LineageMethod] = mapped_column(
+        str_enum(LineageMethod, "lineage_method"), nullable=False
+    )
+    recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+
+
+class MediaUsageConfirmation(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """An operator's statement that usage was checked outside AFFILIO, for one final and one
+    exact lineage. Append-only. A record of the statement, never proof of permission."""
+
+    __tablename__ = "media_usage_confirmations"
+    __table_args__ = (
+        Index(
+            "ix_media_usage_confirmations_final_lineage", "final_asset_id", "lineage_fingerprint"
+        ),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    final_asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    lineage_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    sources: Mapped[list[dict[str, str]]] = mapped_column(JSONB, nullable=False)
+    usage_context: Mapped[UsageContext] = mapped_column(
+        str_enum(UsageContext, "usage_context"), nullable=False
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    confirmed_by_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
+    )
+    confirmed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

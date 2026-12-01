@@ -59,6 +59,7 @@ from affilio.modules.accounts.providers.base import (
     TokenInvalidError,
 )
 from affilio.modules.media import exports as media_exports
+from affilio.modules.media import usage as media_usage
 from affilio.modules.media.errors import InvalidMediaPathError
 from affilio.modules.media.fingerprint import quick_fingerprint
 from affilio.modules.media.models import MediaAsset
@@ -460,6 +461,12 @@ def _dispatch_phase(
 # ---------------------------------------------------------------- phase handlers
 
 
+def _require_usage(session: Session, upload: PublicationUpload) -> None:
+    blocked = media_usage.problem(session, upload.media_asset_id)
+    if blocked is not None:
+        raise _PermanentError(blocked.code, blocked.message)
+
+
 def _step_validate(
     session: Session,
     settings: Settings,
@@ -468,6 +475,7 @@ def _step_validate(
     job: PublicationJob,
 ) -> None:
     _set_phase(session, upload, UploadPhase.VALIDATING)
+    _require_usage(session, upload)
     asset = session.get(MediaAsset, upload.media_asset_id)
     check = check_reel_media(asset, registry, settings) if asset else None
     if check is None or not check.ok:
@@ -766,6 +774,10 @@ def _step_finalize(
             "finish_outcome_unknown", "A publish request was already sent; outcome unknown"
         )
     description, title = _caption(job, get_settings())
+    # Last moment before the video becomes visible. The row lock keeps the sources as they are
+    # until the request is recorded as sent.
+    media_usage.lock_final(session, upload.media_asset_id, share=True)
+    _require_usage(session, upload)
     upload.publish_request_status = PublishRequestStatus.SENT
     upload.finish_requested_at = _now()
     _audit_phase(session, upload, previous=upload.phase, extra={"publish_request": "sent"})

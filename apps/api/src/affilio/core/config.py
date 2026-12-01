@@ -81,6 +81,8 @@ class Settings(BaseSettings):
     media_finals_path: Path | None = None
     media_thumbnails_path: Path | None = None
     media_exports_path: Path | None = None
+    # Reup: external source videos, one folder per workspace id. Read-only; empty = off.
+    media_sources_path: Path | None = None
     # AFFILIO Studio (F0): the only root Studio writes (CFR working copies). Unset = Studio
     # ingest is off; nothing else depends on it.
     media_studio_path: Path | None = None
@@ -403,6 +405,7 @@ class Settings(BaseSettings):
         "media_uploads_path",
         "media_thumbnails_path",
         "media_exports_path",
+        "media_sources_path",
         "media_studio_path",
         "studio_scratch_path",
         mode="before",

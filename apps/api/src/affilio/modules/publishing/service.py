@@ -49,6 +49,7 @@ from affilio.modules.content.models import AffiliateLink
 from affilio.modules.identity import automation
 from affilio.modules.media import classification
 from affilio.modules.media import service as media_service
+from affilio.modules.media import usage as media_usage
 from affilio.modules.media.exports import readiness_from_db
 from affilio.modules.media.models import MediaAsset, MediaContentCategory
 from affilio.modules.products.urls import normalize_url
@@ -265,14 +266,36 @@ def target_verdict(job: PublicationJob, tree) -> routing_engine.Recommendation:
     )
 
 
-def _blocked_reason(job: PublicationJob, tree) -> str | None:
+def _routing_reason(job: PublicationJob, tree) -> str | None:
     verdict = target_verdict(job, tree)
     return None if verdict.eligible else verdict.blocking_reason
+
+
+def _blocked_reason(job: PublicationJob, tree) -> str | None:
+    """Why this publication must not move forward: channel rules, or its video's sources
+    (Reup). Read from the database on every call."""
+    reason = _routing_reason(job, tree)
+    if reason is not None:
+        return reason
+    session = object_session(job)
+    if session is None:
+        return "The publication is not attached to the database"
+    found = media_usage.problem(session, job.media_asset_id)
+    return found.message if found else None
+
+
+def _assert_media_still_approved(session: Session, job: PublicationJob) -> None:
+    """Assisted posting hands the file to a person: the final must still be approved, present
+    and visible, as the publisher worker requires of its own uploads."""
+    session.refresh(job.media_asset)
+    _require_approved_final(session, job.organization_id, job.media_asset_id)
+    media_usage.require(session, job.media_asset_id)
 
 
 def assert_publishable_target(session: Session, job: PublicationJob, *, step: str) -> None:
     """Refuse approval/scheduling/publishing steps for targets that are no longer eligible or
     for publications whose video was reclassified after approval (explicit decision needed)."""
+    media_usage.require(session, job.media_asset_id)
     tree = taxonomy_service.load_tree(session, job.organization_id)
     reason = _blocked_reason(job, tree)
     if reason is not None:
@@ -300,7 +323,11 @@ def _summary_fields(job: PublicationJob, *, thumbnail_url_prefix: str) -> dict[s
     eligibility = job_api_eligibility(job, get_settings())
     readiness = readiness_from_db(job.media_asset, get_settings())
     tree = _tree_for(job)
-    blocked_reason = _blocked_reason(job, tree)
+    blocked_reason = _routing_reason(job, tree)
+    session = object_session(job)
+    usage_problem = (
+        media_usage.problem_for_display(session, job.media_asset_id) if session else None
+    )
     stale = _classification_stale(job)
     caption = (job.caption or "").strip()
     return {
@@ -332,7 +359,8 @@ def _summary_fields(job: PublicationJob, *, thumbnail_url_prefix: str) -> dict[s
         ),
         # The video's folder/category changed after approval (M3A.1): review before publishing.
         "classification_stale": stale,
-        "target_blocked_reason": blocked_reason,
+        "target_blocked_reason": blocked_reason
+        or (usage_problem.message if usage_problem else None),
         "revalidation_required": stale or blocked_reason is not None,
         "revalidated_at": job.revalidated_at,
         "revalidated_by_label": job.revalidated_by_label,
@@ -882,8 +910,10 @@ def list_jobs(
             base.order_by(order, PublicationJob.id).offset((page - 1) * page_size).limit(page_size)
         )
     )
+    with media_usage.prefetched(session, [j.media_asset_id for j in jobs]):
+        items = [job_summary(j, thumbnail_url_prefix=thumbnail_url_prefix) for j in jobs]
     return PaginatedPublications(
-        items=[job_summary(j, thumbnail_url_prefix=thumbnail_url_prefix) for j in jobs],
+        items=items,
         page=page,
         page_size=page_size,
         total=total,
@@ -908,7 +938,8 @@ def queue(
     )
     rank = {s: i for i, s in enumerate(lifecycle.QUEUE_STATES)}
     jobs.sort(key=lambda j: (rank[j.status], j.scheduled_at or datetime.max.replace(tzinfo=UTC)))
-    return [job_summary(j, thumbnail_url_prefix=thumbnail_url_prefix) for j in jobs]
+    with media_usage.prefetched(session, [j.media_asset_id for j in jobs]):
+        return [job_summary(j, thumbnail_url_prefix=thumbnail_url_prefix) for j in jobs]
 
 
 def calendar(
@@ -935,12 +966,9 @@ def calendar(
         .order_by(PublicationJob.scheduled_at.asc().nulls_last(), PublicationJob.published_at.asc())
     )
     jobs = list(session.scalars(stmt))
-    return CalendarResponse(
-        timezone=timezone,
-        range_start=start,
-        range_end=end,
-        items=[job_summary(j, thumbnail_url_prefix=thumbnail_url_prefix) for j in jobs],
-    )
+    with media_usage.prefetched(session, [j.media_asset_id for j in jobs]):
+        items = [job_summary(j, thumbnail_url_prefix=thumbnail_url_prefix) for j in jobs]
+    return CalendarResponse(timezone=timezone, range_start=start, range_end=end, items=items)
 
 
 def stats(session: Session, organization_id: uuid.UUID) -> PublishingStats:
@@ -1586,6 +1614,7 @@ def start(
     if job.social_account.status == SocialAccountStatus.DISABLED:
         raise TargetUnavailableError("The target account is disabled")
     assert_publishable_target(session, job, step="start publishing")
+    _assert_media_still_approved(session, job)
     settings = get_settings()
     if job_api_eligibility(job, settings).eligible:
         hold = page_hold(job.social_account)
@@ -1712,6 +1741,8 @@ def prepare(
     snapshot = job.approved_snapshot
     if snapshot is None:
         raise InvalidPublicationTransitionError("This publication has no approved snapshot yet")
+    if job.status not in {PublicationStatus.PUBLISHED, PublicationStatus.CANCELLED}:
+        _assert_media_still_approved(session, job)
     adapter = get_adapter(job.platform)
     prepared = adapter.prepare_publication(
         content={

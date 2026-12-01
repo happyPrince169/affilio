@@ -66,6 +66,8 @@ EXPECTED_TABLES = {
     "studio_ingest_jobs",
     "studio_ingest_runs",
     "studio_workers",
+    "media_final_sources",
+    "media_usage_confirmations",
     "studio_takes",
     "studio_shots",
     "studio_asset_rights",

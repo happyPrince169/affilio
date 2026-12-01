@@ -87,7 +87,7 @@ def problem(
         return None
     try:
         mounts = current_mounts() if mounts is None else mounts
-        for binding in (originals, registry.proxies, studio):
+        for binding in (originals, registry.proxies, registry.get("sources"), studio):
             if binding is None:
                 continue
             mount = mount_of(binding.path, mounts)

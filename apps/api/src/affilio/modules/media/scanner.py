@@ -40,7 +40,7 @@ from affilio.core.enums import (
     ScanJobStatus,
 )
 from affilio.core.redaction import Redactor
-from affilio.modules.media import facets, ingest
+from affilio.modules.media import facets, ingest, usage
 from affilio.modules.media.errors import (
     InvalidMediaPathError,
     ScanAbortedError,
@@ -378,6 +378,10 @@ class MediaScanner:
         if not ingest.probe_into(self._ingest(ctx), variant, entry.path, asset):
             ctx.stats.unsupported += 1
         asset.duplicate_of_id = None
+        if self._ingest(ctx).is_final_root:
+            usage.link_matching_sources(
+                self.session, asset, size=entry.size, fingerprint=fingerprint
+            )
         ctx.stats.updated += 1
         ctx.touched_assets[asset.id] = asset
 

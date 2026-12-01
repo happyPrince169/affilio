@@ -510,6 +510,12 @@ def _register_path(
     )
 
 
+def _not_a_source(asset: MediaAsset) -> None:
+    """Reup sources never enter real production: no shoots, takes, projects or lending."""
+    if asset.asset_kind == MediaAssetKind.SOURCE:
+        raise StudioError("External sources are handled in Reup Studio")
+
+
 def _enrol_one(
     session: Session,
     actor: Actor,
@@ -535,6 +541,7 @@ def _enrol_one(
         )
     if asset.asset_kind == MediaAssetKind.FINAL:
         raise StudioError("Finished videos are not source footage")
+    _not_a_source(asset)
     main = asset.main_variant()
     media_type = StudioMediaType.VIDEO
     if asset.asset_kind == MediaAssetKind.IMPORT:
@@ -619,6 +626,7 @@ def check_reuse(session: Session, actor: Actor, body: s.ReuseRequest) -> s.Reuse
     )
     if asset is None:
         raise NotFoundError("Media asset not found")
+    _not_a_source(asset.media_asset)
     if asset.workspace_id == project.workspace_id:
         return s.ReuseDecision(allowed=True, reason="The asset is in this project's workspace")
     candidates = list(
@@ -679,6 +687,7 @@ def create_rights(session: Session, actor: Actor, body: s.RightsCreate) -> Studi
             select(StudioAsset.id).where(
                 StudioAsset.media_asset_id == body.media_asset_id,
                 StudioAsset.workspace_id == workspace.id,
+                StudioAsset.source_platform.is_(None),  # Reup sources carry no rights records
             )
         )
         if owned is None:
@@ -783,7 +792,8 @@ class AssetFilters:
 
 def _in_workspace(workspace_id: uuid.UUID, project_id: uuid.UUID | None):
     """Assets a workspace works with: its own, plus those lent to it by valid rights."""
-    own = StudioAsset.workspace_id == workspace_id
+    # Reup sources (source_platform set) have their own library.
+    own = and_(StudioAsset.workspace_id == workspace_id, StudioAsset.source_platform.is_(None))
     lent = _valid_reuses([workspace_id])
     if project_id is not None:
         own = and_(own, StudioAsset.project_id == project_id)
@@ -824,6 +834,7 @@ def update_asset(
     session: Session, actor: Actor, asset_id: uuid.UUID, body: s.AssetUpdate
 ) -> StudioAsset:
     asset = _own_asset(session, actor, asset_id)
+    _not_a_source(asset.media_asset)
     _required(body, "source_type")
     project_id = body.project_id if "project_id" in body.model_fields_set else asset.project_id
     shoot_id = body.shoot_id if "shoot_id" in body.model_fields_set else asset.shoot_id
@@ -866,6 +877,7 @@ def retry(
     session: Session, actor: Actor, asset_id: uuid.UUID, *, settings: Settings, restart: bool
 ) -> StudioAsset:
     asset = _own_asset(session, actor, asset_id)
+    _not_a_source(asset.media_asset)  # R0A-1 registers sources; processing comes with R0B
     ingest.enqueue(session, asset, max_attempts=settings.studio_job_max_attempts, restart=restart)
     return asset
 
@@ -875,6 +887,7 @@ def identify(
 ) -> StudioAsset:
     """An operator's answer for a clip whose slate is missing or wrong."""
     asset = _own_asset(session, actor, asset_id)
+    _not_a_source(asset.media_asset)
     if body.mode == "not_required":
         asset.identification = StudioIdentification.NOT_REQUIRED
         _reviewed(asset)
@@ -938,6 +951,7 @@ def list_takes(
 
 def create_take(session: Session, actor: Actor, body: s.TakeCreate) -> StudioTake:
     asset = _own_asset(session, actor, body.studio_asset_id)
+    _not_a_source(asset.media_asset)
     shoot = _get(session, actor, StudioShoot, body.shoot_id, "Shoot")
     look = _look_of(session, actor, shoot, body.look_id)
     _same(asset.workspace_id, shoot, look)

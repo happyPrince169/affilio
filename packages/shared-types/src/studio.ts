@@ -334,3 +334,57 @@ export interface StudioWorkerSlot {
   last_seen_at: string;
   stopped_at: string | null;
 }
+
+// ------------------------------------------------------------------- Reup (R0A-1)
+
+export const SOURCE_CLASSES = [
+  "owned",
+  "seller_provided",
+  "client_provided",
+  "third_party",
+  "unknown",
+] as const;
+export type SourceClass = (typeof SOURCE_CLASSES)[number];
+export type UsageContext = "organic_social" | "paid_ads" | "client_delivery" | "other";
+
+export interface ReupSource {
+  id: string;
+  media_asset_id: string;
+  workspace_id: string;
+  title: string;
+  source_class: SourceClass;
+  classification_origin: "import" | "operator" | null;
+  classified_at: string | null;
+  source_platform: string;
+  source_url: string | null;
+  source_video_id: string | null;
+  creator_id: string | null;
+  creator_name: string | null;
+  acquired_on: string | null;
+  import_batch: string | null;
+  content_hash: string | null;
+}
+
+/** `statement` is what the operator confirms; it is not proof of permission. */
+export interface ReupFinalUsage {
+  media_asset_id: string;
+  lineage_fingerprint: string;
+  sources: {
+    media_asset_id: string;
+    title: string;
+    source_class: SourceClass | null;
+    method: "declared" | "content_match";
+  }[];
+  confirmation_required: boolean;
+  confirmation: {
+    id: string;
+    lineage_fingerprint: string;
+    usage_context: UsageContext;
+    note: string | null;
+    confirmed_by_user_id: string;
+    confirmed_at: string;
+  } | null;
+  blocked_code: string | null;
+  blocked_reason: string | null;
+  statement: string;
+}

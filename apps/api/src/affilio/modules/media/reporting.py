@@ -46,6 +46,7 @@ from affilio.core.enums import (
     UploadStatus,
 )
 from affilio.modules.identity.models import User
+from affilio.modules.media import service as media_service
 from affilio.modules.media.models import MediaAsset, MediaContentCategory, MediaUpload
 
 PERIOD_SOURCE = "ingestion"
@@ -192,6 +193,7 @@ def load_rows(session: Session, organization_id: uuid.UUID) -> list[ReportRow]:
             .where(
                 MediaAsset.organization_id == organization_id,
                 MediaAsset.asset_kind == MediaAssetKind.FINAL,
+                media_service.library_visible(),
             )
             .order_by(MediaAsset.first_seen_at, MediaAsset.id)
         )

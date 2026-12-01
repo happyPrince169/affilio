@@ -48,6 +48,7 @@ class MediaRootKind(StrEnum):
     THUMBNAIL = "thumbnail"  # read-write: AFFILIO-generated thumbnails
     EXPORT = "export"  # read-write: future publish-ready H.264/AAC exports
     WORKING = "working"  # read-write: Studio CFR working copies (F0)
+    SOURCE = "source"  # read-only: external source videos (Reup); never scanned
 
 
 class MediaRootAccess(StrEnum):
@@ -74,6 +75,7 @@ class MediaAssetKind(StrEnum):
     FOOTAGE = "footage"  # indexed from the originals root
     FINAL = "final"  # indexed from the finals root (edited, ready for review)
     IMPORT = "import"  # Studio import (image/audio); never scanned, never in the library
+    SOURCE = "source"  # external source video (Reup); never in the library, never published
 
 
 class HandoffStatus(StrEnum):
@@ -560,4 +562,34 @@ class StudioRightsSubject(StrEnum):
     MUSIC = "music"
     FONT = "font"
     LOGO = "logo"
+    OTHER = "other"
+
+
+# ------------------------------------------------------------------ Reup Studio (R0A-1)
+
+
+class SourceClass(StrEnum):
+    """Where an external source came from, as the operator states it. Not a legal finding."""
+
+    OWNED = "owned"
+    SELLER_PROVIDED = "seller_provided"
+    CLIENT_PROVIDED = "client_provided"
+    THIRD_PARTY = "third_party"
+    UNKNOWN = "unknown"
+
+
+class ClassificationOrigin(StrEnum):
+    IMPORT = "import"
+    OPERATOR = "operator"
+
+
+class LineageMethod(StrEnum):
+    DECLARED = "declared"  # chosen at upload or corrected by an operator
+    CONTENT_MATCH = "content_match"  # the final has the same bytes as the source
+
+
+class UsageContext(StrEnum):
+    ORGANIC_SOCIAL = "organic_social"
+    PAID_ADS = "paid_ads"
+    CLIENT_DELIVERY = "client_delivery"
     OTHER = "other"

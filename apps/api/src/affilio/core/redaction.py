@@ -98,6 +98,7 @@ _ROOT_SETTINGS = (
     ("thumbnails", "media_thumbnails_path"),
     ("exports", "media_exports_path"),
     ("studio", "media_studio_path"),
+    ("sources", "media_sources_path"),
 )
 
 

@@ -32,6 +32,7 @@ from affilio.modules.autopilot.schemas import (
 from affilio.modules.content import service as content_service
 from affilio.modules.identity import automation
 from affilio.modules.identity.models import Organization
+from affilio.modules.media import usage as media_usage
 from affilio.modules.products import service as products_service
 from affilio.modules.publishing import link_delivery
 from affilio.modules.publishing import service as publishing_service
@@ -103,7 +104,8 @@ def board(
     day = day or datetime.now(tz).date()
     days = max(1, min(days or organization.plan_horizon_days or 1, 14))
     jobs = publishing_service.autopilot_jobs(session, organization.id, day, days)
-    cards = [_card(job, thumbnail_url_prefix=thumbnail_url_prefix) for job in jobs]
+    with media_usage.prefetched(session, [job.media_asset_id for job in jobs]):
+        cards = [_card(job, thumbnail_url_prefix=thumbnail_url_prefix) for job in jobs]
     pages = [
         TodayPage(
             social_account_id=a.id,

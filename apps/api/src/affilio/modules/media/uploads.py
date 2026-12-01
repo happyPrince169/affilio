@@ -34,7 +34,9 @@ from affilio.core.enums import (
 )
 from affilio.core.errors import NotFoundError
 from affilio.modules.identity import service as identity_service
-from affilio.modules.media import owner_mappings
+from affilio.modules.identity import workspaces
+from affilio.modules.media import owner_mappings, usage
+from affilio.modules.media import service as media_service
 from affilio.modules.media.errors import (
     UploadChunkDigestMismatchError,
     UploadChunkTooLargeError,
@@ -241,6 +243,7 @@ def _validate_revision(
         select(MediaAsset).where(
             MediaAsset.organization_id == identity.organization.id,
             MediaAsset.id == replaces_asset_id,
+            media_service.library_visible(),
         )
     )
     if asset is None:
@@ -255,6 +258,18 @@ def _validate_revision(
     ):
         raise UploadForbiddenError("You may only correct finals you uploaded")
     return asset
+
+
+def _validate_sources(session: Session, identity: Identity, data: UploadCreate) -> list[str]:
+    """Declared sources must exist in one workspace the uploader may enter."""
+    if not data.source_asset_ids:
+        return []
+    actor = workspaces.Actor(identity.organization.id, identity.user_id, identity.role)
+    sources = usage.check_sources(session, actor.organization_id, data.source_asset_ids)
+    allowed = set(session.scalars(workspaces.accessible_ids(actor)))
+    if any(s.workspace_id not in allowed for s in sources):
+        raise NotFoundError("Source not found")
+    return [str(s.id) for s in sources]
 
 
 def _check_quotas(
@@ -326,6 +341,7 @@ def create_upload(
     _authorize_owner(session, identity, owner, data.submitted_for_user_id)
     if data.replaces_asset_id is not None:
         _validate_revision(session, identity, data.replaces_asset_id)
+    source_ids = _validate_sources(session, identity, data)
     try:
         safe_name = sanitize_filename(data.filename, allowed_extensions)
     except ValueError as exc:
@@ -352,6 +368,7 @@ def create_upload(
         content_type_id=content_type.id,
         batch_id=data.batch_id,
         replaces_asset_id=data.replaces_asset_id,
+        source_asset_ids=source_ids,
         original_filename=data.filename[:255],
         safe_filename=safe_name,
         expected_size=data.size,

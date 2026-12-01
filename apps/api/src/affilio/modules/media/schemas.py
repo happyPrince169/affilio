@@ -484,6 +484,9 @@ class UploadCreate(BaseModel):
     # Admin only: the editor the work is attributed to. The authenticated uploader is always
     # recorded separately.
     submitted_for_user_id: uuid.UUID | None = None
+    # Reup only, optional: sources (media asset ids) this video was made from, as confirmed by
+    # the uploader. Ordinary uploads leave it out.
+    source_asset_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
 
     @field_validator("client_sha256")
     @classmethod

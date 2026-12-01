@@ -45,8 +45,9 @@ from sqlalchemy.orm import Session, selectinload
 from affilio.core.audit import record_audit
 from affilio.core.config import Settings
 from affilio.core.enums import CategoryFacet, IngestSource, MediaVariantKind, UploadStatus
+from affilio.core.errors import AppError
 from affilio.core.redaction import Redactor
-from affilio.modules.media import ingest
+from affilio.modules.media import ingest, usage
 from affilio.modules.media.fingerprint import quick_fingerprint
 from affilio.modules.media.models import MediaRoot, MediaUpload
 from affilio.modules.media.probe import FFprobe, ProbeError, Prober
@@ -279,6 +280,7 @@ class Finalizer:
             content_hash=content_hash,
         )
         if match is not None:
+            self._declare_sources(upload, match.asset.id)
             return self._duplicate(upload, match.asset.id, staging, now)
 
         # Destination: UUID name under a date shard; classification stays in the database.
@@ -300,9 +302,11 @@ class Finalizer:
             except IntegrityError:
                 self.session.rollback()
                 winner = self._winner(upload.organization_id, content_hash)
-                return self._duplicate(
-                    self._reload(upload.id), winner, staging, now, concurrent=True
-                )
+                upload = self._reload(upload.id)
+                if upload.source_asset_ids:
+                    # Its sources must reach the surviving video: come back when that exists.
+                    raise RetryableError("an identical upload is being finalized") from None
+                return self._duplicate(upload, winner, staging, now, concurrent=True)
             upload = self._reload(upload.id)
             self._place(upload, staging_path, dir_fd, filename, content_hash, uploads_path)
         finally:
@@ -451,6 +455,7 @@ class Finalizer:
         if not registration.probe_ok:
             self.session.rollback()
             raise FinalizationFailedError("invalid_media", "ffprobe rejected the placed file")
+        self._declare_sources(upload, registration.asset.id)
         variant.content_hash = upload.verified_sha256
         upload.status = UploadStatus.COMPLETED
         upload.media_asset_id = registration.asset.id
@@ -492,6 +497,24 @@ class Finalizer:
         return Outcome(
             upload_id=upload.id, status=UploadStatus.COMPLETED, media_asset_id=registration.asset.id
         )
+
+    def _declare_sources(self, upload: MediaUpload, final_id: uuid.UUID) -> None:
+        """Lineage in the same transaction as the final: it never exists without it. Declared
+        sources that no longer hold fail the upload instead of being dropped."""
+        if not upload.source_asset_ids:
+            return
+        try:
+            final = usage.lock_final(self.session, final_id)
+            current = [s.asset_id for s in usage.lineage(self.session, final_id)]
+            usage.set_sources(
+                self.session,
+                final,
+                [*current, *(uuid.UUID(i) for i in upload.source_asset_ids)],
+                user_id=upload.uploaded_by_user_id,
+            )
+        except AppError as exc:
+            self.session.rollback()
+            raise FinalizationFailedError("lineage_invalid", exc.message) from exc
 
     # -- terminal outcomes ---------------------------------------------------------------
     def _duplicate(

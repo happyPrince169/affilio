@@ -57,6 +57,7 @@ from affilio.modules.identity.models import Organization
 from affilio.modules.media import classification
 from affilio.modules.media import exports as media_exports
 from affilio.modules.media import service as media_service
+from affilio.modules.media import usage as media_usage
 from affilio.modules.media.models import MediaAsset
 from affilio.modules.products import service as products_service
 from affilio.modules.products.models import Product
@@ -460,7 +461,12 @@ def _plan(
 
     candidates: list[tuple[MediaAsset, list[Product]]] = []
     no_link: list[MediaAsset] = []  # R1.8: the link is optional
+    blocked = media_usage.problems(session, [a.id for a in assets])
     for asset in assets:
+        obstacle = blocked[asset.id]
+        if obstacle is not None:
+            result.skipped.append(SkippedVideo(asset.id, asset.title, obstacle.code))
+            continue
         products = linked.get(asset.id, [])
         if not products:
             if asset.id in today_assets:

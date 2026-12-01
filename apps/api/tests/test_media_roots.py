@@ -68,4 +68,5 @@ def test_registry_only_binds_configured_roots(tmp_path: Path) -> None:
         "thumbnails",
         "exports",
         "studio",
+        "sources",
     }

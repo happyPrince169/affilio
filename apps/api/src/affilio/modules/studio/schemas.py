@@ -10,6 +10,9 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from affilio.core.enums import (
+    ClassificationOrigin,
+    LineageMethod,
+    SourceClass,
     StudioIdentification,
     StudioIngestJobStatus,
     StudioIngestStage,
@@ -21,6 +24,7 @@ from affilio.core.enums import (
     StudioRightsSubject,
     StudioShotOrigin,
     StudioSourceType,
+    UsageContext,
     WorkspaceType,
 )
 
@@ -617,3 +621,91 @@ class BaselineResponse(Row):
     currency: str | None
     recorded_on: date
     notes: str | None
+
+
+# ---------------------------------------------------------------------- Reup (R0A-1)
+
+
+class SourceRegistration(BaseModel):
+    """What a trusted import knows about one file (no HTTP route yet: R0B)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    relative_path: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+    source_platform: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[A-Za-z0-9_-]{1,32}$"),
+    ]
+    source_class: SourceClass = SourceClass.UNKNOWN
+    source_url: Annotated[str, StringConstraints(pattern=r"^https?://", max_length=2048)] | None = (
+        None
+    )
+    source_video_id: Annotated[str, StringConstraints(min_length=1, max_length=128)] | None = None
+    creator_id: Annotated[str, StringConstraints(max_length=128)] | None = None
+    creator_name: Annotated[str, StringConstraints(max_length=255)] | None = None
+    acquired_on: date | None = None
+    import_batch: Annotated[str, StringConstraints(max_length=128)] | None = None
+    sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] | None = None
+
+
+class SourceClassify(Body):
+    source_class: SourceClass
+
+
+class SourceResponse(BaseModel):
+    id: uuid.UUID
+    media_asset_id: uuid.UUID
+    workspace_id: uuid.UUID
+    title: str
+    source_class: SourceClass
+    classification_origin: ClassificationOrigin | None
+    classified_at: datetime | None
+    source_platform: str
+    source_url: str | None
+    source_video_id: str | None
+    creator_id: str | None
+    creator_name: str | None
+    acquired_on: date | None
+    import_batch: str | None
+    content_hash: str | None
+
+
+class LineageUpdate(Body):
+    source_asset_ids: list[uuid.UUID] = Field(max_length=50)
+    expected_fingerprint: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
+class ConfirmationCreate(Body):
+    expected_fingerprint: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    usage_context: UsageContext
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
+    accept_statement: Literal[True]
+
+
+class LineageSource(BaseModel):
+    media_asset_id: uuid.UUID
+    title: str
+    source_class: SourceClass | None
+    method: LineageMethod
+
+
+class ConfirmationResponse(Row):
+    id: uuid.UUID
+    lineage_fingerprint: str
+    usage_context: UsageContext
+    note: str | None
+    confirmed_by_user_id: uuid.UUID
+    confirmed_at: datetime
+
+
+class FinalUsageResponse(BaseModel):
+    """`statement` is what the operator confirms; it is not proof of permission."""
+
+    media_asset_id: uuid.UUID
+    lineage_fingerprint: str
+    sources: list[LineageSource]
+    confirmation_required: bool
+    confirmation: ConfirmationResponse | None
+    blocked_code: str | None
+    blocked_reason: str | None
+    statement: str

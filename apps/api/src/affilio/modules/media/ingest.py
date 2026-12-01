@@ -56,12 +56,13 @@ from affilio.core.enums import (
     MediaRootKind,
     MediaVariantKind,
     MediaVariantStatus,
+    SourceClass,
     ThumbnailStatus,
 )
 from affilio.core.errors import AppError
 from affilio.core.redaction import Redactor
 from affilio.modules.identity import workspaces
-from affilio.modules.media import classification, facets
+from affilio.modules.media import classification, facets, usage
 from affilio.modules.media.fingerprint import full_hash, quick_fingerprint
 from affilio.modules.media.models import MediaAsset, MediaFileVariant, MediaRoot
 from affilio.modules.media.probe import ProbeError, Prober, ProbeResult
@@ -363,6 +364,8 @@ def register_new(
     classification_changed = classify(
         ctx, asset, entry.relative_path, facet_assignments=facet_assignments
     )
+    if ctx.is_final_root:
+        usage.link_matching_sources(ctx.session, asset, size=entry.size, fingerprint=fingerprint)
     return Registration(
         asset=asset,
         variant=variant,
@@ -469,6 +472,10 @@ def _reconcile_existing(
             probe_ok = probe_into(ctx, variant, entry.path, asset)
             asset.duplicate_of_id = None
             changed = True
+            if ctx.is_final_root:
+                usage.link_matching_sources(
+                    ctx.session, asset, size=entry.size, fingerprint=fingerprint
+                )
         else:
             # Same bytes, new stat (copied/touched): keep metadata, record the new stat.
             variant.file_size = entry.size
@@ -536,6 +543,69 @@ def register_import(
         setattr(variant.asset, key, value)
     ctx.session.flush()
     return variant.asset
+
+
+def register_source(
+    ctx: IngestContext,
+    relative_path: str,
+    *,
+    workspace_id: uuid.UUID,
+    source_class: SourceClass,
+) -> tuple[MediaAsset, bool]:
+    """Register an external source video under the sources root (Reup). Never footage, never a
+    final: no scan, library or publishing path accepts it. The file is only read. Returns
+    (asset, created); the same path again returns the same asset. Never commits."""
+    if ctx.root.kind != MediaRootKind.SOURCE:
+        raise IngestFileError("Sources are registered under the sources root only")
+    entry = stat_entry(ctx.binding, relative_path)
+    existing = ctx.session.scalar(
+        select(MediaFileVariant)
+        .options(selectinload(MediaFileVariant.asset).selectinload(MediaAsset.variants))
+        .where(
+            MediaFileVariant.media_root_id == ctx.root.id,
+            MediaFileVariant.relative_path == entry.relative_path,
+        )
+    )
+    fingerprint = fingerprint_entry(ctx, entry)
+    if fingerprint is None:
+        raise IngestFileError("File could not be read for fingerprinting")
+    if existing is not None:
+        if (existing.file_size, existing.fingerprint) != (entry.size, fingerprint):
+            raise IngestFileError("A different file was registered under this name")
+        return existing.asset, False
+    asset = MediaAsset(
+        id=uuid.uuid4(),
+        organization_id=ctx.organization_id,
+        workspace_id=workspace_id,
+        source_class=source_class,
+        title=title_from_name(entry.path.name),
+        status=MediaAssetStatus.ACTIVE,
+        asset_kind=MediaAssetKind.SOURCE,
+        thumbnail_status=ThumbnailStatus.SKIPPED,
+        first_seen_at=ctx.now,
+        last_seen_at=ctx.now,
+    )
+    variant = MediaFileVariant(
+        asset=asset,
+        media_root_id=ctx.root.id,
+        kind=MediaVariantKind.ORIGINAL,
+        status=MediaVariantStatus.PRESENT,
+        file_size=entry.size,
+        modified_at=mtime_from_ns(entry.mtime_ns),
+        fingerprint=fingerprint,
+        content_hash=full_hash(entry.path),
+        last_seen_at=ctx.now,
+        relative_path=entry.relative_path,
+        file_name=entry.path.name,
+        extension=entry.path.suffix.lower(),
+    )
+    ctx.session.add(asset)
+    if not probe_into(ctx, variant, entry.path, asset):
+        raise IngestFileError("The file is not a readable video")
+    ctx.session.flush()
+    usage.link_matching_finals(ctx.session, asset, size=entry.size, fingerprint=fingerprint)
+    ctx.session.flush()
+    return asset, True
 
 
 def record_working_copy(

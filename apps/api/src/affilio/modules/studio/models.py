@@ -33,6 +33,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 
 from affilio.core.enums import (
+    ClassificationOrigin,
     StudioIdentification,
     StudioIngestJobStatus,
     StudioIngestStage,
@@ -136,6 +137,22 @@ class StudioAsset(WorkspaceScoped, Base):
     __tablename__ = "studio_assets"
     __table_args__ = (
         UniqueConstraint("media_asset_id"),
+        # Reup sources (source_platform is set): one per video and per content in a workspace.
+        Index(
+            "uq_studio_assets_source_video",
+            "workspace_id",
+            "source_platform",
+            "source_video_id",
+            unique=True,
+            postgresql_where=text("source_platform IS NOT NULL AND source_video_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_studio_assets_source_content",
+            "workspace_id",
+            "content_hash",
+            unique=True,
+            postgresql_where=text("source_platform IS NOT NULL AND content_hash IS NOT NULL"),
+        ),
         Index("ix_studio_assets_workspace_status", "workspace_id", "processing_status"),
         Index("ix_studio_assets_workspace_created", "workspace_id", "created_at"),
     )
@@ -185,6 +202,19 @@ class StudioAsset(WorkspaceScoped, Base):
         default=StudioProxyState.UNKNOWN,
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Reup: where an external source came from. All NULL for footage and other imports.
+    source_platform: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    source_video_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    creator_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    creator_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    acquired_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    import_batch: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    classified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    classified_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id", nullable=True)
+    classification_origin: Mapped[ClassificationOrigin | None] = mapped_column(
+        str_enum(ClassificationOrigin, "classification_origin"), nullable=True
+    )
 
     media_asset: Mapped[MediaAsset] = relationship()
     job: Mapped[StudioIngestJob | None] = relationship(back_populates="asset", uselist=False)

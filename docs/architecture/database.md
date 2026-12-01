@@ -596,3 +596,26 @@ studio_baselines     video_type, manual_editing_minutes, final_duration_seconds,
 
 The downgrade drops these tables and the rows only Studio wrote (working copies, imports); files
 stay. It also forgets workspace ownership, so client footage becomes visible in the library.
+
+## Reup lineage (migration `0031_reup_lineage`)
+
+R0A-1 (`docs/milestones/R0A-reup-foundation.md`, ADR 0018). Additive.
+
+```
+media_roots.kind          + source            media_assets.asset_kind   + source
+media_assets              + source_class owned|seller_provided|client_provided|third_party|unknown
+                            CHECK (asset_kind = 'source') = (source_class IS NOT NULL)
+                            CHECK asset_kind <> 'source' OR workspace_id IS NOT NULL
+media_uploads             + source_asset_ids JSONB []          -- optional, confirmed by uploader
+media_final_sources       final_asset_id CASCADE, source_asset_id (no cascade), method
+                          declared|content_match, recorded_by_user_id; UNIQUE (final, source)
+media_usage_confirmations final_asset_id CASCADE, lineage_fingerprint, sources JSONB,
+                          usage_context, note, confirmed_by_user_id, confirmed_at; append-only
+studio_assets             + source_platform, source_url, source_video_id, creator_id, creator_name,
+                            acquired_on, import_batch, classified_at, classified_by_user_id,
+                            classification_origin import|operator
+                            UNIQUE (workspace, platform, video id), (workspace, content_hash)
+                            where source_platform is set
+```
+
+The downgrade puts every final with lineage back to `pending_review` before it removes the check.

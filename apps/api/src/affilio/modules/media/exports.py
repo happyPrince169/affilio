@@ -50,7 +50,7 @@ from affilio.core.enums import (
 )
 from affilio.core.errors import AppError, NotFoundError
 from affilio.core.redaction import Redactor
-from affilio.modules.media import export_profile
+from affilio.modules.media import export_profile, usage
 from affilio.modules.media.errors import (
     ExportAbortedError,
     ExportAlreadyActiveError,
@@ -224,6 +224,7 @@ def enqueue_export(
     source = asset.variant(MediaVariantKind.FINAL)
     if source is None or source.status != MediaVariantStatus.PRESENT:
         raise ExportNotEligibleError("No present final file is recorded for this asset")
+    usage.require(session, asset.id)
     active = session.scalar(
         select(MediaExportJob).where(
             MediaExportJob.media_asset_id == asset.id,
@@ -500,6 +501,9 @@ class ExportGenerator:
         source = session.get(MediaFileVariant, job.source_variant_id)
         if asset is None or source is None:
             raise _PermanentExportError("source_missing", "The final asset or its file row is gone")
+        blocked = usage.problem(session, asset.id)  # it may have changed while queued
+        if blocked is not None:
+            raise _PermanentExportError(blocked.code, blocked.message)
         # The source final may live under the legacy `finals` tree or the `uploads` root;
         # the registry resolves either through the stored variant's own root.
         source_root, exports = self.registry.binding_for(source), self.registry.exports

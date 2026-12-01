@@ -20,6 +20,7 @@ export const MEDIA_ROOT_KINDS = [
   "thumbnail",
   "export",
   "working",
+  "source",
 ] as const;
 export type MediaRootKind = (typeof MEDIA_ROOT_KINDS)[number];
 
@@ -478,6 +479,8 @@ export interface UploadCreate {
   client_sha256?: string | null;
   /** Admin only: the editor the work is attributed to. */
   submitted_for_user_id?: string | null;
+  /** Reup only: sources this video was made from, as the uploader confirmed them. */
+  source_asset_ids?: string[];
 }
 
 export interface UploadTaxonomyRef {

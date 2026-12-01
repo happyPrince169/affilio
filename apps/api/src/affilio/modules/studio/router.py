@@ -22,7 +22,7 @@ from affilio.core.audit import record_audit
 from affilio.core.enums import StudioProcessingStatus
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
-from affilio.modules.studio import metrics, service, workers
+from affilio.modules.studio import metrics, reup, service, workers
 from affilio.modules.studio import schemas as s
 
 router = APIRouter(prefix="/studio", tags=["studio"])
@@ -685,3 +685,50 @@ def create_baseline(body: s.BaselineCreate, session: DbSession, identity: Requir
     _audit(session, identity, "baseline_created", "studio_baseline", row)
     session.commit()
     return row
+
+
+# ---------------------------------------------------------------------- Reup (R0A-1)
+
+
+@router.get("/reup/sources/{studio_asset_id}", response_model=s.SourceResponse)
+def read_source(studio_asset_id: uuid.UUID, session: DbSession, actor: CurrentActor):
+    return reup.source_response(reup.get_source(session, actor, studio_asset_id))
+
+
+@router.patch("/reup/sources/{studio_asset_id}", response_model=s.SourceResponse)
+def classify_source(
+    studio_asset_id: uuid.UUID,
+    body: s.SourceClassify,
+    session: DbSession,
+    identity: RequireEditor,
+):
+    row = reup.classify(
+        session, actor_of(identity), studio_asset_id, body.source_class, identity=identity
+    )
+    session.commit()
+    return reup.source_response(row)
+
+
+@router.get("/reup/finals/{final_id}", response_model=s.FinalUsageResponse)
+def read_final_usage(final_id: uuid.UUID, session: DbSession, actor: CurrentActor):
+    return reup.final_usage(session, actor, final_id)
+
+
+@router.put("/reup/finals/{final_id}/sources", response_model=s.FinalUsageResponse)
+def set_final_sources(
+    final_id: uuid.UUID, body: s.LineageUpdate, session: DbSession, identity: RequireEditor
+):
+    actor = actor_of(identity)
+    reup.set_sources(session, actor, final_id, body, identity=identity)
+    session.commit()
+    return reup.final_usage(session, actor, final_id)
+
+
+@router.post("/reup/finals/{final_id}/confirmation", response_model=s.FinalUsageResponse)
+def confirm_final_usage(
+    final_id: uuid.UUID, body: s.ConfirmationCreate, session: DbSession, identity: RequireEditor
+):
+    actor = actor_of(identity)
+    reup.confirm(session, actor, final_id, body, identity=identity)
+    session.commit()
+    return reup.final_usage(session, actor, final_id)

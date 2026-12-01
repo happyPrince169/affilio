@@ -40,7 +40,12 @@ from affilio.modules.media.models import (
     MediaScanJob,
     MediaUpload,
 )
-from affilio.modules.media.roots import ROOT_KEYS, SCANNABLE_KINDS, MediaRootRegistry
+from affilio.modules.media.roots import (
+    OPTIONAL_ROOT_KEYS,
+    ROOT_KEYS,
+    SCANNABLE_KINDS,
+    MediaRootRegistry,
+)
 from affilio.modules.media.schemas import (
     AssetCategoryResponse,
     AssetExportStatus,
@@ -100,8 +105,8 @@ def root_statuses(
     statuses: list[MediaRootStatus] = []
     for key, (kind, access, name) in ROOT_KEYS.items():
         binding = registry.get(key)
-        if key == "studio" and binding is None:
-            continue  # Studio is optional: an installation without it shows no extra root
+        if key in OPTIONAL_ROOT_KEYS and binding is None:
+            continue  # an installation without Studio or Reup shows no extra root
         row = rows[key]
         availability = binding.availability() if binding else None
         statuses.append(
@@ -520,10 +525,10 @@ def list_assets(
 
 
 def library_visible():
-    """Condition for the ordinary (organization-wide) library: no client workspace footage and
-    no Studio imports. Studio scopes its own assets by workspace instead."""
+    """Condition for the ordinary (organization-wide) library: no client workspace footage,
+    no Studio imports and no external sources. Studio scopes its own assets by workspace instead."""
     return and_(
-        MediaAsset.asset_kind != MediaAssetKind.IMPORT,
+        MediaAsset.asset_kind.not_in([MediaAssetKind.IMPORT, MediaAssetKind.SOURCE]),
         or_(
             MediaAsset.workspace_id.is_(None),
             MediaAsset.workspace_id.not_in(workspaces.client_workspace_ids()),
@@ -922,6 +927,7 @@ def list_approved_finals(session: Session, organization_id: uuid.UUID) -> list[M
                 MediaAsset.asset_kind == MediaAssetKind.FINAL,
                 MediaAsset.handoff_status == HandoffStatus.APPROVED,
                 MediaAsset.status == MediaAssetStatus.ACTIVE,
+                library_visible(),
             )
             .order_by(MediaAsset.created_at.desc())
         )
