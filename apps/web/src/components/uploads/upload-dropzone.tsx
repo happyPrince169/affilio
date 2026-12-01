@@ -14,7 +14,7 @@ interface UploadDropzoneProps {
 }
 
 /** Folder entries from a drop (Chromium, Firefox, Safari via webkitGetAsEntry). */
-async function filesFromDataTransfer(transfer: DataTransfer): Promise<File[]> {
+export async function filesFromDataTransfer(transfer: DataTransfer): Promise<File[]> {
   const items = Array.from(transfer.items ?? []);
   const entries = items
     .map((item) => (typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null))

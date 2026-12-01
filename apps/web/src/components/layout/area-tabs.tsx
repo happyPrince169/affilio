@@ -14,6 +14,7 @@ export const AREAS = {
     { label: "Videos", href: "/content" },
     { label: "Upload videos", href: "/uploads" },
     { label: "Studio", href: "/studio" },
+    { label: "Reup", href: "/reup" },
   ],
 } as const;
 

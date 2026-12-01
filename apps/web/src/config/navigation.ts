@@ -78,6 +78,14 @@ export const mainNavigation: NavItem[] = [
     parent: "/content",
   },
   {
+    title: "Reup",
+    href: "/reup",
+    icon: FolderOpen,
+    description: "Import source videos and find them again.",
+    section: "hidden",
+    parent: "/content",
+  },
+  {
     title: "Publishing",
     href: "/distribution",
     icon: CalendarCheck,

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from affilio.core.config import Settings
@@ -209,24 +210,38 @@ class MediaRootRegistry:
     def ensure_db_roots(self, session: Session, organization_id: uuid.UUID) -> dict[str, MediaRoot]:
         """Make sure a `media_roots` row exists for every known key (configured or not), except
         the optional roots."""
-        existing = {
-            root.key: root
-            for root in session.scalars(
-                select(MediaRoot).where(MediaRoot.organization_id == organization_id)
+
+        def load() -> dict[str, MediaRoot]:
+            return {
+                root.key: root
+                for root in session.scalars(
+                    select(MediaRoot).where(MediaRoot.organization_id == organization_id)
+                )
+            }
+
+        existing = load()
+        missing = [
+            key
+            for key in ROOT_KEYS
+            # No row for an optional root until it is configured: older code can still run.
+            if key not in existing and not (key in OPTIONAL_ROOT_KEYS and self.get(key) is None)
+        ]
+        if not missing:
+            return existing
+        for key in missing:
+            kind, access, name = ROOT_KEYS[key]
+            # Two processes may do this at once, the first time: the second finds the row.
+            session.execute(
+                insert(MediaRoot)
+                .values(
+                    organization_id=organization_id,
+                    key=key,
+                    kind=kind,
+                    access=access,
+                    name=name,
+                    scan_enabled=kind in SCANNABLE_KINDS,
+                )
+                .on_conflict_do_nothing(index_elements=["organization_id", "key"])
             )
-        }
-        for key, (kind, access, name) in ROOT_KEYS.items():
-            if key in existing or (key in OPTIONAL_ROOT_KEYS and self.get(key) is None):
-                continue  # no row until it is configured: older code can still run
-            root = MediaRoot(
-                organization_id=organization_id,
-                key=key,
-                kind=kind,
-                access=access,
-                name=name,
-                scan_enabled=kind in SCANNABLE_KINDS,
-            )
-            session.add(root)
-            existing[key] = root
-        session.flush()
+        existing = load()
         return existing

@@ -1,0 +1,284 @@
+"use client";
+
+import type { ReupSource, ReupSummary, SourceClass } from "@affilio/shared-types";
+import { STUDIO_PROCESSING_STATUSES } from "@affilio/shared-types";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { Film } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { useAuth } from "@/components/auth/auth-provider";
+import { ANSWERS, CLASS_LABELS, CLASS_OPTIONS } from "@/components/reup/labels";
+import { SourceDialog } from "@/components/reup/source-dialog";
+import { useReupChange } from "@/components/reup/use-reup-change";
+import { Choice, Field, STATUS_LABELS } from "@/components/studio/shared";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { absoluteApiUrl } from "@/lib/api/media";
+import { reupApi, reupQueries } from "@/lib/api/reup";
+import { formatDuration } from "@/lib/format";
+
+const ALL = "All";
+
+export function SourceLibrary(props: { workspaceId: string; summary: ReupSummary | undefined }) {
+  const { can } = useAuth();
+  const { workspaceId } = props;
+  const [search, setSearch] = useState("");
+  const [q, setQ] = useState("");
+  const [sourceClass, setClass] = useState("");
+  const [platform, setPlatform] = useState("");
+  const [status, setStatus] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [page, setPage] = useState(1);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => {
+    const handle = setTimeout(() => {
+      setQ(search.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(handle);
+  }, [search]);
+
+  const platforms = useQuery(reupQueries.platforms(workspaceId));
+  const sources = useQuery({
+    ...reupQueries.sources({
+      workspace_id: workspaceId,
+      q,
+      platform,
+      source_class: sourceClass === "unclassified" ? "" : sourceClass,
+      unclassified: sourceClass === "unclassified",
+      status,
+      date_from: from,
+      date_to: to,
+      page,
+    }),
+    placeholderData: keepPreviousData,
+  });
+  const classify = useReupChange(
+    (v: { ids: string[]; value: SourceClass }) => reupApi.classify(v.ids, v.value),
+    (r) => `${r.changed} classified`,
+    () => setPicked([]),
+  );
+  const classifyAll = useReupChange(
+    (value: SourceClass) => reupApi.classifyAll(workspaceId, value),
+    (r) => `${r.changed} classified`,
+  );
+  const set = (apply: (v: string) => void) => (value: string) => {
+    apply(value);
+    setPage(1);
+    setPicked([]);
+  };
+  const items = sources.data?.items ?? [];
+  const pages = sources.data
+    ? Math.max(1, Math.ceil(sources.data.total / sources.data.page_size))
+    : 1;
+  const filtered = Boolean(q || sourceClass || platform || status || from || to);
+  const opened = items.find((i) => i.id === open);
+  const waiting = props.summary?.unclassified ?? 0;
+
+  return (
+    <section aria-label="Source library" className="space-y-4">
+      {can("edit") && waiting ? (
+        <div className="flex flex-wrap items-end gap-3 rounded-xl border p-3 text-sm">
+          <span className="pb-2">
+            {waiting} video{waiting === 1 ? " is" : "s are"} not classified yet.
+          </span>
+          <Choice
+            label={`Mark all ${waiting} as`}
+            empty="Choose"
+            value=""
+            disabled={classifyAll.isPending}
+            onChange={(v) => v && classifyAll.mutate(v as SourceClass)}
+            options={ANSWERS}
+          />
+        </div>
+      ) : null}
+      <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <Field label="Search">
+          {(id) => (
+            <Input
+              id={id}
+              type="search"
+              value={search}
+              placeholder="Title, creator, link"
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          )}
+        </Field>
+        <Choice
+          label="From"
+          empty={ALL}
+          value={sourceClass}
+          onChange={set(setClass)}
+          options={[{ value: "unclassified", label: "Not classified" }, ...CLASS_OPTIONS]}
+        />
+        <Choice
+          label="Platform"
+          empty={ALL}
+          value={platform}
+          onChange={set(setPlatform)}
+          options={(platforms.data ?? []).map((p) => ({ value: p, label: p }))}
+        />
+        <Choice
+          label="Status"
+          empty={ALL}
+          value={status}
+          onChange={set(setStatus)}
+          options={STUDIO_PROCESSING_STATUSES.map((x) => ({ value: x, label: STATUS_LABELS[x] }))}
+        />
+        <Field label="Imported from">
+          {(id) => (
+            <Input
+              id={id}
+              type="date"
+              value={from}
+              onChange={(e) => set(setFrom)(e.target.value)}
+            />
+          )}
+        </Field>
+        <Field label="Imported to">
+          {(id) => (
+            <Input id={id} type="date" value={to} onChange={(e) => set(setTo)(e.target.value)} />
+          )}
+        </Field>
+      </div>
+      {sources.isPending ? (
+        <Skeleton className="h-64 rounded-xl" aria-busy />
+      ) : sources.isError ? (
+        <p className="text-sm text-destructive">{sources.error.message}</p>
+      ) : items.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">
+          {filtered ? "No videos match." : "No source videos yet. Import the first ones."}
+        </p>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-end gap-3 text-sm">
+            <span className="pb-2 text-muted-foreground">{sources.data.total} videos</span>
+            {can("edit") ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPicked(picked.length ? [] : items.map((i) => i.id))}
+                >
+                  {picked.length ? "Clear selection" : "Select page"}
+                </Button>
+                {picked.length ? (
+                  <Choice
+                    label={`Mark ${picked.length} selected as`}
+                    empty="Choose"
+                    value=""
+                    disabled={classify.isPending}
+                    onChange={(v) => v && classify.mutate({ ids: picked, value: v as SourceClass })}
+                    options={CLASS_OPTIONS}
+                  />
+                ) : null}
+              </>
+            ) : null}
+          </div>
+          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+            {items.map((item) => (
+              <li key={item.id}>
+                <SourceCard
+                  item={item}
+                  selectable={can("edit")}
+                  selected={picked.includes(item.id)}
+                  onSelect={(on) =>
+                    setPicked(on ? [...picked, item.id] : picked.filter((x) => x !== item.id))
+                  }
+                  onOpen={() => setOpen(item.id)}
+                />
+              </li>
+            ))}
+          </ul>
+          {pages > 1 ? (
+            <div className="flex items-center gap-2 text-sm">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page <= 1}
+                onClick={() => setPage(page - 1)}
+              >
+                Previous
+              </Button>
+              Page {page} of {pages}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page >= pages}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          ) : null}
+        </>
+      )}
+      <Dialog open={opened !== undefined} onOpenChange={(v) => (v ? null : setOpen(null))}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          {opened ? <SourceDialog key={opened.id} source={opened} /> : null}
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}
+
+function SourceCard(props: {
+  item: ReupSource;
+  selectable: boolean;
+  selected: boolean;
+  onSelect: (on: boolean) => void;
+  onOpen: () => void;
+}) {
+  const { item } = props;
+  const image = absoluteApiUrl(item.thumbnail_url);
+  return (
+    <div className="relative overflow-hidden rounded-xl border bg-card">
+      <button
+        type="button"
+        onClick={props.onOpen}
+        className="block w-full text-left outline-none focus-visible:ring-2"
+      >
+        <div className="flex aspect-[4/5] items-center justify-center bg-muted">
+          {image ? (
+            // eslint-disable-next-line @next/next/no-img-element -- served by the API
+            <img
+              src={image}
+              alt=""
+              loading="lazy"
+              className="size-full object-cover"
+              crossOrigin="use-credentials"
+            />
+          ) : (
+            <Film className="size-8 text-muted-foreground" aria-hidden />
+          )}
+        </div>
+        <div className="space-y-1 p-2 text-xs">
+          <p className="truncate font-medium">{item.title}</p>
+          <p className="text-muted-foreground">
+            {item.duration_seconds ? formatDuration(item.duration_seconds) : ""} {item.creator_name}
+          </p>
+          <div className="flex flex-wrap gap-1">
+            <Badge variant={item.source_class === "unknown" ? "outline" : "secondary"}>
+              {CLASS_LABELS[item.source_class]}
+            </Badge>
+            {item.problem ? <Badge variant="destructive">No preview</Badge> : null}
+          </div>
+        </div>
+      </button>
+      {props.selectable ? (
+        <Checkbox
+          className="absolute top-2 left-2 size-5 bg-background"
+          aria-label={`Select ${item.title}`}
+          checked={props.selected}
+          onCheckedChange={(v) => props.onSelect(v === true)}
+        />
+      ) : null}
+    </div>
+  );
+}

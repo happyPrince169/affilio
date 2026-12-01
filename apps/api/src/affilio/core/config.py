@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     media_exports_path: Path | None = None
     # Reup: external source videos, one folder per workspace id. Read-only; empty = off.
     media_sources_path: Path | None = None
+    media_sources_writable: bool = False  # true on the worker only: places imported sources
     # AFFILIO Studio (F0): the only root Studio writes (CFR working copies). Unset = Studio
     # ingest is off; nothing else depends on it.
     media_studio_path: Path | None = None

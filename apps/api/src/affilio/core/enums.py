@@ -593,3 +593,8 @@ class UsageContext(StrEnum):
     PAID_ADS = "paid_ads"
     CLIENT_DELIVERY = "client_delivery"
     OTHER = "other"
+
+
+class UploadPurpose(StrEnum):
+    FINAL = "final"  # a finished video (editor upload)
+    SOURCE = "source"  # an external source video (Reup import)

@@ -619,3 +619,20 @@ studio_assets             + source_platform, source_url, source_video_id, creato
 ```
 
 The downgrade puts every final with lineage back to `pending_review` before it removes the check.
+
+## Source imports (migration `0032_source_imports`)
+
+R0B (`docs/milestones/R0B-source-import.md`). Additive; the taxonomy columns become nullable for
+sources only.
+
+```
+media_uploads  + purpose final|source, workspace_id, source_item JSONB, dedupe_scope
+               CHECK purpose_fields: a final has its taxonomy, a source its workspace and item
+               UNIQUE (organization, dedupe_scope, verified_sha256) finalized finals,
+                      NULLS NOT DISTINCT (NULL = the ordinary library)
+               UNIQUE (workspace, verified_sha256) finalized sources
+               INDEX (workspace_id, created_at)
+```
+
+The downgrade removes the import records (sources and files stay) and marks finals that were only
+unique within their scope as duplicates.

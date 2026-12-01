@@ -6,10 +6,13 @@ confirmation are operator statements; there is no approval and nothing here judg
 
 from __future__ import annotations
 
+import re
 import uuid
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from affilio.core.audit import record_audit
@@ -22,6 +25,7 @@ from affilio.core.enums import (
     StudioMediaType,
     StudioProcessingStatus,
     StudioSourceType,
+    ThumbnailStatus,
 )
 from affilio.core.errors import AppError, NotFoundError
 from affilio.core.redaction import Redactor
@@ -35,6 +39,9 @@ from affilio.modules.media.roots import MediaRootRegistry, normalize_relative_pa
 from affilio.modules.studio import schemas as s
 from affilio.modules.studio.models import StudioAsset
 from affilio.modules.studio.service import StudioConflictError, StudioError, _get
+
+BULK = 500
+FILE_SUFFIX = re.compile(r"\.(mp4|mov|m4v|mkv|webm|avi)$", re.IGNORECASE)
 
 
 class DuplicateSourceError(StudioConflictError):
@@ -53,6 +60,8 @@ def register_source(
     settings: Settings,
     registry: MediaRootRegistry,
     identity=None,
+    title: str | None = None,
+    verified_sha256: str | None = None,
 ) -> tuple[StudioAsset, bool]:
     """Register one file that lies in the workspace's own folder of the sources root. Called by
     a trusted import (R0B); reading the same file again returns the same source."""
@@ -97,15 +106,32 @@ def register_source(
     )
     try:
         with session.begin_nested():
-            return _register(session, actor, workspace.id, ctx, relative, body, identity)
+            return _register(
+                session,
+                actor,
+                workspace.id,
+                ctx,
+                relative,
+                body,
+                identity,
+                title=title,
+                verified_sha256=verified_sha256,
+            )
     except AppError:
         session.expire_all()
         raise
 
 
-def _register(session, actor, workspace_id, ctx, relative, body, identity):
+def _register(
+    session, actor, workspace_id, ctx, relative, body, identity, *, title, verified_sha256
+):
     asset, created = media_ingest.register_source(
-        ctx, relative, workspace_id=workspace_id, source_class=body.source_class
+        ctx,
+        relative,
+        workspace_id=workspace_id,
+        source_class=body.source_class,
+        title=title,
+        verified_sha256=verified_sha256,
     )
     if not created:
         known = session.scalar(select(StudioAsset).where(StudioAsset.media_asset_id == asset.id))
@@ -212,13 +238,146 @@ def classify(
     return row
 
 
-def source_response(row: StudioAsset) -> s.SourceResponse:
+def classify_many(
+    session: Session, actor: Actor, body: s.BulkClassify, *, identity
+) -> s.ClassifyResult:
+    """All or nothing: one unknown id and nothing changes."""
+    remaining = 0
+    if body.unclassified_in is not None:
+        workspace = workspaces.get_workspace(session, actor, body.unclassified_in)
+        open_sources = select(StudioAsset.id).where(
+            StudioAsset.workspace_id == workspace.id,
+            StudioAsset.source_platform.is_not(None),
+            StudioAsset.classified_at.is_(None),
+        )
+        total = session.scalar(select(func.count()).select_from(open_sources.subquery())) or 0
+        ids = list(session.scalars(open_sources.order_by(StudioAsset.id).limit(BULK)))
+        remaining = total - len(ids)
+    else:
+        ids = sorted(set(body.ids), key=str)
+    for studio_asset_id in ids:
+        classify(session, actor, studio_asset_id, body.source_class, identity=identity)
+    return s.ClassifyResult(changed=len(ids), remaining=remaining)
+
+
+def update_source(
+    session: Session, actor: Actor, studio_asset_id: uuid.UUID, body: s.SourceUpdate, *, identity
+) -> StudioAsset:
+    row = get_source(session, actor, studio_asset_id)
+    changed = body.model_dump(exclude_unset=True, exclude={"source_class", "title"})
+    if changed.get("source_platform", "x") is None:
+        raise StudioError("A source needs a platform")
+    for name, value in changed.items():
+        setattr(row, name, value)
+    if body.title:
+        row.media_asset.title = body.title
+    try:
+        with session.begin_nested():
+            session.flush()
+    except IntegrityError:
+        session.expire_all()
+        raise DuplicateSourceError("Another source in this workspace has this video ID") from None
+    if changed or body.title:
+        record_audit(
+            session,
+            organization_id=actor.organization_id,
+            identity=identity,
+            action="reup.source_updated",
+            entity_type="studio_asset",
+            entity_id=row.id,
+            data={"fields": sorted([*changed, *(["title"] if body.title else [])])},
+        )
+    if body.source_class is not None:
+        classify(session, actor, row.id, body.source_class, identity=identity)
+    return row
+
+
+@dataclass(frozen=True, slots=True)
+class SourceFilters:
+    workspace_id: uuid.UUID
+    q: str | None = None
+    platform: str | None = None
+    source_class: SourceClass | None = None
+    status: StudioProcessingStatus | None = None
+    unclassified: bool = False
+    batch: str | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+    page: int = 1
+    page_size: int = 48
+
+
+def list_sources(session: Session, actor: Actor, f: SourceFilters) -> tuple[list[StudioAsset], int]:
+    workspace = workspaces.get_workspace(session, actor, f.workspace_id)
+    stmt = (
+        select(StudioAsset)
+        .join(MediaAsset, MediaAsset.id == StudioAsset.media_asset_id)
+        .where(
+            StudioAsset.workspace_id == workspace.id,
+            StudioAsset.source_platform.is_not(None),
+        )
+    )
+    if f.q:
+        # Titles are tidied file names; a pasted file name finds its video too.
+        tidy = media_ingest.title_from_name(FILE_SUFFIX.sub("", f.q) + ".file")
+        stmt = stmt.where(
+            or_(
+                MediaAsset.title.icontains(f.q, autoescape=True),
+                MediaAsset.title.icontains(tidy, autoescape=True),
+                StudioAsset.creator_name.icontains(f.q, autoescape=True),
+                StudioAsset.source_video_id.icontains(f.q, autoescape=True),
+                StudioAsset.source_url.icontains(f.q, autoescape=True),
+            )
+        )
+    if f.platform:
+        stmt = stmt.where(StudioAsset.source_platform == f.platform)
+    if f.source_class:
+        stmt = stmt.where(MediaAsset.source_class == f.source_class)
+    if f.status:
+        stmt = stmt.where(StudioAsset.processing_status == f.status)
+    if f.unclassified:
+        stmt = stmt.where(StudioAsset.classified_at.is_(None))
+    if f.batch:
+        stmt = stmt.where(StudioAsset.import_batch == f.batch)
+    if f.date_from:
+        stmt = stmt.where(StudioAsset.acquired_on >= f.date_from)
+    if f.date_to:
+        stmt = stmt.where(StudioAsset.acquired_on <= f.date_to)
+    total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = session.scalars(
+        stmt.options(selectinload(StudioAsset.media_asset).selectinload(MediaAsset.variants))
+        .order_by(StudioAsset.created_at.desc(), StudioAsset.id)
+        .offset((f.page - 1) * f.page_size)
+        .limit(f.page_size)
+    )
+    return list(rows), total
+
+
+def platforms(session: Session, actor: Actor, workspace_id: uuid.UUID) -> list[str]:
+    workspace = workspaces.get_workspace(session, actor, workspace_id)
+    return list(
+        session.scalars(
+            select(StudioAsset.source_platform)
+            .where(
+                StudioAsset.workspace_id == workspace.id,
+                StudioAsset.source_platform.is_not(None),
+            )
+            .distinct()
+            .order_by(StudioAsset.source_platform)
+            .limit(50)
+        )
+    )
+
+
+def source_response(row: StudioAsset, *, prefix: str = "/api/v1/studio") -> s.SourceResponse:
+    media = row.media_asset
+    failed = row.processing_status == StudioProcessingStatus.FAILED
     return s.SourceResponse(
         id=row.id,
         media_asset_id=row.media_asset_id,
         workspace_id=row.workspace_id,
-        title=row.media_asset.title,
-        source_class=row.media_asset.source_class or SourceClass.UNKNOWN,
+        title=media.title,
+        source_class=media.source_class or SourceClass.UNKNOWN,
         classification_origin=row.classification_origin,
         classified_at=row.classified_at,
         source_platform=row.source_platform or "",
@@ -229,6 +388,18 @@ def source_response(row: StudioAsset) -> s.SourceResponse:
         acquired_on=row.acquired_on,
         import_batch=row.import_batch,
         content_hash=row.content_hash,
+        processing_status=row.processing_status,
+        problem="The preview could not be prepared" if failed else None,
+        duration_seconds=media.duration_seconds,
+        width=media.width,
+        height=media.height,
+        created_at=row.created_at,
+        thumbnail_url=(
+            f"{prefix}/assets/{row.id}/thumbnail"
+            if media.thumbnail_status == ThumbnailStatus.READY
+            else None
+        ),
+        preview_url=f"{prefix}/assets/{row.id}/preview",
     )
 
 

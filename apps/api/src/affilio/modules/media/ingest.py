@@ -551,6 +551,8 @@ def register_source(
     *,
     workspace_id: uuid.UUID,
     source_class: SourceClass,
+    title: str | None = None,
+    verified_sha256: str | None = None,
 ) -> tuple[MediaAsset, bool]:
     """Register an external source video under the sources root (Reup). Never footage, never a
     final: no scan, library or publishing path accepts it. The file is only read. Returns
@@ -578,10 +580,10 @@ def register_source(
         organization_id=ctx.organization_id,
         workspace_id=workspace_id,
         source_class=source_class,
-        title=title_from_name(entry.path.name),
+        title=title_from_name(title or entry.path.name),
         status=MediaAssetStatus.ACTIVE,
         asset_kind=MediaAssetKind.SOURCE,
-        thumbnail_status=ThumbnailStatus.SKIPPED,
+        thumbnail_status=ThumbnailStatus.PENDING,  # made by the worker, like any other
         first_seen_at=ctx.now,
         last_seen_at=ctx.now,
     )
@@ -593,7 +595,7 @@ def register_source(
         file_size=entry.size,
         modified_at=mtime_from_ns(entry.mtime_ns),
         fingerprint=fingerprint,
-        content_hash=full_hash(entry.path),
+        content_hash=verified_sha256 or full_hash(entry.path),
         last_seen_at=ctx.now,
         relative_path=entry.relative_path,
         file_name=entry.path.name,
@@ -671,7 +673,9 @@ class DuplicateMatch:
     content_hash: str  # the confirmed full SHA-256 shared by both files
 
 
-def _present_variants(session: Session, organization_id: uuid.UUID, kind: MediaVariantKind) -> Any:
+def _present_variants(
+    session: Session, organization_id: uuid.UUID, kind: MediaVariantKind, condition: Any = None
+) -> Any:
     return (
         select(MediaFileVariant)
         .join(MediaAsset, MediaAsset.id == MediaFileVariant.asset_id)
@@ -680,6 +684,7 @@ def _present_variants(session: Session, organization_id: uuid.UUID, kind: MediaV
             MediaAsset.organization_id == organization_id,
             MediaFileVariant.kind == kind,
             MediaFileVariant.status == MediaVariantStatus.PRESENT,
+            *([] if condition is None else [condition]),
         )
         .order_by(MediaFileVariant.created_at, MediaFileVariant.id)
     )
@@ -692,11 +697,12 @@ def candidate_duplicates(
     kind: MediaVariantKind,
     size: int,
     fingerprint: str,
+    condition: Any = None,
 ) -> list[MediaFileVariant]:
     """Present variants of `kind` in the organization with the same size and sampled
     fingerprint. A hint only (3 MiB sampled): never treat it as proof of identical content;
     confirm with `find_duplicate`."""
-    stmt = _present_variants(session, organization_id, kind).where(
+    stmt = _present_variants(session, organization_id, kind, condition).where(
         MediaFileVariant.file_size == size, MediaFileVariant.fingerprint == fingerprint
     )
     return list(session.scalars(stmt))
@@ -711,6 +717,7 @@ def find_duplicate(
     size: int,
     fingerprint: str,
     content_hash: str,
+    condition: Any = None,
 ) -> DuplicateMatch | None:
     """Existing variant with the same full content as a file whose SHA-256 is `content_hash`.
 
@@ -720,14 +727,19 @@ def find_duplicate(
     Returns None when nothing is confirmed; the organization boundary is always applied.
     """
     by_hash = session.scalars(
-        _present_variants(session, organization_id, kind).where(
+        _present_variants(session, organization_id, kind, condition).where(
             MediaFileVariant.content_hash == content_hash
         )
     ).first()
     if by_hash is not None:
         return DuplicateMatch(asset=by_hash.asset, variant=by_hash, content_hash=content_hash)
     for candidate in candidate_duplicates(
-        session, organization_id, kind=kind, size=size, fingerprint=fingerprint
+        session,
+        organization_id,
+        kind=kind,
+        size=size,
+        fingerprint=fingerprint,
+        condition=condition,
     ):
         if candidate.content_hash is None:
             binding = registry.get(candidate.root.key)

@@ -123,22 +123,29 @@ def test_edited_caption_is_approved_too(api, db_session, organization, media_dir
     assert job.approved_snapshot.caption.startswith("Caption sửa tay")
 
 
-def test_late_approval_moves_to_the_next_free_time(api, db_session, organization, media_dirs):
+def test_late_approval_moves_to_the_next_free_time(
+    api, db_session, organization, media_dirs, monkeypatch
+):
+    # A fixed afternoon, whatever time the tests run; in the future for the rest of the system.
+    clock = (datetime.now(TZ) + timedelta(days=2)).replace(hour=14, minute=0, second=0)
+
+    class Afternoon(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz) if tz else clock.replace(tzinfo=None)
+
     _setup(api, db_session, organization, media_dirs, n=1)
     [job] = _jobs(db_session)
     # The planned time has already passed (the operator approves late in the day).
-    today_local = datetime.now(TZ)
-    job.scheduled_at = today_local.replace(hour=0, minute=1, second=0, microsecond=0)
-    job.planned_for = today_local.date()
+    job.scheduled_at = clock.replace(hour=0, minute=1)
+    job.planned_for = clock.date()
     db_session.commit()
-    if today_local.hour >= 21:
-        pytest.skip("too close to the end of the default posting window to test a move")
-    board = _board(api, day=today_local.date())
+    monkeypatch.setattr("affilio.modules.autopilot.today.datetime", Afternoon)
+    board = _board(api, day=clock.date())
     [result] = _approve(api, board["cards"])
-    assert result["ok"] is True
-    assert datetime.fromisoformat(result["scheduled_at"]) >= datetime.now(UTC) + timedelta(
-        minutes=4
-    )
+    assert result["ok"] is True, result
+    when = datetime.fromisoformat(result["scheduled_at"])
+    assert clock + timedelta(minutes=4) <= when < clock.replace(hour=22)
 
 
 def test_skipped_posts_are_counted_and_not_approved(api, db_session, organization, media_dirs):

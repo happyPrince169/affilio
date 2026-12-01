@@ -36,6 +36,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import ClassVar
 
 import structlog
 from sqlalchemy import or_, select
@@ -44,14 +45,20 @@ from sqlalchemy.orm import Session, selectinload
 
 from affilio.core.audit import record_audit
 from affilio.core.config import Settings
-from affilio.core.enums import CategoryFacet, IngestSource, MediaVariantKind, UploadStatus
+from affilio.core.enums import (
+    CategoryFacet,
+    IngestSource,
+    MediaVariantKind,
+    UploadPurpose,
+    UploadStatus,
+)
 from affilio.core.errors import AppError
 from affilio.core.redaction import Redactor
 from affilio.modules.media import ingest, usage
 from affilio.modules.media.fingerprint import quick_fingerprint
 from affilio.modules.media.models import MediaRoot, MediaUpload
 from affilio.modules.media.probe import FFprobe, ProbeError, Prober
-from affilio.modules.media.roots import MediaRootRegistry
+from affilio.modules.media.roots import MediaRootRegistry, RootBinding
 from affilio.modules.media.upload_storage import (
     ReadyStore,
     StagingStore,
@@ -103,7 +110,13 @@ def sha256_of(path: Path, *, on_progress=None) -> str:
 
 
 def claim_next(
-    session: Session, *, now: datetime, lease_seconds: int, max_attempts: int, worker_id: str
+    session: Session,
+    *,
+    now: datetime,
+    lease_seconds: int,
+    max_attempts: int,
+    worker_id: str,
+    purpose: UploadPurpose = UploadPurpose.FINAL,
 ) -> MediaUpload | None:
     """Claim one `uploaded` session, or one whose `verifying`/`finalizing` lease expired.
     Sessions that exhausted their attempts are failed here so they stop being retried."""
@@ -115,11 +128,13 @@ def claim_next(
             selectinload(MediaUpload.content_type),
         )
         .where(
+            MediaUpload.purpose == purpose,
             or_(
                 MediaUpload.status == UploadStatus.UPLOADED,
+                # A released lease (NULL) is free at once.
                 MediaUpload.status.in_([UploadStatus.VERIFYING, UploadStatus.FINALIZING])
-                & (MediaUpload.lease_until < now),
-            )
+                & or_(MediaUpload.lease_until.is_(None), MediaUpload.lease_until < now),
+            ),
         )
         .order_by(MediaUpload.uploaded_at, MediaUpload.id)
         .limit(1)
@@ -155,6 +170,52 @@ class Finalizer:
     prober: Prober
     worker_id: str = "finalizer"
 
+    # What this finalizer handles and where its files go; Reup's importer answers differently.
+    purpose: ClassVar[UploadPurpose] = UploadPurpose.FINAL
+
+    def _enabled(self) -> bool:
+        return self.settings.media_uploads_writable
+
+    def _binding(self) -> RootBinding | None:
+        return self.registry.uploads
+
+    def _stores(
+        self, organization_id: uuid.UUID
+    ) -> tuple[Path, MediaRoot, StagingStore, ReadyStore]:
+        path, root_row = self._uploads(organization_id)
+        staging = StagingStore.for_root(path)
+        assert staging is not None  # noqa: S101
+        return path, root_row, staging, ReadyStore.for_root(path)
+
+    def _folders(self, upload: MediaUpload, now: datetime) -> list[str]:
+        return ReadyStore.directory_parts(upload.organization_id, now)
+
+    def _relative(self, folders: list[str], filename: str) -> str:
+        return ReadyStore.relative_path(folders, filename)
+
+    def _recorded_folders(self, relative_path: str) -> tuple[list[str], str]:
+        parts = relative_path.split("/")
+        return parts[1:-1], parts[-1]  # drop the leading `ready`
+
+    def _existing(
+        self, upload: MediaUpload, size: int, fingerprint: str, content_hash: str
+    ) -> uuid.UUID | None:
+        """A video with the same content that this upload's owner may know about."""
+        match = ingest.find_duplicate(
+            self.session,
+            upload.organization_id,
+            self.registry,
+            kind=MediaVariantKind.FINAL,
+            size=size,
+            fingerprint=fingerprint,
+            content_hash=content_hash,
+            condition=usage.scope_condition(upload.dedupe_scope),
+        )
+        if match is None:
+            return None
+        self._declare_sources(upload, match.asset.id)
+        return match.asset.id
+
     @classmethod
     def build(
         cls,
@@ -177,7 +238,7 @@ class Finalizer:
     # -- entry point ---------------------------------------------------------------------
     def run_next(self, *, now: datetime | None = None) -> Outcome | None:
         """Claim and process one session. Returns None when nothing was due."""
-        if not self.settings.media_uploads_writable:
+        if not self._enabled():
             return None
         now = now or datetime.now(UTC)
         upload = claim_next(
@@ -186,6 +247,7 @@ class Finalizer:
             lease_seconds=self.settings.upload_finalize_lease_seconds,
             max_attempts=self.settings.upload_finalize_max_attempts,
             worker_id=self.worker_id,
+            purpose=self.purpose,
         )
         if upload is None:
             return None
@@ -232,10 +294,7 @@ class Finalizer:
         return binding.path, roots["uploads"]
 
     def _process(self, upload: MediaUpload, now: datetime) -> Outcome:
-        uploads_path, root_row = self._uploads(upload.organization_id)
-        staging = StagingStore.for_root(uploads_path)
-        assert staging is not None  # noqa: S101
-        ready = ReadyStore.for_root(uploads_path)
+        uploads_path, root_row, staging, ready = self._stores(upload.organization_id)
         try:
             staged = staging.stat_regular(upload.organization_id, upload.staging_name)
         except StorageError as exc:
@@ -243,7 +302,9 @@ class Finalizer:
         staging_path = staging.path_for(upload.organization_id, upload.staging_name)
 
         if upload.status == UploadStatus.FINALIZING and upload.final_relative_path:
-            return self._resume_placement(upload, staged, staging_path, ready, root_row, now)
+            return self._resume_placement(
+                upload, staged, staging_path, ready, root_row, now, uploads_path, staging
+            )
 
         if staged is None:
             raise FinalizationFailedError("staging_missing", "staged file is gone before placement")
@@ -270,21 +331,12 @@ class Finalizer:
         except ProbeError as exc:
             raise FinalizationFailedError("invalid_media", f"{exc.kind}: {exc.message}") from exc
 
-        match = ingest.find_duplicate(
-            self.session,
-            upload.organization_id,
-            self.registry,
-            kind=MediaVariantKind.FINAL,
-            size=staged.st_size,
-            fingerprint=fingerprint,
-            content_hash=content_hash,
-        )
-        if match is not None:
-            self._declare_sources(upload, match.asset.id)
-            return self._duplicate(upload, match.asset.id, staging, now)
+        existing = self._existing(upload, staged.st_size, fingerprint, content_hash)
+        if existing is not None:
+            return self._duplicate(upload, existing, staging, now)
 
         # Destination: UUID name under a date shard; classification stays in the database.
-        parts = ReadyStore.directory_parts(upload.organization_id, now)
+        parts = self._folders(upload, now)
         try:
             filename = physical_name(upload.id, upload.safe_filename)
             dir_fd = ready.open_directory(parts, create=True)
@@ -295,14 +347,14 @@ class Finalizer:
             # (organization, verified_sha256) decides concurrent identical uploads here.
             upload.verified_sha256 = content_hash
             upload.fingerprint = fingerprint
-            upload.final_relative_path = ReadyStore.relative_path(parts, filename)
+            upload.final_relative_path = self._relative(parts, filename)
             upload.status = UploadStatus.FINALIZING
             try:
                 self.session.commit()
             except IntegrityError:
                 self.session.rollback()
-                winner = self._winner(upload.organization_id, content_hash)
                 upload = self._reload(upload.id)
+                winner = self._winner(upload, content_hash)
                 if upload.source_asset_ids:
                     # Its sources must reach the surviving video: come back when that exists.
                     raise RetryableError("an identical upload is being finalized") from None
@@ -321,16 +373,16 @@ class Finalizer:
         ready: ReadyStore,
         root_row: MediaRoot,
         now: datetime,
+        uploads_path: Path,
+        staging: StagingStore,
     ) -> Outcome:
         """`finalizing` with an intent recorded: find out how far the previous attempt got."""
         assert upload.final_relative_path and upload.verified_sha256  # noqa: S101
-        parts = upload.final_relative_path.split("/")
-        folders, filename = parts[1:-1], parts[-1]  # drop the leading `ready`
+        folders, filename = self._recorded_folders(upload.final_relative_path)
         try:
             dir_fd = ready.open_directory(folders, create=staged is not None)
         except (StorageError, OSError) as exc:
             raise FinalizationFailedError("destination_unavailable", str(exc)) from exc
-        uploads_path = ready.root.parent
         try:
             dest = ready.stat_entry(dir_fd, filename)
             if dest is None:
@@ -359,8 +411,6 @@ class Finalizer:
             raise FinalizationFailedError("destination_conflict", str(exc)) from exc
         finally:
             os.close(dir_fd)
-        staging = StagingStore.for_root(uploads_path)
-        assert staging is not None  # noqa: S101
         return self._register(upload, root_row, staging, now)
 
     @staticmethod
@@ -576,7 +626,7 @@ class Finalizer:
         )
         self.session.commit()
         if code in {"invalid_media", "hash_mismatch", "size_mismatch", "staging_invalid"}:
-            binding = self.registry.uploads
+            binding = self._binding()
             staging = StagingStore.for_root(binding.path) if binding is not None else None
             if staging is not None:
                 with contextlib.suppress(StorageError, OSError):
@@ -604,10 +654,13 @@ class Finalizer:
         assert upload is not None  # noqa: S101
         return upload
 
-    def _winner(self, organization_id: uuid.UUID, content_hash: str) -> uuid.UUID | None:
+    def _winner(self, upload: MediaUpload, content_hash: str) -> uuid.UUID | None:
         other = self.session.scalar(
             select(MediaUpload).where(
-                MediaUpload.organization_id == organization_id,
+                MediaUpload.organization_id == upload.organization_id,
+                MediaUpload.purpose == upload.purpose,
+                MediaUpload.workspace_id.is_not_distinct_from(upload.workspace_id),
+                MediaUpload.dedupe_scope.is_not_distinct_from(upload.dedupe_scope),
                 MediaUpload.verified_sha256 == content_hash,
                 MediaUpload.status.in_([UploadStatus.FINALIZING, UploadStatus.COMPLETED]),
             )
@@ -644,14 +697,29 @@ def expire_and_clean(
     and remove orphan `.part` files older than the TTL. Nothing outside staging is touched."""
     now = now or datetime.now(UTC)
     counts = {"expired": 0, "staging_removed": 0, "orphans_removed": 0}
-    binding = registry.uploads
-    if binding is None or not settings.media_uploads_writable:
-        return counts
+    for binding, writable, purpose in (
+        (registry.uploads, settings.media_uploads_writable, UploadPurpose.FINAL),
+        (registry.get("sources"), settings.media_sources_writable, UploadPurpose.SOURCE),
+    ):
+        if binding is not None and writable:
+            _clean(session, binding, settings, purpose, now, counts)
+    return counts
+
+
+def _clean(
+    session: Session,
+    binding: RootBinding,
+    settings: Settings,
+    purpose: UploadPurpose,
+    now: datetime,
+    counts: dict[str, int],
+) -> None:
     staging = StagingStore.for_root(binding.path)
     if staging is None or not staging.root.is_dir():
-        return counts
+        return
     idle = session.scalars(
         select(MediaUpload).where(
+            MediaUpload.purpose == purpose,
             MediaUpload.status.in_([UploadStatus.CREATED, UploadStatus.UPLOADING]),
             MediaUpload.expires_at < now,
         )
@@ -673,6 +741,7 @@ def expire_and_clean(
     session.commit()
     terminal = session.scalars(
         select(MediaUpload).where(
+            MediaUpload.purpose == purpose,
             or_(
                 MediaUpload.status.in_(
                     [
@@ -683,7 +752,7 @@ def expire_and_clean(
                     ]
                 ),
                 (MediaUpload.status == UploadStatus.FAILED) & (MediaUpload.expires_at < now),
-            )
+            ),
         )
     ).all()
     for upload in terminal:
@@ -717,7 +786,6 @@ def expire_and_clean(
                 counts["orphans_removed"] += 1
         except OSError:
             continue
-    return counts
 
 
 __all__ = [

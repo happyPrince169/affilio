@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -19,10 +20,10 @@ from affilio.api.deps import (
     SettingsDep,
 )
 from affilio.core.audit import record_audit
-from affilio.core.enums import StudioProcessingStatus
+from affilio.core.enums import SourceClass, StudioProcessingStatus
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
-from affilio.modules.studio import metrics, reup, service, workers
+from affilio.modules.studio import imports, metrics, reup, service, workers
 from affilio.modules.studio import schemas as s
 
 router = APIRouter(prefix="/studio", tags=["studio"])
@@ -690,23 +691,158 @@ def create_baseline(body: s.BaselineCreate, session: DbSession, identity: Requir
 # ---------------------------------------------------------------------- Reup (R0A-1)
 
 
+def _imported(session, row) -> s.ImportResponse:
+    return imports.responses(session, [row])[0]
+
+
+@router.get("/reup/summary", response_model=s.ImportSummary, summary="Import progress")
+def read_import_summary(
+    workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor, settings: SettingsDep
+):
+    return imports.summary(session, actor, workspace_id, settings=settings)
+
+
+@router.post("/reup/imports", response_model=s.ImportResponse, status_code=status.HTTP_201_CREATED)
+def create_import(
+    body: s.ImportCreate, session: DbSession, identity: RequireEditor, settings: SettingsDep
+):
+    """Start one file; its bytes go to `/media/uploads/{id}/chunk`."""
+    actor_of(identity)
+    row = imports.create(session, identity, body, settings=settings)
+    _audit(
+        session,
+        identity,
+        "import_created",
+        "media_upload",
+        row,
+        workspace_id=body.workspace_id,
+        batch_id=body.batch_id,
+        source_class=body.item.source_class.value,
+    )
+    session.commit()
+    return _imported(session, row)
+
+
+@router.get("/reup/imports", response_model=s.ImportPage)
+def list_imports(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    state: s.ImportState | None = None,
+    batch_id: uuid.UUID | None = None,
+    page: Page = 1,
+    page_size: PageSize = 50,
+):
+    rows, total = imports.list_imports(
+        session,
+        actor,
+        workspace_id,
+        state=state,
+        batch_id=batch_id,
+        page=page,
+        page_size=page_size,
+    )
+    return s.ImportPage(
+        items=imports.responses(session, rows), total=total, page=page, page_size=page_size
+    )
+
+
+@router.get("/reup/imports/{import_id}", response_model=s.ImportResponse)
+def read_import(import_id: uuid.UUID, session: DbSession, actor: CurrentActor):
+    return _imported(session, imports.get_import(session, actor, import_id))
+
+
+@router.post("/reup/imports/{import_id}/complete", response_model=s.ImportResponse)
+def complete_import(import_id: uuid.UUID, session: DbSession, identity: RequireEditor):
+    actor_of(identity)
+    row = imports.complete(session, identity, import_id)
+    session.commit()
+    return _imported(session, row)
+
+
+@router.post("/reup/retry", response_model=s.RetryResult)
+def retry_failed(
+    body: s.RetryRequest, session: DbSession, identity: RequireEditor, settings: SettingsDep
+):
+    actor_of(identity)
+    result = imports.retry(session, identity, body, settings=settings)
+    session.commit()
+    return result
+
+
+@router.get("/reup/sources", response_model=s.SourcePage, summary="Search the source library")
+def list_sources(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    settings: SettingsDep,
+    q: Search = None,
+    platform: Annotated[str | None, Query(max_length=32)] = None,
+    source_class: SourceClass | None = None,
+    status_filter: Annotated[StudioProcessingStatus | None, Query(alias="status")] = None,
+    unclassified: bool = False,
+    batch: Annotated[str | None, Query(max_length=128)] = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    page: Page = 1,
+    page_size: PageSize = 48,
+):
+    items, total = reup.list_sources(
+        session,
+        actor,
+        reup.SourceFilters(
+            workspace_id=workspace_id,
+            q=q,
+            platform=platform,
+            source_class=source_class,
+            status=status_filter,
+            unclassified=unclassified,
+            batch=batch,
+            date_from=date_from,
+            date_to=date_to,
+            page=page,
+            page_size=page_size,
+        ),
+    )
+    return s.SourcePage(
+        items=[reup.source_response(row, prefix=_prefix(settings)) for row in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/reup/platforms", response_model=list[str])
+def list_platforms(workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor):
+    return reup.platforms(session, actor, workspace_id)
+
+
+@router.post("/reup/sources/classify", response_model=s.ClassifyResult)
+def classify_sources(body: s.BulkClassify, session: DbSession, identity: RequireEditor):
+    result = reup.classify_many(session, actor_of(identity), body, identity=identity)
+    session.commit()
+    return result
+
+
 @router.get("/reup/sources/{studio_asset_id}", response_model=s.SourceResponse)
-def read_source(studio_asset_id: uuid.UUID, session: DbSession, actor: CurrentActor):
-    return reup.source_response(reup.get_source(session, actor, studio_asset_id))
+def read_source(
+    studio_asset_id: uuid.UUID, session: DbSession, actor: CurrentActor, settings: SettingsDep
+):
+    row = reup.get_source(session, actor, studio_asset_id)
+    return reup.source_response(row, prefix=_prefix(settings))
 
 
 @router.patch("/reup/sources/{studio_asset_id}", response_model=s.SourceResponse)
-def classify_source(
+def update_source(
     studio_asset_id: uuid.UUID,
-    body: s.SourceClassify,
+    body: s.SourceUpdate,
     session: DbSession,
     identity: RequireEditor,
+    settings: SettingsDep,
 ):
-    row = reup.classify(
-        session, actor_of(identity), studio_asset_id, body.source_class, identity=identity
-    )
+    row = reup.update_source(session, actor_of(identity), studio_asset_id, body, identity=identity)
     session.commit()
-    return reup.source_response(row)
+    return reup.source_response(row, prefix=_prefix(settings))
 
 
 @router.get("/reup/finals/{final_id}", response_model=s.FinalUsageResponse)

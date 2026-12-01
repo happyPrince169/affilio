@@ -17,6 +17,7 @@ describe("navigation", () => {
     expect(activeMenuHref("/purchases/orders/1")).toBe("/products");
     expect(activeMenuHref("/uploads")).toBe("/content");
     expect(activeMenuHref("/studio")).toBe("/content");
+    expect(activeMenuHref("/reup")).toBe("/content");
     expect(activeMenuHref("/distribution/publications/abc")).toBe("/today");
     expect(activeMenuHref("/distribution/campaigns/abc")).toBe("/today");
     expect(activeMenuHref("/products/1")).toBe("/products");

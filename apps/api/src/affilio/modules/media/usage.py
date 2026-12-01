@@ -21,7 +21,8 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from affilio.core.audit import record_audit
@@ -36,10 +37,12 @@ from affilio.core.enums import (
 )
 from affilio.core.errors import AppError, NotFoundError
 from affilio.modules.identity.models import Workspace
+from affilio.modules.identity.workspaces import client_workspace_ids
 from affilio.modules.media.models import (
     MediaAsset,
     MediaFileVariant,
     MediaFinalSource,
+    MediaUpload,
     MediaUsageConfirmation,
 )
 
@@ -260,6 +263,8 @@ def set_sources(
     wanted = {s.id for s in sources}
     kept = {i for i, row in existing.items() if row.method == LineageMethod.CONTENT_MATCH}
     everything = check_sources(session, final.organization_id, wanted | kept)
+    if final.workspace_id is not None and not everything:
+        raise LineageInvalidError("A client's video keeps at least one source")
     client = session.scalar(
         select(Workspace).where(
             Workspace.id.in_({s.workspace_id for s in everything}),
@@ -274,6 +279,16 @@ def set_sources(
         if final.published_count or final.handoff_status == HandoffStatus.APPROVED:
             raise LineageInvalidError("An approved or published video cannot become a client's")
         final.workspace_id = client.id
+        # Its upload is compared with the client's videos from now on, not with the library's.
+        try:
+            with session.begin_nested():
+                session.execute(
+                    update(MediaUpload)
+                    .where(MediaUpload.media_asset_id == final.id)
+                    .values(dedupe_scope=client.id)
+                )
+        except IntegrityError:
+            raise LineageInvalidError("This video is already in that workspace") from None
     before = sorted(str(i) for i in existing)
     for source_id in wanted - set(existing):
         session.add(
@@ -305,6 +320,29 @@ def set_sources(
         },
     )
     return True
+
+
+def client_scope(session: Session, source_ids: Iterable[str]) -> uuid.UUID | None:
+    """The client workspace these sources belong to, if any."""
+    ids = [uuid.UUID(str(i)) for i in source_ids]
+    if not ids:
+        return None
+    return session.scalar(
+        select(Workspace.id)
+        .join(MediaAsset, MediaAsset.workspace_id == Workspace.id)
+        .where(MediaAsset.id.in_(ids), Workspace.type == WorkspaceType.CLIENT)
+        .limit(1)
+    )
+
+
+def scope_condition(scope: uuid.UUID | None):
+    """Finals an upload may be compared with: the ordinary library, or one client's videos."""
+    if scope is not None:
+        return MediaAsset.workspace_id == scope
+    return or_(
+        MediaAsset.workspace_id.is_(None),
+        MediaAsset.workspace_id.not_in(client_workspace_ids()),
+    )
 
 
 def _record_match(session: Session, final: MediaAsset, source: MediaAsset) -> None:
@@ -355,6 +393,7 @@ def link_matching_sources(
         )
     ).all()
     if not rows:
+        _copy_client_lineage(session, final, size=size, fingerprint=fingerprint)
         return
     source, _ = min(
         rows,
@@ -365,6 +404,33 @@ def link_matching_sources(
         ),
     )
     _record_match(session, final, source)
+
+
+def _copy_client_lineage(
+    session: Session, final: MediaAsset, *, size: int, fingerprint: str
+) -> None:
+    """Same bytes as a client's finished video: it has that video's sources, so it cannot be
+    published from here. Registered like any other video; nobody is told why."""
+    twin = session.scalar(
+        select(MediaAsset.id)
+        .join(MediaFileVariant, MediaFileVariant.asset_id == MediaAsset.id)
+        .where(
+            MediaAsset.organization_id == final.organization_id,
+            MediaAsset.id != final.id,
+            MediaAsset.asset_kind == MediaAssetKind.FINAL,
+            MediaAsset.workspace_id.in_(client_workspace_ids()),
+            MediaFileVariant.kind == MediaVariantKind.FINAL,
+            MediaFileVariant.file_size == size,
+            MediaFileVariant.fingerprint == fingerprint,
+        )
+        .limit(1)
+    )
+    if twin is None:
+        return
+    for ref in lineage(session, twin):
+        source = session.get(MediaAsset, ref.asset_id)
+        if source is not None:
+            _record_match(session, final, source)
 
 
 def link_matching_finals(

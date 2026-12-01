@@ -1,3 +1,5 @@
+import type { UploadStatus } from "./domain";
+
 /** AFFILIO Studio (F0). Mirrors apps/api/src/affilio/modules/studio/schemas.py. */
 
 export type WorkspaceType = "internal" | "client";
@@ -363,6 +365,65 @@ export interface ReupSource {
   acquired_on: string | null;
   import_batch: string | null;
   content_hash: string | null;
+  processing_status: StudioProcessingStatus;
+  problem: string | null;
+  duration_seconds: number | null;
+  width: number | null;
+  height: number | null;
+  created_at: string;
+  thumbnail_url: string | null;
+  preview_url: string;
+}
+
+export interface ReupImportItem {
+  source_class?: SourceClass;
+  source_platform?: string;
+  source_url?: string | null;
+  source_video_id?: string | null;
+  creator_id?: string | null;
+  creator_name?: string | null;
+  acquired_on?: string | null;
+}
+
+export interface ReupImportCreate {
+  workspace_id: string;
+  filename: string;
+  size: number;
+  batch_id: string;
+  sha256?: string | null;
+  item?: ReupImportItem;
+}
+
+export type ReupImportState = "uploading" | "processing" | "imported" | "duplicate" | "failed";
+
+export interface ReupImport {
+  id: string;
+  status: UploadStatus;
+  chunk_bytes: number;
+  committed_offset: number;
+  expected_size: number;
+  original_filename: string;
+  batch_id: string | null;
+  state: ReupImportState;
+  message: string | null;
+  can_retry: boolean;
+  source_id: string | null;
+  created_at: string;
+}
+
+export interface ReupSummary {
+  can_import: boolean;
+  max_file_bytes: number;
+  allowed_extensions: string[];
+  uploading: number;
+  processing: number;
+  imported: number;
+  duplicate: number;
+  failed: number;
+  retryable: number;
+  preparing: number;
+  unclassified: number;
+  sources: number;
 }
 
 /** `statement` is what the operator confirms; it is not proof of permission. */

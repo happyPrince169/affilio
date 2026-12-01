@@ -1267,6 +1267,11 @@ def preview_path(
         else MediaVariantKind.ORIGINAL
     )
     variant = asset.media_asset.variant(kind)
+    if asset.media_asset.asset_kind == MediaAssetKind.SOURCE and (
+        variant is None or variant.status != MediaVariantStatus.PRESENT
+    ):
+        # A source can be watched before its working copy exists.
+        variant = asset.media_asset.variant(MediaVariantKind.ORIGINAL)
     if variant is None or variant.status != MediaVariantStatus.PRESENT:
         raise NotFoundError("The preview is not ready yet")
     path = registry.resolve_variant(variant)
@@ -1274,6 +1279,9 @@ def preview_path(
         raise NotFoundError("The preview file is missing")
     types = {
         ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".mov": "video/quicktime",
+        ".webm": "video/webm",
         ".jpg": "image/jpeg",
         ".jpeg": "image/jpeg",
         ".png": "image/png",

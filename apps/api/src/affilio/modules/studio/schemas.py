@@ -24,6 +24,7 @@ from affilio.core.enums import (
     StudioRightsSubject,
     StudioShotOrigin,
     StudioSourceType,
+    UploadStatus,
     UsageContext,
     WorkspaceType,
 )
@@ -626,6 +627,14 @@ class BaselineResponse(Row):
 # ---------------------------------------------------------------------- Reup (R0A-1)
 
 
+Platform = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[A-Za-z0-9_-]{1,32}$"),
+]
+SourceUrl = Annotated[str, StringConstraints(pattern=r"^https?://", max_length=2048)]
+VideoId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+
+
 class SourceRegistration(BaseModel):
     """What a trusted import knows about one file (no HTTP route yet: R0B)."""
 
@@ -668,6 +677,135 @@ class SourceResponse(BaseModel):
     acquired_on: date | None
     import_batch: str | None
     content_hash: str | None
+    processing_status: StudioProcessingStatus
+    problem: str | None
+    duration_seconds: float | None
+    width: int | None
+    height: int | None
+    created_at: datetime
+    thumbnail_url: str | None
+    preview_url: str
+
+
+class SourcePage(BaseModel):
+    items: list[SourceResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class BulkClassify(Body):
+    """Chosen sources, or everything in a workspace nobody classified yet."""
+
+    ids: list[uuid.UUID] = Field(default_factory=list, max_length=500)
+    unclassified_in: uuid.UUID | None = None
+    source_class: SourceClass
+
+    @model_validator(mode="after")
+    def _one(self) -> BulkClassify:
+        if bool(self.ids) == (self.unclassified_in is not None):
+            raise ValueError("Give sources or a workspace")
+        return self
+
+
+class ClassifyResult(BaseModel):
+    changed: int
+    remaining: int
+
+
+class SourceUpdate(Body):
+    source_class: SourceClass | None = None
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] | None = None
+    source_platform: Platform | None = None
+    source_url: SourceUrl | None = None
+    source_video_id: VideoId | None = None
+    creator_id: Annotated[str, StringConstraints(max_length=128)] | None = None
+    creator_name: Annotated[str, StringConstraints(max_length=255)] | None = None
+    acquired_on: date | None = None
+
+
+MANIFEST = "affilio.reup.manifest/1"
+
+
+class ManifestItem(BaseModel):
+    """One file of an import. The browser builds it; nobody writes it by hand. It never carries
+    a usage confirmation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    manifest: Literal["affilio.reup.manifest/1"] = MANIFEST
+    source_class: SourceClass = SourceClass.UNKNOWN
+    source_platform: Platform = "manual"
+    source_url: SourceUrl | None = None
+    source_video_id: VideoId | None = None
+    creator_id: Annotated[str, StringConstraints(max_length=128)] | None = None
+    creator_name: Annotated[str, StringConstraints(max_length=255)] | None = None
+    acquired_on: date | None = None
+
+
+class ImportCreate(Body):
+    workspace_id: uuid.UUID
+    filename: Annotated[str, StringConstraints(min_length=1, max_length=255)]
+    size: int = Field(gt=0)
+    batch_id: uuid.UUID
+    sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] | None = None
+    item: ManifestItem = Field(default_factory=ManifestItem)
+
+
+ImportState = Literal["uploading", "processing", "imported", "duplicate", "failed"]
+
+
+class ImportResponse(BaseModel):
+    """`id`, `status`, `chunk_bytes`, `committed_offset` and `expected_size` drive the browser's
+    transfer; the rest is for people."""
+
+    id: uuid.UUID
+    status: UploadStatus
+    chunk_bytes: int
+    committed_offset: int
+    expected_size: int
+    original_filename: str
+    batch_id: uuid.UUID | None
+    state: ImportState
+    message: str | None
+    can_retry: bool
+    source_id: uuid.UUID | None
+    created_at: datetime
+
+
+class ImportPage(BaseModel):
+    items: list[ImportResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class ImportSummary(BaseModel):
+    can_import: bool
+    max_file_bytes: int
+    allowed_extensions: list[str]
+    uploading: int
+    processing: int
+    imported: int
+    duplicate: int
+    failed: int
+    retryable: int
+    preparing: int
+    unclassified: int
+    sources: int
+
+
+class RetryRequest(Body):
+    """Without ids: everything in the workspace that failed and can be tried again."""
+
+    workspace_id: uuid.UUID
+    import_ids: list[uuid.UUID] = Field(default_factory=list, max_length=500)
+    source_ids: list[uuid.UUID] = Field(default_factory=list, max_length=500)
+
+
+class RetryResult(BaseModel):
+    retried: int
+    skipped: int
 
 
 class LineageUpdate(Body):

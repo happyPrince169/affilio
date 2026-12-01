@@ -38,8 +38,8 @@ Decisions: ADR 0018. No UI, import route, project or Douyin code (R0B, R0C, R1).
    that differs from its record.
 5. Equal bytes are recognised by size and sampled content; any re-encode is not.
 6. A client's source does not affect a shop video that was approved before it was registered.
-7. Uploading a file identical to a client's final answers "duplicate" and names its id, as for any
-   final; the id opens nothing.
+7. Uploading a file identical to a client's final answered "duplicate" and named its id. Fixed in
+   R0B.
 
 ## Rollback
 

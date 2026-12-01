@@ -52,6 +52,7 @@ from affilio.core.enums import (
     ScanTrigger,
     SourceClass,
     ThumbnailStatus,
+    UploadPurpose,
     UploadStatus,
     UsageContext,
 )
@@ -686,13 +687,32 @@ class MediaUpload(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         Index("ix_media_uploads_status_updated_at", "status", "updated_at"),
         # Two sessions with identical content converge on one asset: the second one to claim
-        # the finalizing state fails this index and becomes a duplicate.
+        # the finalizing state fails this index and becomes a duplicate. Finals are compared
+        # inside one scope (the ordinary library, or one client workspace) and sources inside
+        # one workspace, so nobody learns what another workspace holds.
         Index(
             "uq_media_uploads_org_verified_sha256_finalized",
             "organization_id",
+            "dedupe_scope",
             "verified_sha256",
             unique=True,
-            postgresql_where=text("status IN ('finalizing', 'completed')"),
+            postgresql_where=text("status IN ('finalizing', 'completed') AND purpose = 'final'"),
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index(
+            "uq_media_uploads_source_sha256_finalized",
+            "workspace_id",
+            "verified_sha256",
+            unique=True,
+            postgresql_where=text("status IN ('finalizing', 'completed') AND purpose = 'source'"),
+        ),
+        Index("ix_media_uploads_workspace_created", "workspace_id", "created_at"),
+        CheckConstraint(
+            "(purpose = 'final' AND production_owner_category_id IS NOT NULL "
+            "AND production_owner_name IS NOT NULL AND product_category_id IS NOT NULL "
+            "AND content_type_id IS NOT NULL) "
+            "OR (purpose = 'source' AND workspace_id IS NOT NULL AND source_item IS NOT NULL)",
+            name="purpose_fields",
         ),
     )
 
@@ -705,15 +725,29 @@ class MediaUpload(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     submitted_for_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
     )
-    production_owner_category_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("content_categories.id", ondelete="RESTRICT"), nullable=False
+    purpose: Mapped[UploadPurpose] = mapped_column(
+        str_enum(UploadPurpose, "upload_purpose"),
+        nullable=False,
+        default=UploadPurpose.FINAL,
+        server_default=text("'final'"),
     )
-    production_owner_name: Mapped[str] = mapped_column(String(120), nullable=False)
-    product_category_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("content_categories.id", ondelete="RESTRICT"), nullable=False
+    # Sources: the workspace they are imported into, and what the import knows about them.
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id"), nullable=True
     )
-    content_type_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("content_categories.id", ondelete="RESTRICT"), nullable=False
+    source_item: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Finals: the client workspace whose videos this one is compared with (NULL: the library).
+    dedupe_scope: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Taxonomy of finals (CHECK); sources have none.
+    production_owner_category_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("content_categories.id", ondelete="RESTRICT"), nullable=True
+    )
+    production_owner_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    product_category_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("content_categories.id", ondelete="RESTRICT"), nullable=True
+    )
+    content_type_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("content_categories.id", ondelete="RESTRICT"), nullable=True
     )
     batch_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     replaces_asset_id: Mapped[uuid.UUID | None] = mapped_column(

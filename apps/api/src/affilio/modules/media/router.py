@@ -37,6 +37,7 @@ from affilio.core.enums import (
     MembershipRole,
     ScanTrigger,
     ThumbnailStatus,
+    UploadPurpose,
     UploadStatus,
 )
 from affilio.core.errors import AppError
@@ -1033,8 +1034,13 @@ def _upload_response(
     )
 
 
-def _staging(settings) -> StagingStore | None:
-    staging = StagingStore.for_root(settings.media_uploads_path)
+def _staging(settings, purpose: UploadPurpose = UploadPurpose.FINAL) -> StagingStore | None:
+    root = (
+        settings.media_sources_path
+        if purpose == UploadPurpose.SOURCE
+        else settings.media_uploads_path
+    )
+    staging = StagingStore.for_root(root)
     if staging is not None and not staging.available():
         staging.ensure()  # `staging/` is the one directory the API may create
     return staging
@@ -1177,20 +1183,22 @@ async def upload_chunk(
         str, Header(alias="X-Upload-Chunk-Sha256", pattern=r"^[0-9a-fA-F]{64}$")
     ],
 ) -> UploadChunkResponse:
-    staging = _staging(settings)
-    if staging is None:
-        raise UploadStorageUnavailableError("Uploads are not enabled on this server")
     now = datetime.now(UTC)
     org_id = identity.organization.id
 
     def _prepare() -> uploads.ChunkPlan:
         upload = uploads.lock_for_chunk(session, org_id, upload_id)
         uploads.authorize_access(identity, upload)
+        uploads.authorize_workspace(session, identity, upload)
         return uploads.plan_chunk(
             upload, offset=upload_offset, length=content_length, sha256=chunk_sha256, now=now
         )
 
     plan = await run_in_threadpool(_prepare)
+    staging = _staging(settings, plan.upload.purpose)
+    if staging is None:
+        await run_in_threadpool(session.rollback)
+        raise UploadStorageUnavailableError("Uploads are not enabled on this server")
     if plan.replay:
         await run_in_threadpool(session.rollback)
         return UploadChunkResponse(

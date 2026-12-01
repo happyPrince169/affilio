@@ -30,6 +30,7 @@ from affilio.core.enums import (
     HandoffStatus,
     MediaAssetKind,
     MembershipRole,
+    UploadPurpose,
     UploadStatus,
 )
 from affilio.core.errors import NotFoundError
@@ -111,7 +112,10 @@ def _stmt(organization_id: uuid.UUID):
             selectinload(MediaUpload.content_type),
             selectinload(MediaUpload.media_asset),
         )
-        .where(MediaUpload.organization_id == organization_id)
+        .where(
+            MediaUpload.organization_id == organization_id,
+            MediaUpload.purpose == UploadPurpose.FINAL,
+        )
     )
 
 
@@ -128,6 +132,17 @@ def authorize_access(identity: Identity, upload: MediaUpload) -> None:
         return
     if identity.user is None or upload.uploaded_by_user_id != identity.user.id:
         raise UploadForbiddenError("This upload session belongs to another user")
+
+
+def authorize_workspace(session: Session, identity: Identity, upload: MediaUpload) -> None:
+    """A source import also needs access to its workspace, now and not only when it began."""
+    if upload.workspace_id is None:
+        return
+    actor = workspaces.Actor(identity.organization.id, identity.user_id, identity.role)
+    try:
+        workspaces.get_workspace(session, actor, upload.workspace_id)
+    except NotFoundError:
+        raise NotFoundError("Upload not found") from None
 
 
 def list_uploads(
@@ -272,19 +287,25 @@ def _validate_sources(session: Session, identity: Identity, data: UploadCreate) 
     return [str(s.id) for s in sources]
 
 
-def _check_quotas(
+def check_quotas(
     session: Session,
     identity: Identity,
     staging: StagingStore,
     limits: UploadLimits,
     expected_size: int,
+    *,
+    purpose: UploadPurpose = UploadPurpose.FINAL,
 ) -> None:
+    """Sources count only while bytes are arriving: what was received is already safe, and a
+    large batch must not wait for the worker."""
+    counted = OPEN_STATUSES if purpose == UploadPurpose.FINAL else ACTIVE_STATUSES
     assert identity.user is not None  # noqa: S101 - checked by _authorize_owner
     active = session.scalar(
         select(func.count()).where(
             MediaUpload.uploaded_by_user_id == identity.user.id,
             MediaUpload.organization_id == identity.organization.id,
-            MediaUpload.status.in_(OPEN_STATUSES),
+            MediaUpload.purpose == purpose,
+            MediaUpload.status.in_(counted),
         )
     )
     if (active or 0) >= limits.max_active_sessions_per_user:
@@ -294,7 +315,7 @@ def _check_quotas(
         )
     reserved = session.scalar(
         select(func.coalesce(func.sum(MediaUpload.expected_size), 0)).where(
-            MediaUpload.status.in_(OPEN_STATUSES)
+            MediaUpload.status.in_(OPEN_STATUSES), MediaUpload.purpose == purpose
         )
     )
     if int(reserved or 0) + expected_size > limits.staging_max_bytes:
@@ -350,7 +371,7 @@ def create_upload(
         raise UploadInvalidFileError(
             "File size is out of range", details={"max_bytes": limits.max_file_bytes}
         )
-    _check_quotas(session, identity, staging, limits, data.size)
+    check_quotas(session, identity, staging, limits, data.size)
 
     staging_name = new_staging_name()
     try:
@@ -369,6 +390,7 @@ def create_upload(
         batch_id=data.batch_id,
         replaces_asset_id=data.replaces_asset_id,
         source_asset_ids=source_ids,
+        dedupe_scope=usage.client_scope(session, source_ids),
         original_filename=data.filename[:255],
         safe_filename=safe_name,
         expected_size=data.size,
@@ -570,6 +592,7 @@ __all__ = [
     "UploadOptions",
     "abort_upload",
     "authorize_access",
+    "check_quotas",
     "complete_upload",
     "create_upload",
     "get_upload",

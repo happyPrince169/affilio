@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session, aliased, selectinload
 
 from affilio.core.config import Settings
 from affilio.core.enums import (
+    MediaAssetKind,
     MediaVariantKind,
     MediaVariantStatus,
     StudioIdentification,
@@ -461,8 +462,10 @@ class StudioIngestor:
                     timeout=self._budget(analysis),
                     beat=self._beat(fence),
                 )
-            with _timer(timings, "slates_seconds"):
-                sightings = self._slates(working, analysis, fence)
+            sightings: list[tuple[int, str]] = []
+            if asset.media_asset.asset_kind != MediaAssetKind.SOURCE:  # no slates in those
+                with _timer(timings, "slates_seconds"):
+                    sightings = self._slates(working, analysis, fence)
             self._store_shots(session, asset, analysis, cuts, sightings)
             self._finish_stage(session, job, fence, StudioIngestStage.SHOTS, timings)
 
@@ -504,7 +507,9 @@ class StudioIngestor:
             )
         info = path.stat()
         # The database runs where the files are written: compare their clocks, not this one's.
-        if db_now(session).timestamp() - info.st_mtime < self.settings.studio_settle_seconds:
+        is_source = asset.media_asset.asset_kind == MediaAssetKind.SOURCE
+        settling = db_now(session).timestamp() - info.st_mtime < self.settings.studio_settle_seconds
+        if settling and not is_source:  # an imported source is placed complete, in one step
             raise IngestError(
                 "source_settling", "The file may still be copying", retry=True, free=True
             )
@@ -512,6 +517,8 @@ class StudioIngestor:
             info.st_size != variant.file_size
             or abs(info.st_mtime - variant.modified_at.timestamp()) > MTIME_TOLERANCE_SECONDS
         ):
+            if is_source:  # sources are written once; another file here is not that source
+                raise IngestError("source_changed", "The source file was replaced", retry=False)
             self._refresh_source(session, asset, variant)
         return path, variant
 
