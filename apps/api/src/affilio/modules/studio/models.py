@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Date,
@@ -136,6 +137,7 @@ class StudioAsset(WorkspaceScoped, Base):
     __table_args__ = (
         UniqueConstraint("media_asset_id"),
         Index("ix_studio_assets_workspace_status", "workspace_id", "processing_status"),
+        Index("ix_studio_assets_workspace_created", "workspace_id", "created_at"),
     )
 
     media_asset_id: Mapped[uuid.UUID] = _fk("media_assets.id")
@@ -172,7 +174,8 @@ class StudioAsset(WorkspaceScoped, Base):
     analysis: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
     )
-    frame_map: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Loaded only when used: lists never read it (a long VFR clip's map is large).
+    frame_map: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True, deferred=True)
     fps_num: Mapped[int | None] = mapped_column(Integer, nullable=True)
     fps_den: Mapped[int | None] = mapped_column(Integer, nullable=True)
     frame_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -194,6 +197,7 @@ class StudioIngestJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("studio_asset_id"),
         Index("ix_studio_ingest_jobs_status_next_attempt_at", "status", "next_attempt_at"),
+        Index("ix_studio_ingest_jobs_lane_started", "lane_id", "started_at"),
     )
 
     organization_id: Mapped[uuid.UUID] = _fk("organizations.id", ondelete="CASCADE")
@@ -211,7 +215,14 @@ class StudioIngestJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Project (or workspace) whose turn this job takes: lanes are served in rotation, so one
+    # large delivery never holds up the other projects.
+    lane_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    queued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
     worker_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    worker_host: Mapped[str | None] = mapped_column(String(120), nullable=True)
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -223,6 +234,35 @@ class StudioIngestJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
     )
     asset: Mapped[StudioAsset] = relationship(back_populates="job")
+
+
+class StudioIngestRun(UUIDPrimaryKeyMixin, Base):
+    """One attempt of one job, append-only: the source of every capacity figure."""
+
+    __tablename__ = "studio_ingest_runs"
+    __table_args__ = (
+        Index("ix_studio_ingest_runs_organization_finished", "organization_id", "finished_at"),
+        Index("ix_studio_ingest_runs_workspace_finished", "workspace_id", "finished_at"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id", ondelete="CASCADE")
+    workspace_id: Mapped[uuid.UUID] = _fk("workspaces.id")
+    studio_asset_id: Mapped[uuid.UUID] = _fk("studio_assets.id", ondelete="CASCADE", index=True)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False)
+    worker_host: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)  # succeeded|retried|failed
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    wait_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    run_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    media_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    working_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    stats: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )
 
 
 class StudioTake(WorkspaceScoped, Base):

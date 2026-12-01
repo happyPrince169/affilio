@@ -22,8 +22,8 @@ from affilio.core.audit import record_audit
 from affilio.core.enums import StudioProcessingStatus
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
+from affilio.modules.studio import metrics, service
 from affilio.modules.studio import schemas as s
-from affilio.modules.studio import service
 
 router = APIRouter(prefix="/studio", tags=["studio"])
 
@@ -112,8 +112,14 @@ def set_members(
 
 
 @router.get("/projects", response_model=list[s.ProjectResponse])
-def list_projects(workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor):
-    return service.list_projects(session, actor, workspace_id)
+def list_projects(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    page: Page = 1,
+    page_size: PageSize = 100,
+):
+    return service.list_projects(session, actor, workspace_id, page=page, page_size=page_size)
 
 
 @router.post("/projects", response_model=s.ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -140,11 +146,13 @@ def list_shoots(
     session: DbSession,
     actor: CurrentActor,
     project_id: uuid.UUID | None = None,
+    page: Page = 1,
+    page_size: PageSize = 100,
 ):
-    return [
-        service.shoot_response(row)
-        for row in service.list_shoots(session, actor, workspace_id, project_id)
-    ]
+    rows = service.list_shoots(
+        session, actor, workspace_id, project_id, page=page, page_size=page_size
+    )
+    return [service.shoot_response(row) for row in rows]
 
 
 @router.post("/shoots", response_model=s.ShootResponse, status_code=status.HTTP_201_CREATED)
@@ -200,9 +208,54 @@ def update_look(
 
 @router.get("/footage", response_model=list[s.FootageItem], summary="Footage not yet in Studio")
 def list_footage(
-    workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor, q: Search = None
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    q: Search = None,
+    page: Page = 1,
+    page_size: PageSize = 100,
 ):
-    return service.unenrolled_footage(session, actor, workspace_id, q)
+    return service.unenrolled_footage(
+        session, actor, workspace_id, q, page=page, page_size=page_size
+    )
+
+
+@router.post("/assets/enrol-folder", response_model=s.EnrolFolderResult)
+def enrol_folder(
+    body: s.EnrolFolderRequest,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+    registry: MediaRegistry,
+):
+    result = service.enrol_folder(
+        session, actor_of(identity), body, settings=settings, registry=registry
+    )
+    record_audit(
+        session,
+        organization_id=identity.organization.id,
+        identity=identity,
+        action="studio.folder_enrolled",
+        entity_type="workspace",
+        entity_id=body.workspace_id,
+        data={"folder": body.folder, "added": result.added, "refused": len(result.refused)},
+    )
+    session.commit()
+    return result
+
+
+@router.get("/metrics", response_model=s.MetricsResponse, summary="Measured processing figures")
+def read_metrics(
+    session: DbSession,
+    identity: RequireAdmin,
+    settings: SettingsDep,
+    registry: MediaRegistry,
+    workspace_id: uuid.UUID | None = None,
+    days: Annotated[int, Query(ge=1, le=366)] = 30,
+):
+    return metrics.measure(
+        session, actor_of(identity), settings, registry, workspace_id=workspace_id, days=days
+    )
 
 
 @router.post("/assets/enrol", response_model=list[s.EnrolResult], summary="Add files to Studio")
@@ -355,6 +408,8 @@ def list_takes(
     shoot_id: uuid.UUID | None = None,
     look_id: uuid.UUID | None = None,
     studio_asset_id: uuid.UUID | None = None,
+    page: Page = 1,
+    page_size: PageSize = 100,
 ):
     return service.list_takes(
         session,
@@ -363,6 +418,8 @@ def list_takes(
         shoot_id=shoot_id,
         look_id=look_id,
         studio_asset_id=studio_asset_id,
+        page=page,
+        page_size=page_size,
     )
 
 
@@ -532,8 +589,12 @@ def list_rights(
     session: DbSession,
     actor: CurrentActor,
     media_asset_id: uuid.UUID | None = None,
+    page: Page = 1,
+    page_size: PageSize = 100,
 ):
-    return service.list_rights(session, actor, workspace_id, media_asset_id)
+    return service.list_rights(
+        session, actor, workspace_id, media_asset_id, page=page, page_size=page_size
+    )
 
 
 @router.post("/rights", response_model=s.RightsResponse, status_code=status.HTTP_201_CREATED)
@@ -577,8 +638,14 @@ def create_reuse(body: s.ReuseRequest, session: DbSession, identity: RequireEdit
 
 
 @router.get("/baselines", response_model=list[s.BaselineResponse])
-def list_baselines(workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor):
-    return service.list_baselines(session, actor, workspace_id)
+def list_baselines(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    page: Page = 1,
+    page_size: PageSize = 100,
+):
+    return service.list_baselines(session, actor, workspace_id, page=page, page_size=page_size)
 
 
 @router.post("/baselines", response_model=s.BaselineResponse, status_code=status.HTTP_201_CREATED)

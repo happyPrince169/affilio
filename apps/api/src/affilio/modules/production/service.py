@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -417,7 +417,7 @@ def stats(session: Session, organization_id: uuid.UUID) -> ProductionStats:
     )
 
 
-def linked_media_ids(session: Session, asset_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+def linked_media_ids(session: Session, asset_ids: Select | list[uuid.UUID]) -> set[uuid.UUID]:
     """Which of these media assets are linked to a production job."""
     return set(
         session.scalars(

@@ -531,12 +531,10 @@ def library_visible():
     )
 
 
-def owned_by_prefix(
-    session: Session, organization_id: uuid.UUID, prefix: str
-) -> list[tuple[uuid.UUID, uuid.UUID | None]]:
-    """(asset, workspace) of every original under a folder of the originals root."""
-    rows = session.execute(
-        select(MediaAsset.id, MediaAsset.workspace_id)
+def assets_under(organization_id: uuid.UUID, prefix: str):
+    """Select of the ids of every original under a folder of the originals root."""
+    return (
+        select(MediaAsset.id)
         .join(MediaFileVariant, MediaFileVariant.asset_id == MediaAsset.id)
         .where(
             MediaAsset.organization_id == organization_id,
@@ -544,26 +542,17 @@ def owned_by_prefix(
             MediaFileVariant.relative_path.startswith(f"{prefix}/", autoescape=True),
         )
     )
-    return [(row[0], row[1]) for row in rows]
 
 
-def set_workspace(
-    session: Session,
-    organization_id: uuid.UUID,
-    asset_ids: list[uuid.UUID],
-    workspace_id: uuid.UUID,
-) -> int:
+def set_workspace(session: Session, asset_ids: Select, workspace_id: uuid.UUID) -> int:
     """Give unowned assets to a workspace. Owned assets are never moved."""
     done = session.execute(
         update(MediaAsset)
-        .where(
-            MediaAsset.organization_id == organization_id,
-            MediaAsset.id.in_(asset_ids),
-            MediaAsset.workspace_id.is_(None),
-        )
+        .where(MediaAsset.id.in_(asset_ids), MediaAsset.workspace_id.is_(None))
         .values(workspace_id=workspace_id)
-        .execution_options(synchronize_session="fetch")
+        .execution_options(synchronize_session=False)
     )
+    session.expire_all()
     return done.rowcount
 
 

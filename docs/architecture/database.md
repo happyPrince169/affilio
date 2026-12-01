@@ -579,6 +579,8 @@ studio_assets        media_asset_id UNIQUE, workspace_id, project_id, shoot_id, 
                      recorded_at(+source), content_hash, analysis, frame_map, fps, frame_count,
                      proxy_state, notes
 studio_ingest_jobs   studio_asset_id UNIQUE, status, stage, attempt, heartbeat, source, stats
+studio_ingest_jobs   + lane_id, queued_at, worker_host             (migration 0029_studio_scale)
+studio_ingest_runs   one row per attempt: host, wait, run, media seconds, bytes, outcome (0029)
 studio_takes         studio_asset_id, shoot_id, look_id NULL, take_order, order_source,
                      in/out_frame, source seconds, identification, slate_payload
 studio_shots         studio_asset_id, take_id NULL, look_id NULL, in/out_frame,

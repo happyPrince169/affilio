@@ -64,6 +64,7 @@ function AddFootage({ workspace }: { workspace: StudioWorkspace }) {
   const [q, setQ] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   const [paths, setPaths] = useState("");
+  const [folder, setFolder] = useState("");
   const [project, setProject] = useState("");
   const [source, setSource] = useState("real");
   const [noSlate, setNoSlate] = useState(false);
@@ -95,6 +96,29 @@ function AddFootage({ workspace }: { workspace: StudioWorkspace }) {
       for (const r of refused) toast.error(`${r.reference}: ${r.error}`);
       setPicked([]);
       setPaths("");
+    },
+  );
+  const enrolFolder = useStudioChange(
+    async () => {
+      let added = 0;
+      const refused: string[] = [];
+      for (;;) {
+        const batch = await studioApi.enrolFolder({
+          workspace_id: workspace.id,
+          folder,
+          project_id: project || null,
+          source_type: source,
+          slate_not_required: noSlate,
+        });
+        added += batch.added;
+        refused.push(...batch.refused.map((r) => r.error ?? "refused"));
+        if (!batch.remaining) return { added, refused };
+      }
+    },
+    undefined,
+    ({ added, refused }) => {
+      toast.success(`${added} file(s) added`);
+      if (refused.length) toast.error(`${refused.length} refused: ${refused[0]}`);
     },
   );
   if (!open)
@@ -199,6 +223,25 @@ function AddFootage({ workspace }: { workspace: StudioWorkspace }) {
             <li className="px-3 py-2 text-muted-foreground">Nothing to add.</li>
           ) : null}
         </ul>
+        <div className="flex flex-wrap items-end gap-2">
+          <Field label="Or a whole folder of indexed footage">
+            {(id) => (
+              <Input
+                id={id}
+                value={folder}
+                placeholder="290826/2"
+                onChange={(e) => setFolder(e.target.value)}
+              />
+            )}
+          </Field>
+          <Button
+            variant="outline"
+            disabled={!folder.trim() || enrolFolder.isPending}
+            onClick={() => enrolFolder.mutate(undefined)}
+          >
+            Add folder
+          </Button>
+        </div>
         <Field label="Or paths inside the originals folder, one per line (video, image, audio)">
           {(id) => (
             <Textarea id={id} rows={2} value={paths} onChange={(e) => setPaths(e.target.value)} />

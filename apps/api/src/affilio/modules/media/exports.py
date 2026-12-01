@@ -350,6 +350,18 @@ def recover_stale_export_jobs(
     return recovered
 
 
+def any_running(session: Session) -> bool:
+    """Is a publish-ready export being made right now?"""
+    return (
+        session.scalar(
+            select(MediaExportJob.id)
+            .where(MediaExportJob.status == ExportJobStatus.RUNNING)
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def claim_next_export_job(session: Session, worker_id: str) -> MediaExportJob | None:
     """Claim the oldest due job (FOR UPDATE SKIP LOCKED). Does not commit."""
     now = datetime.now(UTC)

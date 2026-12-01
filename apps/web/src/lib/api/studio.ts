@@ -1,10 +1,12 @@
 import type {
   StudioAsset,
   StudioBaseline,
+  StudioEnrolFolderResult,
   StudioEnrolRequest,
   StudioEnrolResult,
   StudioFootageItem,
   StudioLook,
+  StudioMetrics,
   StudioPage,
   StudioProject,
   StudioRights,
@@ -57,6 +59,8 @@ export const studioApi = {
   createShoot: (body: unknown) => send<StudioShoot>("POST", "/shoots", body),
   createLook: (body: unknown) => send<StudioLook>("POST", "/looks", body),
   enrol: (body: StudioEnrolRequest) => send<StudioEnrolResult[]>("POST", "/assets/enrol", body),
+  enrolFolder: (body: unknown) =>
+    send<StudioEnrolFolderResult>("POST", "/assets/enrol-folder", body),
   retry: (id: string) => send<StudioAsset>("POST", `/assets/${id}/retry`),
   identify: (id: string, body: unknown) =>
     send<StudioAsset>("POST", `/assets/${id}/identify`, body),
@@ -128,6 +132,12 @@ export const studioQueries = {
     queryOptions({
       queryKey: key("rights", workspace_id),
       queryFn: () => get<StudioRights[]>("/rights", { workspace_id }),
+    }),
+  metrics: (workspace_id: string) =>
+    queryOptions({
+      queryKey: key("metrics", workspace_id),
+      queryFn: () => get<StudioMetrics>("/metrics", { workspace_id }),
+      refetchInterval: 30_000,
     }),
   baselines: (workspace_id: string) =>
     queryOptions({

@@ -166,6 +166,9 @@ def make_env(dirs: MediaDirs, **overrides: object) -> StudioEnv:
             "studio_min_free_bytes": 0,
             "studio_working_preset": "ultrafast",
             "studio_nice": 0,
+            "studio_max_load_per_cpu": 1000.0,
+            "studio_min_available_memory_mb": 0,
+            "studio_yield_to_exports": False,
             **overrides,
         },
     )

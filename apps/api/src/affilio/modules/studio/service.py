@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Text, and_, cast, exists, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from affilio.core.config import Settings
@@ -60,6 +60,7 @@ from affilio.modules.studio.models import (
 from affilio.modules.studio.timing import FrameMap
 
 MAX_PAGE_SIZE = 100
+FOLDER_BATCH = 200
 
 
 class StudioError(AppError):
@@ -96,6 +97,10 @@ def _scoped(session: Session, actor: Actor, model: type, workspace_id: uuid.UUID
     return select(model).where(model.workspace_id == workspace.id)
 
 
+def _page(stmt, page: int, page_size: int):
+    return stmt.offset((page - 1) * page_size).limit(page_size)
+
+
 def _same(workspace_id: uuid.UUID, *rows: Any) -> None:
     for row in rows:
         if row is not None and row.workspace_id != workspace_id:
@@ -127,16 +132,12 @@ def create_workspace(session: Session, actor: Actor, body: s.WorkspaceCreate) ->
         brand_kit=body.brand_kit.model_dump(mode="json"),
     )
     if workspace.source_prefix:
-        found = media_service.owned_by_prefix(
-            session, actor.organization_id, workspace.source_prefix
-        )
-        if any(owner is not None for _, owner in found):
+        under = media_service.assets_under(actor.organization_id, workspace.source_prefix)
+        if session.scalar(under.where(MediaAsset.workspace_id.is_not(None)).limit(1)) is not None:
             raise StudioConflictError("Some footage in this folder belongs to another workspace")
-        ids = [asset_id for asset_id, _ in found]
         if workspace.type == WorkspaceType.CLIENT:
-            _refuse_linked(session, ids)
-        if ids:
-            media_service.set_workspace(session, actor.organization_id, ids, workspace.id)
+            _refuse_linked(session, under)
+        media_service.set_workspace(session, under, workspace.id)
     return workspace
 
 
@@ -154,7 +155,7 @@ def update_workspace(
     return workspace
 
 
-def _refuse_linked(session: Session, asset_ids: list[uuid.UUID]) -> None:
+def _refuse_linked(session: Session, asset_ids: Any) -> None:
     """Footage already used by the shop must not silently become a client's."""
     linked = products_service.linked_media_ids(
         session, asset_ids
@@ -192,14 +193,13 @@ def _unique_project(session: Session, workspace_id: uuid.UUID, name: str) -> Non
         raise StudioConflictError("A project with this name already exists in the workspace")
 
 
-def list_projects(session: Session, actor: Actor, workspace_id: uuid.UUID) -> list[StudioProject]:
-    return list(
-        session.scalars(
-            _scoped(session, actor, StudioProject, workspace_id).order_by(
-                StudioProject.created_at.desc()
-            )
-        )
+def list_projects(
+    session: Session, actor: Actor, workspace_id: uuid.UUID, *, page: int = 1, page_size: int = 100
+) -> list[StudioProject]:
+    stmt = _scoped(session, actor, StudioProject, workspace_id).order_by(
+        StudioProject.created_at.desc(), StudioProject.id
     )
+    return list(session.scalars(_page(stmt, page, page_size)))
 
 
 def update_project(
@@ -231,7 +231,13 @@ def create_shoot(session: Session, actor: Actor, body: s.ShootCreate) -> StudioS
 
 
 def list_shoots(
-    session: Session, actor: Actor, workspace_id: uuid.UUID, project_id: uuid.UUID | None
+    session: Session,
+    actor: Actor,
+    workspace_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    *,
+    page: int = 1,
+    page_size: int = 100,
 ) -> list[StudioShoot]:
     stmt = _scoped(session, actor, StudioShoot, workspace_id).options(
         selectinload(StudioShoot.looks)
@@ -240,7 +246,8 @@ def list_shoots(
     )
     if project_id is not None:
         stmt = stmt.where(StudioShoot.project_id == project_id)
-    return list(session.scalars(stmt.order_by(StudioShoot.created_at.desc())))
+    stmt = stmt.order_by(StudioShoot.created_at.desc(), StudioShoot.id)
+    return list(session.scalars(_page(stmt, page, page_size)))
 
 
 def update_shoot(
@@ -318,16 +325,13 @@ def _look_of(
 # ------------------------------------------------------------------------ enrolment
 
 
-def unenrolled_footage(
-    session: Session, actor: Actor, workspace_id: uuid.UUID, q: str | None, limit: int = 100
-) -> list[s.FootageItem]:
+def _unenrolled(actor: Actor, workspace: Workspace):
     """Footage that may be added to the workspace: its own, plus (where the actor may claim it)
     footage nobody owns yet."""
-    workspace = workspaces.get_workspace(session, actor, workspace_id)
     owners = [MediaAsset.workspace_id == workspace.id]
     if workspace.type == WorkspaceType.INTERNAL or actor.is_admin:
         owners.append(MediaAsset.workspace_id.is_(None))
-    stmt = (
+    return (
         select(MediaAsset, MediaFileVariant)
         .join(
             MediaFileVariant,
@@ -342,10 +346,23 @@ def unenrolled_footage(
             MediaAsset.asset_kind == MediaAssetKind.FOOTAGE,
             MediaAsset.status == MediaAssetStatus.ACTIVE,
             or_(*owners),
-            MediaAsset.id.not_in(select(StudioAsset.media_asset_id)),
+            ~exists().where(StudioAsset.media_asset_id == MediaAsset.id),
         )
-        .order_by(MediaFileVariant.modified_at.desc(), MediaAsset.id)
-        .limit(limit)
+    )
+
+
+def unenrolled_footage(
+    session: Session,
+    actor: Actor,
+    workspace_id: uuid.UUID,
+    q: str | None,
+    *,
+    page: int = 1,
+    page_size: int = 100,
+) -> list[s.FootageItem]:
+    workspace = workspaces.get_workspace(session, actor, workspace_id)
+    stmt = _unenrolled(actor, workspace).order_by(
+        MediaFileVariant.modified_at.desc(), MediaAsset.id
     )
     if q:
         stmt = stmt.where(MediaFileVariant.relative_path.icontains(q, autoescape=True))
@@ -357,8 +374,44 @@ def unenrolled_footage(
             duration_seconds=asset.duration_seconds,
             file_size=variant.file_size,
         )
-        for asset, variant in session.execute(stmt)
+        for asset, variant in session.execute(_page(stmt, page, page_size))
     ]
+
+
+def enrol_folder(
+    session: Session,
+    actor: Actor,
+    body: s.EnrolFolderRequest,
+    *,
+    settings: Settings,
+    registry: MediaRootRegistry,
+) -> s.EnrolFolderResult:
+    """Add a batch of a folder's indexed footage (database work only; the files are read by the
+    workers). Call again while `remaining` is true: finished files are not touched twice."""
+    workspace = workspaces.get_workspace(session, actor, body.workspace_id)
+    prefix = workspaces.normalize_prefix(body.folder)
+    if prefix is None:
+        raise StudioError("Choose a folder")
+    stmt = (
+        _unenrolled(actor, workspace)
+        .where(MediaFileVariant.relative_path.startswith(f"{prefix}/", autoescape=True))
+        .order_by(MediaFileVariant.relative_path)
+        .limit(FOLDER_BATCH + 1)
+    )
+    ids = [asset.id for asset, _ in session.execute(stmt)]
+    if not ids:
+        return s.EnrolFolderResult(added=0, refused=[], remaining=False)
+    request = s.EnrolRequest(
+        **body.model_dump(exclude={"folder"}), asset_ids=ids[:FOLDER_BATCH], relative_paths=[]
+    )
+    results = enrol(session, actor, request, settings=settings, registry=registry)
+    refused = [r for r in results if not r.ok]
+    # A batch that added nothing would come back unchanged: do not ask for it again.
+    return s.EnrolFolderResult(
+        added=len(results) - len(refused),
+        refused=refused,
+        remaining=len(ids) > FOLDER_BATCH and len(refused) < len(results),
+    )
 
 
 @dataclass(slots=True)
@@ -531,23 +584,26 @@ def _rights_problem(
     return None
 
 
-def _valid_reuses(
-    session: Session, workspace_ids: Any, *, media_asset_id: uuid.UUID | None = None
-) -> list[StudioAssetReuse]:
-    """Reuses into these workspaces whose rights still hold now."""
-    stmt = (
-        select(StudioAssetReuse, StudioAssetRights)
-        .join(StudioAssetRights, StudioAssetRights.id == StudioAssetReuse.rights_id)
-        .where(StudioAssetReuse.workspace_id.in_(workspace_ids))
+def _valid_reuses(workspace_ids: Any):
+    """Subquery of the assets lent to these workspaces by rights that hold now (the same rules
+    as `_rights_problem`, evaluated by the database)."""
+    now = func.now()
+    rights = StudioAssetRights
+    return (
+        select(StudioAssetReuse.media_asset_id)
+        .join(rights, rights.id == StudioAssetReuse.rights_id)
+        .where(
+            StudioAssetReuse.workspace_id.in_(workspace_ids),
+            rights.revoked_at.is_(None),
+            or_(rights.starts_at.is_(None), rights.starts_at <= now),
+            or_(rights.expires_at.is_(None), rights.expires_at > now),
+            rights.allowed_workspace_ids.has_key(cast(StudioAssetReuse.workspace_id, Text)),
+            or_(
+                rights.usage_scope.has_key(StudioAssetReuse.usage),
+                rights.usage_scope.has_key("any"),
+            ),
+        )
     )
-    if media_asset_id is not None:
-        stmt = stmt.where(StudioAssetReuse.media_asset_id == media_asset_id)
-    now = datetime.now(UTC)
-    return [
-        reuse
-        for reuse, rights in session.execute(stmt)
-        if _rights_problem(rights, reuse.workspace_id, reuse.usage, now) is None
-    ]
 
 
 def check_reuse(session: Session, actor: Actor, body: s.ReuseRequest) -> s.ReuseDecision:
@@ -666,12 +722,19 @@ def update_rights(
 
 
 def list_rights(
-    session: Session, actor: Actor, workspace_id: uuid.UUID, media_asset_id: uuid.UUID | None
+    session: Session,
+    actor: Actor,
+    workspace_id: uuid.UUID,
+    media_asset_id: uuid.UUID | None,
+    *,
+    page: int = 1,
+    page_size: int = 100,
 ) -> list[StudioAssetRights]:
     stmt = _scoped(session, actor, StudioAssetRights, workspace_id)
     if media_asset_id is not None:
         stmt = stmt.where(StudioAssetRights.media_asset_id == media_asset_id)
-    return list(session.scalars(stmt.order_by(StudioAssetRights.created_at.desc())))
+    stmt = stmt.order_by(StudioAssetRights.created_at.desc(), StudioAssetRights.id)
+    return list(session.scalars(_page(stmt, page, page_size)))
 
 
 # --------------------------------------------------------------------------- assets
@@ -694,9 +757,10 @@ def readable_asset(session: Session, actor: Actor, asset_id: uuid.UUID) -> tuple
     if asset is not None:
         if session.scalar(workspaces.accessible(actor).where(Workspace.id == asset.workspace_id)):
             return asset, False
-        if _valid_reuses(
-            session, workspaces.accessible_ids(actor), media_asset_id=asset.media_asset_id
-        ):
+        lent = _valid_reuses(workspaces.accessible_ids(actor)).where(
+            StudioAssetReuse.media_asset_id == asset.media_asset_id
+        )
+        if session.scalar(lent.limit(1)) is not None:
             return asset, True
     raise NotFoundError("Studio asset not found")
 
@@ -716,40 +780,35 @@ class AssetFilters:
     page_size: int = 50
 
 
-def _in_workspace(session: Session, workspace_id: uuid.UUID, project_id: uuid.UUID | None):
+def _in_workspace(workspace_id: uuid.UUID, project_id: uuid.UUID | None):
     """Assets a workspace works with: its own, plus those lent to it by valid rights."""
-    lent = {
-        r.media_asset_id
-        for r in _valid_reuses(session, [workspace_id])
-        if project_id is None or r.project_id == project_id
-    }
     own = StudioAsset.workspace_id == workspace_id
+    lent = _valid_reuses([workspace_id])
     if project_id is not None:
         own = and_(own, StudioAsset.project_id == project_id)
-    return or_(own, StudioAsset.media_asset_id.in_(lent)) if lent else own
+        lent = lent.where(StudioAssetReuse.project_id == project_id)
+    return or_(own, StudioAsset.media_asset_id.in_(lent))
 
 
-def _original_path():
-    return (
-        select(MediaFileVariant.relative_path)
-        .where(
-            MediaFileVariant.asset_id == StudioAsset.media_asset_id,
+def _path_matches(q: str):
+    """The source path contains the text. One pass over the files, not one lookup per shot."""
+    return StudioAsset.media_asset_id.in_(
+        select(MediaFileVariant.asset_id).where(
             MediaFileVariant.kind == MediaVariantKind.ORIGINAL,
+            MediaFileVariant.relative_path.icontains(q, autoescape=True),
         )
-        .limit(1)
-        .scalar_subquery()
     )
 
 
 def list_assets(session: Session, actor: Actor, f: AssetFilters) -> tuple[list[StudioAsset], int]:
     workspace = workspaces.get_workspace(session, actor, f.workspace_id)
-    stmt = select(StudioAsset).where(_in_workspace(session, workspace.id, f.project_id))
+    stmt = select(StudioAsset).where(_in_workspace(workspace.id, f.project_id))
     if f.shoot_id is not None:
         stmt = stmt.where(StudioAsset.shoot_id == f.shoot_id)
     if f.status is not None:
         stmt = stmt.where(StudioAsset.processing_status == f.status)
     if f.q:
-        stmt = stmt.where(_original_path().icontains(f.q, autoescape=True))
+        stmt = stmt.where(_path_matches(f.q))
     total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     items = session.scalars(
         stmt.options(*_ASSET_OPTIONS)
@@ -857,18 +916,23 @@ def _check_range(fmap: FrameMap, in_frame: int, out_frame: int) -> None:
 # ---------------------------------------------------------------------------- takes
 
 
-def list_takes(session: Session, actor: Actor, workspace_id: uuid.UUID, **filters: Any):
+def list_takes(
+    session: Session,
+    actor: Actor,
+    workspace_id: uuid.UUID,
+    *,
+    page: int = 1,
+    page_size: int = 100,
+    **filters: Any,
+):
     stmt = _scoped(session, actor, StudioTake, workspace_id)
     for name, value in filters.items():
         if value is not None:
             stmt = stmt.where(getattr(StudioTake, name) == value)
-    return list(
-        session.scalars(
-            stmt.order_by(
-                StudioTake.shoot_id, StudioTake.look_id, StudioTake.take_order, StudioTake.id
-            )
-        )
+    stmt = stmt.order_by(
+        StudioTake.shoot_id, StudioTake.look_id, StudioTake.take_order, StudioTake.id
     )
+    return list(session.scalars(_page(stmt, page, page_size)))
 
 
 def create_take(session: Session, actor: Actor, body: s.TakeCreate) -> StudioTake:
@@ -1001,7 +1065,7 @@ def list_shots(session: Session, actor: Actor, f: ShotFilters) -> tuple[list[Stu
         select(StudioShot)
         .join(StudioAsset, StudioAsset.id == StudioShot.studio_asset_id)
         .outerjoin(StudioTake, StudioTake.id == StudioShot.take_id)
-        .where(_in_workspace(session, workspace.id, f.project_id))
+        .where(_in_workspace(workspace.id, f.project_id))
     )
     if f.shoot_id is not None:
         stmt = stmt.where(
@@ -1025,7 +1089,7 @@ def list_shots(session: Session, actor: Actor, f: ShotFilters) -> tuple[list[Stu
             or_(
                 StudioShot.label.icontains(f.q, autoescape=True),
                 StudioShot.notes.icontains(f.q, autoescape=True),
-                _original_path().icontains(f.q, autoescape=True),
+                _path_matches(f.q),
             )
         )
     total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
@@ -1164,14 +1228,13 @@ def create_baseline(session: Session, actor: Actor, body: s.BaselineCreate) -> S
     return row
 
 
-def list_baselines(session: Session, actor: Actor, workspace_id: uuid.UUID) -> list[StudioBaseline]:
-    return list(
-        session.scalars(
-            _scoped(session, actor, StudioBaseline, workspace_id).order_by(
-                StudioBaseline.recorded_on.desc(), StudioBaseline.created_at.desc()
-            )
-        )
+def list_baselines(
+    session: Session, actor: Actor, workspace_id: uuid.UUID, *, page: int = 1, page_size: int = 100
+) -> list[StudioBaseline]:
+    stmt = _scoped(session, actor, StudioBaseline, workspace_id).order_by(
+        StudioBaseline.recorded_on.desc(), StudioBaseline.created_at.desc(), StudioBaseline.id
     )
+    return list(session.scalars(_page(stmt, page, page_size)))
 
 
 # ---------------------------------------------------------------------------- files

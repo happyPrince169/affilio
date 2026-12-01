@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { studioApi, studioQueries } from "@/lib/api/studio";
+import { formatBytes } from "@/lib/format";
 
 const list = (text: string) =>
   text
@@ -30,10 +31,57 @@ export function rightsState(rights: StudioRights, now: Date): string {
 export function ManagePanel(props: { workspace: StudioWorkspace; workspaces: StudioWorkspace[] }) {
   return (
     <div className="space-y-4">
+      <MetricsCard workspaceId={props.workspace.id} />
       <RightsCard {...props} />
       <BrandCard workspace={props.workspace} />
       <BaselineCard workspaceId={props.workspace.id} />
     </div>
+  );
+}
+
+const seconds = (value: number | null) => (value === null ? "–" : `${value.toFixed(1)}s`);
+
+function MetricsCard({ workspaceId }: { workspaceId: string }) {
+  const { can } = useAuth();
+  const query = useQuery({ ...studioQueries.metrics(workspaceId), enabled: can("approve") });
+  if (!query.data) return null;
+  const m = query.data;
+  const rows = [
+    ["Waiting / running", `${m.queued} / ${m.running} (limit ${m.max_running})`],
+    ["Done / retried / failed", `${m.succeeded} / ${m.retried} / ${m.failed}`],
+    [
+      "Waiting time",
+      `median ${seconds(m.wait_seconds.median)}, 95% ${seconds(m.wait_seconds.p95)}`,
+    ],
+    [
+      "Processing time",
+      `median ${seconds(m.run_seconds.median)}, 95% ${seconds(m.run_seconds.p95)}`,
+    ],
+    ["Work per second of footage", seconds(m.work_per_media_second.average)],
+    ["Footage processed", seconds(m.media_seconds)],
+    [
+      "Storage",
+      `originals ${formatBytes(m.storage.original_bytes)}, copies ${formatBytes(m.storage.working_bytes)}, free ${m.storage.free_bytes === null ? "–" : formatBytes(m.storage.free_bytes)}`,
+    ],
+    ["Failures", m.failures.map((f) => `${f.code} × ${f.count}`).join(", ") || "none"],
+  ];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Processing, last 30 days</CardTitle>
+        <CardDescription>Measured on finished jobs of this workspace.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <dl className="grid gap-2 text-sm sm:grid-cols-2">
+          {rows.map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-xs text-muted-foreground">{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
   );
 }
 

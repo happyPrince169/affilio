@@ -90,6 +90,16 @@ class Settings(BaseSettings):
     studio_scene_threshold: float = Field(default=0.30, gt=0.0, lt=1.0)
     studio_min_shot_seconds: float = Field(default=0.5, ge=0.0, le=10.0)
     studio_slate_samples_per_second: float = Field(default=2.0, gt=0.0, le=10.0)
+    # Running jobs everywhere / on this machine. Both are enforced when a job is claimed, so
+    # adding worker processes can never exceed them.
+    studio_max_running: int = Field(default=1, ge=1, le=256)
+    studio_max_running_per_host: int = Field(default=1, ge=1, le=64)
+    studio_host_name: str = ""  # stable machine name; empty = the hostname
+    # No new job starts above this 1-minute load per CPU, below this free memory, or (when
+    # yielding) while a publish-ready export runs. Running jobs are never interrupted.
+    studio_max_load_per_cpu: float = Field(default=0.75, gt=0)
+    studio_min_available_memory_mb: int = Field(default=1024, ge=0)
+    studio_yield_to_exports: bool = True
     studio_job_max_attempts: int = Field(default=3, ge=1, le=10)
     studio_heartbeat_seconds: int = Field(default=15, ge=1, le=300)
     studio_stale_after_seconds: int = Field(default=900, ge=10)

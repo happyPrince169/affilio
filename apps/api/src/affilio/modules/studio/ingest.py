@@ -24,7 +24,7 @@ from typing import Any
 
 import structlog
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, aliased, selectinload
 
 from affilio.core.config import Settings
 from affilio.core.enums import (
@@ -47,7 +47,12 @@ from affilio.modules.media.probe import FFprobe, ProbeError
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.media.service import scan_retry_backoff
 from affilio.modules.studio import slate, takes, video
-from affilio.modules.studio.models import StudioAsset, StudioIngestJob, StudioTake
+from affilio.modules.studio.models import (
+    StudioAsset,
+    StudioIngestJob,
+    StudioIngestRun,
+    StudioTake,
+)
 from affilio.modules.studio.timing import (
     SourceAnalysis,
     TimingError,
@@ -59,6 +64,7 @@ log = structlog.get_logger("affilio.studio.ingest")
 
 STAGES = list(StudioIngestStage)
 SLATE_GAP_SECONDS = 3
+MTIME_TOLERANCE_SECONDS = 2
 
 
 class IngestError(Exception):
@@ -99,7 +105,8 @@ def enqueue(
     job.status = StudioIngestJobStatus.QUEUED
     job.attempt = 0
     job.max_attempts = max_attempts
-    job.next_attempt_at = datetime.now(UTC)
+    job.next_attempt_at = job.queued_at = datetime.now(UTC)
+    job.lane_id = asset.project_id or asset.workspace_id
     job.finished_at = None
     job.error = job.error_code = None
     asset.processing_status = StudioProcessingStatus.QUEUED
@@ -108,15 +115,49 @@ def enqueue(
     return job, True
 
 
-def claim_next(session: Session, worker_id: str) -> StudioIngestJob | None:
+_CLAIM_LOCK = 0x5D10  # any constant: serializes claims so the limits below are exact
+
+
+def claim_next(
+    session: Session,
+    worker_id: str,
+    *,
+    host: str = "",
+    max_running: int = 1,
+    max_running_per_host: int = 1,
+) -> StudioIngestJob | None:
+    """Claim the next job of the lane served longest ago, within the concurrency limits."""
+    session.execute(select(func.pg_advisory_xact_lock(_CLAIM_LOCK)))
+    running = session.execute(
+        select(func.count(), func.count().filter(StudioIngestJob.worker_host == host)).where(
+            StudioIngestJob.status == StudioIngestJobStatus.RUNNING
+        )
+    ).one()
+    if running[0] >= max_running or running[1] >= max_running_per_host:
+        return None
     now = datetime.now(UTC)
+    due = (
+        StudioIngestJob.status == StudioIngestJobStatus.QUEUED,
+        or_(StudioIngestJob.next_attempt_at.is_(None), StudioIngestJob.next_attempt_at <= now),
+    )
+    lanes = select(StudioIngestJob.lane_id).where(*due).distinct().subquery()
+    served = aliased(StudioIngestJob)
+    last_served = (
+        select(served.started_at)
+        .where(served.lane_id == lanes.c.lane_id, served.started_at.is_not(None))
+        .order_by(served.started_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    lane = session.scalar(
+        select(lanes.c.lane_id).order_by(last_served.asc().nulls_first(), lanes.c.lane_id).limit(1)
+    )
+    if lane is None:
+        return None
     job = session.scalar(
         select(StudioIngestJob)
-        .where(
-            StudioIngestJob.status == StudioIngestJobStatus.QUEUED,
-            or_(StudioIngestJob.next_attempt_at.is_(None), StudioIngestJob.next_attempt_at <= now),
-        )
-        .order_by(StudioIngestJob.created_at, StudioIngestJob.id)
+        .where(*due, StudioIngestJob.lane_id == lane)
+        .order_by(StudioIngestJob.queued_at, StudioIngestJob.id)
         .limit(1)
         .with_for_update(skip_locked=True)
     )
@@ -125,11 +166,42 @@ def claim_next(session: Session, worker_id: str) -> StudioIngestJob | None:
     job.status = StudioIngestJobStatus.RUNNING
     job.attempt += 1
     job.started_at = job.heartbeat_at = now
-    job.worker_id = worker_id
+    job.worker_id, job.worker_host = worker_id, host
     job.error = job.error_code = None
     job.asset.processing_status = StudioProcessingStatus.PROCESSING
     session.flush()
     return job
+
+
+def record_run(
+    session: Session, job: StudioIngestJob, outcome: str, error_code: str | None
+) -> None:
+    """Append this attempt to the measurements; call before the job's next due time is set.
+    `wait` is the time it was due but not started."""
+    now = datetime.now(UTC)
+    started = job.started_at or now
+    due = max(job.queued_at, min(job.next_attempt_at or job.queued_at, started))
+    stats = job.stats or {}
+    session.add(
+        StudioIngestRun(
+            organization_id=job.organization_id,
+            workspace_id=job.asset.workspace_id,
+            studio_asset_id=job.studio_asset_id,
+            attempt=job.attempt,
+            worker_host=job.worker_host,
+            queued_at=job.queued_at,
+            started_at=started,
+            finished_at=now,
+            outcome=outcome,
+            error_code=error_code,
+            wait_seconds=max(0.0, (started - due).total_seconds()),
+            run_seconds=max(0.0, (now - started).total_seconds()),
+            media_seconds=stats.get("duration_seconds"),
+            source_bytes=(job.source or {}).get("size"),
+            working_bytes=stats.get("working_bytes"),
+            stats=dict(stats),
+        )
+    )
 
 
 def recover_stale(session: Session, *, stale_after: timedelta) -> list[StudioIngestJob]:
@@ -147,7 +219,9 @@ def recover_stale(session: Session, *, stale_after: timedelta) -> list[StudioIng
         )
     )
     for job in jobs:
-        if job.attempt >= job.max_attempts:
+        lost = job.attempt >= job.max_attempts
+        record_run(session, job, "failed" if lost else "retried", "worker_lost")
+        if lost:
             job.status = StudioIngestJobStatus.FAILED
             job.finished_at = now
             job.asset.processing_status = StudioProcessingStatus.FAILED
@@ -191,6 +265,16 @@ def parse_recorded_at(value: str | None) -> datetime | None:
         return None
     parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     return parsed if parsed.year > 1971 else None  # cameras without a clock write the epoch
+
+
+def same_source(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Same file? Machines mount the same storage differently and round its times, so times
+    may differ a little; size and sampled content may not."""
+    return (
+        a["size"] == b["size"]
+        and a["fingerprint"] == b["fingerprint"]
+        and abs(a["mtime_ns"] - b["mtime_ns"]) <= MTIME_TOLERANCE_SECONDS * 1e9
+    )
 
 
 class StudioIngestor:
@@ -255,7 +339,7 @@ class StudioIngestor:
             raise IngestError("asset_missing", "The Studio asset is gone", retry=False)
         path, variant = self._source(session, asset)
         identity = self._identity(path)
-        if job.source is not None and job.source != identity:
+        if job.source is not None and not same_source(job.source, identity):
             job.stage = StudioIngestStage.QUEUED  # another file now: earlier stages are void
             job.stats = {}
         timings: dict[str, Any] = dict(job.stats or {})
@@ -264,7 +348,7 @@ class StudioIngestor:
         if self._before(job, StudioIngestStage.FINGERPRINTED):
             with _timer(timings, "fingerprint_seconds"):
                 asset.content_hash = full_hash(path)
-            if self._identity(path) != identity:
+            if not same_source(self._identity(path), identity):
                 raise IngestError("source_changed", "The file is still changing", retry=True)
             variant.content_hash = asset.content_hash
             job.source = identity
@@ -326,8 +410,9 @@ class StudioIngestor:
         info = path.stat()
         if time.time() - info.st_mtime < self.settings.studio_settle_seconds:
             raise IngestError("source_settling", "The file may still be copying", retry=True)
-        if info.st_size != variant.file_size or not media_ingest.same_mtime(
-            variant.modified_at, info.st_mtime_ns
+        if (
+            info.st_size != variant.file_size
+            or abs(info.st_mtime - variant.modified_at.timestamp()) > MTIME_TOLERANCE_SECONDS
         ):
             self._refresh_source(session, asset, variant)
         return path, variant
@@ -656,7 +741,7 @@ class StudioIngestor:
         identity: dict[str, Any],
         timings: dict[str, Any],
     ) -> None:
-        if self._identity(path) != identity:
+        if not same_source(self._identity(path), identity):
             raise IngestError(
                 "source_changed", "The original changed while it was read", retry=True
             )
@@ -676,11 +761,12 @@ class StudioIngestor:
             stage=StudioIngestStage.DONE,
             status=StudioIngestJobStatus.SUCCEEDED,
             finished_at=datetime.now(UTC),
-            next_attempt_at=None,
             stats=dict(timings),
         )
-        session.commit()
         session.refresh(job)
+        record_run(session, job, "succeeded", None)
+        job.next_attempt_at = None
+        session.commit()
 
     def _fail(self, session: Session, fence: _Fence, exc: IngestError) -> None:
         job = session.get(StudioIngestJob, fence.job_id, populate_existing=True)
@@ -695,6 +781,8 @@ class StudioIngestor:
         again = exc.retry and job.attempt < job.max_attempts
         if exc.code == "source_settling":
             again = True  # waiting for a copy to finish is not a failed attempt
+        if exc.code != "source_settling":
+            record_run(session, job, "retried" if again else "failed", exc.code)
         if exc.code == "source_changed":
             job.stage, job.source = StudioIngestStage.QUEUED, None
         job.status = StudioIngestJobStatus.QUEUED if again else StudioIngestJobStatus.FAILED

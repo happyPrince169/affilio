@@ -273,3 +273,42 @@ export interface StudioBaseline {
   recorded_on: string;
   notes: string | null;
 }
+
+export interface StudioEnrolFolderResult {
+  added: number;
+  refused: StudioEnrolResult[];
+  remaining: boolean;
+}
+
+export interface StudioSpread {
+  average: number | null;
+  median: number | null;
+  p95: number | null;
+  maximum: number | null;
+}
+
+/** Measured figures only; nothing here is a forecast. */
+export interface StudioMetrics {
+  since: string;
+  queued: number;
+  running: number;
+  oldest_queued_seconds: number | null;
+  max_running: number;
+  succeeded: number;
+  failed: number;
+  retried: number;
+  media_seconds: number;
+  source_bytes: number;
+  working_bytes: number;
+  wait_seconds: StudioSpread;
+  run_seconds: StudioSpread;
+  work_per_media_second: StudioSpread;
+  failures: { code: string; count: number }[];
+  hosts: { host: string; runs: number; media_seconds: number; run_seconds: number }[];
+  storage: {
+    original_bytes: number;
+    working_bytes: number;
+    files: number;
+    free_bytes: number | null;
+  };
+}

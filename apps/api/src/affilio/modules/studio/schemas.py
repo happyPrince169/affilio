@@ -220,8 +220,9 @@ class EnrolRequest(Body):
     source_type: StudioSourceType = StudioSourceType.REAL
     asset_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
     # Files already placed under the originals root (the only way to add images and audio).
+    # Few at a time: unlike indexed footage, these are read during the request.
     relative_paths: list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] = Field(
-        default_factory=list, max_length=200
+        default_factory=list, max_length=20
     )
     slate_not_required: bool = False
     provenance: Provenance | None = None
@@ -234,6 +235,23 @@ class EnrolResult(BaseModel):
     asset_id: uuid.UUID | None = None
     queued: bool = False
     error: str | None = None
+
+
+class EnrolFolderRequest(Body):
+    workspace_id: uuid.UUID
+    folder: Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+    project_id: uuid.UUID | None = None
+    shoot_id: uuid.UUID | None = None
+    source_type: StudioSourceType = StudioSourceType.REAL
+    slate_not_required: bool = False
+    provenance: Provenance | None = None
+    retention_date: date | None = None
+
+
+class EnrolFolderResult(BaseModel):
+    added: int
+    refused: list[EnrolResult]
+    remaining: bool
 
 
 class FootageItem(BaseModel):
@@ -424,6 +442,57 @@ class ShotMerge(Body):
     version: int
     with_id: uuid.UUID
     with_version: int
+
+
+# ---------------------------------------------------------------------------- metrics
+
+
+class Spread(BaseModel):
+    average: float | None
+    median: float | None
+    p95: float | None
+    maximum: float | None
+
+
+class FailureCount(BaseModel):
+    code: str
+    count: int
+
+
+class HostThroughput(BaseModel):
+    host: str
+    runs: int
+    media_seconds: float
+    run_seconds: float
+
+
+class StorageUsage(BaseModel):
+    original_bytes: int
+    working_bytes: int
+    files: int
+    free_bytes: int | None
+
+
+class MetricsResponse(BaseModel):
+    """Measured figures only; nothing here is a forecast."""
+
+    since: datetime
+    queued: int
+    running: int
+    oldest_queued_seconds: float | None
+    max_running: int
+    succeeded: int
+    failed: int
+    retried: int
+    media_seconds: float
+    source_bytes: int
+    working_bytes: int
+    wait_seconds: Spread
+    run_seconds: Spread
+    work_per_media_second: Spread
+    failures: list[FailureCount]
+    hosts: list[HostThroughput]
+    storage: StorageUsage
 
 
 # ---------------------------------------------------------------- rights, reuse, baseline

@@ -64,6 +64,7 @@ EXPECTED_TABLES = {
     "studio_look_products",
     "studio_assets",
     "studio_ingest_jobs",
+    "studio_ingest_runs",
     "studio_takes",
     "studio_shots",
     "studio_asset_rights",

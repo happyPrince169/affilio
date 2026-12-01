@@ -25,6 +25,7 @@ from affilio.core.config import Settings, get_settings
 from affilio.core.logging import configure_logging
 from affilio.db.session import get_session_factory
 from affilio.modules.media.roots import MediaRootRegistry
+from affilio.modules.studio import scheduling
 from affilio.modules.studio.ingest import StudioIngestor, claim_next, recover_stale
 
 log = structlog.get_logger("affilio.studio")
@@ -46,6 +47,7 @@ class StudioWorker:
         self.session_factory = session_factory or get_session_factory()
         self.worker_id = worker_id
         self.stop_event = threading.Event()
+        self.waiting: str | None = None
         self.ingestor = StudioIngestor(
             self.settings, self.registry, self.session_factory, worker_id=worker_id
         )
@@ -57,7 +59,20 @@ class StudioWorker:
             ):
                 log.warning("studio.ingest.recovered", job_id=str(job.id), status=job.status.value)
             session.commit()
-            job = claim_next(session, self.worker_id)
+            busy = scheduling.reason_to_wait(session, self.settings)
+            if busy is not None:
+                if busy != self.waiting:
+                    log.info("studio.ingest.waiting", reason=busy)
+                self.waiting = busy
+                return False
+            self.waiting = None
+            job = claim_next(
+                session,
+                self.worker_id,
+                host=scheduling.host_name(self.settings),
+                max_running=self.settings.studio_max_running,
+                max_running_per_host=self.settings.studio_max_running_per_host,
+            )
             if job is None:
                 return False
             session.commit()
