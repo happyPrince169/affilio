@@ -2,7 +2,8 @@
 `_bench`, and never writes under the originals it is given.
 
     python -m affilio.scripts.studio_benchmark ingest --clips DIR --work DIR [--copies 6]
-        [--workers 1,2,3] [--threads 2]
+        [--workers 1,2,3] [--threads 2] [--scratch DIR] [--originals ROOT --studio DIR]
+        [--output results.jsonl] [--baseline baseline.jsonl]
     python -m affilio.scripts.studio_benchmark library [--assets 540000]
 
 `ingest` processes copies of real clips with one or more worker processes and prints what it
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -55,6 +57,32 @@ def new_actor(session) -> Actor:
     return Actor(org.id, None, MembershipRole.OWNER)
 
 
+def cpu_name() -> str:
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                return line.partition(":")[2].strip()
+    except OSError:
+        pass
+    return platform.processor()
+
+
+def compare(result: dict, baseline: Path) -> None:
+    """How many times the throughput of the same configuration in the baseline file."""
+    for line in baseline.read_text().splitlines():
+        row = json.loads(line)
+        if (row["workers"], row["threads_each"]) == (result["workers"], result["threads_each"]):
+            out(
+                {
+                    "baseline_machine": row["machine"],
+                    "baseline_mode": row["mode"],
+                    "times_baseline": round(
+                        result["media_seconds_per_hour"] / row["media_seconds_per_hour"], 2
+                    ),
+                }
+            )
+
+
 # ------------------------------------------------------------------------------ ingest
 
 
@@ -63,15 +91,22 @@ def run_ingest(args: argparse.Namespace) -> None:
     if not clips:
         raise SystemExit("No clips found")
     for count in (int(x) for x in args.workers.split(",")):
-        base = Path(args.work) / f"run-{uuid.uuid4().hex[:8]}"
-        originals, studio = base / "originals", base / "studio"
-        originals.mkdir(parents=True)
-        studio.mkdir()
+        run = f"run-{uuid.uuid4().hex[:8]}"
+        base = Path(args.work) / run
+        base.mkdir(parents=True)
+        studio = Path(args.studio) / run if args.studio else base / "studio"
+        studio.mkdir(parents=True)
         names = []
-        for index in range(args.copies):
-            name = f"{index:03d}-{clips[index % len(clips)].name}"
-            shutil.copy2(clips[index % len(clips)], originals / name)
-            names.append(name)
+        if args.originals:  # real clips where they are (a read-only network mount), not copied
+            originals = Path(args.originals)
+            names = [c.relative_to(originals).as_posix() for c in clips[: args.copies]]
+        else:
+            originals = base / "originals"
+            originals.mkdir()
+            for index in range(args.copies):
+                name = f"{index:03d}-{clips[index % len(clips)].name}"
+                shutil.copy2(clips[index % len(clips)], originals / name)
+                names.append(name)
         env = {
             **os.environ,
             "MEDIA_ORIGINALS_PATH": str(originals),
@@ -82,6 +117,9 @@ def run_ingest(args: argparse.Namespace) -> None:
             "STUDIO_MAX_RUNNING_PER_HOST": str(count),
             "STUDIO_MAX_LOAD_PER_CPU": "1000",
             "STUDIO_YIELD_TO_EXPORTS": "false",
+            "STUDIO_HOST_NAME": run,
+            "STUDIO_SCRATCH_PATH": str(Path(args.scratch) / run) if args.scratch else "",
+            "STUDIO_DEDICATED": "false",
             "LOG_LEVEL": "ERROR",
         }
         os.environ.update(env)
@@ -114,37 +152,51 @@ def run_ingest(args: argparse.Namespace) -> None:
             session.commit()
             begun = time.monotonic()
             processes = [
-                subprocess.Popen(
-                    [sys.executable, "-m", "affilio.worker.studio", "--once"],
+                subprocess.Popen(  # noqa: S603
+                    [sys.executable, "-m", "affilio.worker.studio", "--once", "--slot", str(slot)],
                     env=env,
                     stdout=subprocess.DEVNULL,
                 )
-                for _ in range(count)
+                for slot in range(1, count + 1)
             ]
             for process in processes:
                 process.wait()
             wall = time.monotonic() - begun
             m = metrics.measure(session, actor, settings, registry, workspace_id=None, days=1)
-        out(
-            {
-                "workers": count,
-                "threads_each": args.threads,
-                "cpus": os.cpu_count(),
-                "clips": len(names),
-                "succeeded": m.succeeded,
-                "failed": m.failed,
-                "wall_seconds": round(wall, 1),
-                "media_seconds": m.media_seconds,
-                "source_gb": round(m.source_bytes / 1e9, 3),
-                "working_gb": round(m.working_bytes / 1e9, 4),
-                "media_seconds_per_hour": round(m.media_seconds / wall * 3600),
-                "clips_per_hour": round(m.succeeded / wall * 3600, 1),
-                "run_seconds": m.run_seconds.model_dump(),
-                "wait_seconds": m.wait_seconds.model_dump(),
-                "work_per_media_second": m.work_per_media_second.model_dump(),
-                "files_kept_in": str(base),
-            }
-        )
+        result = {
+            "machine": platform.node(),
+            "cpu": cpu_name(),
+            "mode": "scratch" if args.scratch else "in place",
+            "originals": "mounted" if args.originals else "local copy",
+            "workers": count,
+            "threads_each": args.threads,
+            "cpus": os.cpu_count(),
+            "clips": len(names),
+            "succeeded": m.succeeded,
+            "failed": m.failed,
+            "wall_seconds": round(wall, 1),
+            "media_seconds": m.media_seconds,
+            "source_gb": round(m.source_bytes / 1e9, 3),
+            "working_gb": round(m.working_bytes / 1e9, 4),
+            "media_seconds_per_hour": round(m.media_seconds / wall * 3600),
+            "clips_per_hour": round(m.succeeded / wall * 3600, 1),
+            "run_seconds": m.run_seconds.model_dump(),
+            "wait_seconds": m.wait_seconds.model_dump(),
+            "work_per_media_second": m.work_per_media_second.model_dump(),
+            "transfer_in_seconds": m.transfer_in_seconds.model_dump(),
+            "publish_seconds": m.publish_seconds.model_dump(),
+            "cpu_seconds": m.cpu_seconds.model_dump(),
+            "peak_rss_mb": m.peak_rss_mb.model_dump(),
+            "disk_read_mb": m.disk_read_mb.model_dump(),
+            "disk_write_mb": m.disk_write_mb.model_dump(),
+            "files_kept_in": str(base),
+        }
+        out(result)
+        if args.output:
+            with Path(args.output).open("a") as handle:
+                handle.write(json.dumps(result, default=str) + "\n")
+        if args.baseline:
+            compare(result, Path(args.baseline))
 
 
 # ----------------------------------------------------------------------------- library
@@ -290,6 +342,11 @@ def main() -> int:
     one.add_argument("--copies", type=int, default=6)
     one.add_argument("--workers", default="1")
     one.add_argument("--threads", type=int, default=2)
+    one.add_argument("--scratch", help="local SSD folder")
+    one.add_argument("--originals", help="root that holds --clips; read in place, never copied")
+    one.add_argument("--studio", help="where working copies go (e.g. a test folder on the share)")
+    one.add_argument("--output")
+    one.add_argument("--baseline")
     two = sub.add_parser("library")
     two.add_argument("--assets", type=int, default=540_000)
     two.add_argument("--workspaces", type=int, default=20)

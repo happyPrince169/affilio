@@ -303,6 +303,12 @@ export interface StudioMetrics {
   wait_seconds: StudioSpread;
   run_seconds: StudioSpread;
   work_per_media_second: StudioSpread;
+  transfer_in_seconds: StudioSpread;
+  publish_seconds: StudioSpread;
+  cpu_seconds: StudioSpread;
+  peak_rss_mb: StudioSpread;
+  disk_read_mb: StudioSpread;
+  disk_write_mb: StudioSpread;
   failures: { code: string; count: number }[];
   hosts: { host: string; runs: number; media_seconds: number; run_seconds: number }[];
   storage: {
@@ -311,4 +317,20 @@ export interface StudioMetrics {
     files: number;
     free_bytes: number | null;
   };
+}
+
+export interface StudioWorkerSlot {
+  machine_id: string;
+  slot: number;
+  hostname: string;
+  version: string;
+  enabled: boolean;
+  max_running: number | null;
+  limits: Record<string, unknown>;
+  capabilities: Record<string, unknown>;
+  resources: Record<string, unknown>;
+  state: string;
+  started_at: string;
+  last_seen_at: string;
+  stopped_at: string | null;
 }

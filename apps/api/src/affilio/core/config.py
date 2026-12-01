@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     database_echo: bool = False
     database_pool_size: int = 5
     database_max_overflow: int = 5
+    # Give up on a dead network connection after this long (0 = operating system default).
+    database_tcp_user_timeout_ms: int = Field(default=0, ge=0)
     database_connect_timeout_seconds: int = 3
 
     # --- organization context (until authentication exists) ---
@@ -105,6 +107,10 @@ class Settings(BaseSettings):
     studio_stale_after_seconds: int = Field(default=900, ge=10)
     studio_poll_interval_seconds: float = Field(default=10.0, gt=0)
     # A file written to more recently than this may still be copying: ingest waits.
+    # A separate machine: needs a name, a local scratch folder, network mounts (originals and
+    # proxies read-only), the marker file in the Studio folder, and an admin's approval.
+    studio_dedicated: bool = False
+    studio_scratch_path: Path | None = None  # local SSD; empty = work in place
     studio_settle_seconds: int = Field(default=60, ge=0)
     studio_min_free_bytes: int = Field(default=5 * 1024**3, ge=0)
     studio_timeout_min_seconds: int = 600
@@ -397,6 +403,8 @@ class Settings(BaseSettings):
         "media_uploads_path",
         "media_thumbnails_path",
         "media_exports_path",
+        "media_studio_path",
+        "studio_scratch_path",
         mode="before",
     )
     @classmethod

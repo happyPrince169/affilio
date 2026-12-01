@@ -454,6 +454,29 @@ class Spread(BaseModel):
     maximum: float | None
 
 
+class WorkerSlotResponse(Row):
+    machine_id: str
+    slot: int
+    hostname: str
+    version: str
+    enabled: bool
+    max_running: int | None
+    limits: dict[str, Any]
+    capabilities: dict[str, Any]
+    resources: dict[str, Any]
+    state: str
+    started_at: datetime
+    last_seen_at: datetime
+    stopped_at: datetime | None
+
+
+class WorkerUpdate(Body):
+    """Admin's decision about one machine (all its slots)."""
+
+    enabled: bool | None = None
+    max_running: int | None = Field(default=None, ge=0, le=64)
+
+
 class FailureCount(BaseModel):
     code: str
     count: int
@@ -490,6 +513,12 @@ class MetricsResponse(BaseModel):
     wait_seconds: Spread
     run_seconds: Spread
     work_per_media_second: Spread
+    transfer_in_seconds: Spread
+    publish_seconds: Spread
+    cpu_seconds: Spread
+    peak_rss_mb: Spread
+    disk_read_mb: Spread
+    disk_write_mb: Spread
     failures: list[FailureCount]
     hosts: list[HostThroughput]
     storage: StorageUsage

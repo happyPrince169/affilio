@@ -32,7 +32,7 @@ from affilio.modules.studio.models import (
 )
 from affilio.worker.studio import StudioWorker
 from tests.media_helpers import MediaDirs, requires_ffmpeg
-from tests.studio_helpers import StudioEnv, cut_video, make_env
+from tests.studio_helpers import StudioEnv, cut_video, make_env, make_worker
 
 pytestmark = [pytest.mark.database, requires_ffmpeg]
 
@@ -150,14 +150,7 @@ def test_two_machines_share_one_queue(db_session, actor, workspace, media_dirs, 
     _clips(env, *names)
     results = _enrol(db_session, actor, env, workspace, *names)
     workers = [
-        StudioWorker(
-            make_env(
-                media_dirs, studio_host_name=host, studio_max_running=2, studio_heartbeat_seconds=1
-            ).settings,
-            registry=env.registry,
-            session_factory=factory,
-            worker_id=f"{host}:1",
-        )
+        make_worker(env, factory, host=host, studio_max_running=2, studio_heartbeat_seconds=1)
         for host in ("nas", "workstation")
     ]
 
@@ -227,13 +220,11 @@ def test_another_machine_resumes_with_its_own_mounts_and_clock_rounding(
         env.dirs.finals,
     )
     remote = make_env(dirs)
-    monkeypatch.setattr(ingest, "full_hash", lambda _: pytest.fail("the file was hashed again"))
+    monkeypatch.setattr(ingest, "full_hash", lambda *_: pytest.fail("the file was hashed again"))
     monkeypatch.setattr(
         ingest.video, "working_copy_args", lambda *_: pytest.fail("the copy was made again")
     )
-    worker = StudioWorker(
-        remote.settings, registry=remote.registry, session_factory=factory, worker_id="ws"
-    )
+    worker = make_worker(remote, factory)
     assert worker.run_once()
     db_session.expire_all()
     asset = db_session.get(StudioAsset, result.asset_id)
@@ -252,9 +243,7 @@ def test_worker_waits_while_the_machine_is_busy(
     env = make_env(media_dirs, studio_max_load_per_cpu=0.5, studio_min_available_memory_mb=500)
     _clips(env, "a.mp4")
     _enrol(db_session, actor, env, workspace, "a.mp4")
-    worker = StudioWorker(
-        env.settings, registry=env.registry, session_factory=factory, worker_id="w"
-    )
+    worker = make_worker(env, factory)
     monkeypatch.setattr(scheduling, "load_per_cpu", lambda: 0.9)
     monkeypatch.setattr(scheduling, "available_memory_mb", lambda: 4000)
     assert not worker.run_once() and worker.waiting == "machine_busy"
@@ -263,13 +252,13 @@ def test_worker_waits_while_the_machine_is_busy(
     assert not worker.run_once() and worker.waiting == "low_memory"
     monkeypatch.setattr(scheduling, "available_memory_mb", lambda: 4000)
     monkeypatch.setattr(scheduling.exports, "any_running", lambda _: True)
-    env.settings.studio_yield_to_exports = True
+    worker.settings.studio_yield_to_exports = True
     assert not worker.run_once() and worker.waiting == "export_running"
     job = db_session.scalar(
         select(StudioIngestJob).where(StudioIngestJob.organization_id == actor.organization_id)
     )
     assert (job.status, job.attempt) == (StudioIngestJobStatus.QUEUED, 0)  # nothing was used up
-    env.settings.studio_yield_to_exports = False  # e.g. on a dedicated machine
+    worker.settings.studio_yield_to_exports = False  # e.g. on a dedicated machine
     assert worker.run_once() and worker.waiting is None
 
 
@@ -289,9 +278,7 @@ def test_measurements(db_session, actor, workspace, env, factory, organization) 
         past = datetime.now(UTC) - timedelta(seconds=120)
         job.queued_at = job.next_attempt_at = past
     db_session.commit()
-    worker = StudioWorker(
-        env.settings, registry=env.registry, session_factory=factory, worker_id="w"
-    )
+    worker = make_worker(env, factory)
     assert worker.run_once()
 
     def measure(who: Actor = actor, workspace_id=None) -> s.MetricsResponse:
@@ -361,9 +348,7 @@ def test_lists_are_bounded_and_light(db_session, actor, workspace, env, factory)
         _project(db_session, actor, workspace, f"P{index}")
     _clips(env, "a.mp4")
     _enrol(db_session, actor, env, workspace, "a.mp4")
-    StudioWorker(
-        env.settings, registry=env.registry, session_factory=factory, worker_id="w"
-    ).run_once()
+    make_worker(env, factory).run_once()
     pages = [
         service.list_projects(db_session, actor, workspace.id, page=p, page_size=2)
         for p in (1, 2, 3)

@@ -27,6 +27,19 @@ _session_factory: sessionmaker[Session] | None = None
 _lock = Lock()
 
 
+def connect_args(settings: Settings) -> dict[str, int]:
+    args = {"connect_timeout": settings.database_connect_timeout_seconds}
+    if settings.database_tcp_user_timeout_ms:  # a database reached over the network
+        args |= {
+            "tcp_user_timeout": settings.database_tcp_user_timeout_ms,
+            "keepalives": 1,
+            "keepalives_idle": 15,
+            "keepalives_interval": 5,
+            "keepalives_count": 3,
+        }
+    return args
+
+
 def build_engine(settings: Settings) -> Engine:
     return create_engine(
         settings.database_url.get_secret_value(),
@@ -34,7 +47,7 @@ def build_engine(settings: Settings) -> Engine:
         pool_pre_ping=True,
         pool_size=settings.database_pool_size,
         max_overflow=settings.database_max_overflow,
-        connect_args={"connect_timeout": settings.database_connect_timeout_seconds},
+        connect_args=connect_args(settings),
     )
 
 

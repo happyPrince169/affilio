@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -173,3 +174,12 @@ def make_env(dirs: MediaDirs, **overrides: object) -> StudioEnv:
         },
     )
     return StudioEnv(dirs, studio, settings)
+
+
+def make_worker(env: StudioEnv, factory, *, host: str | None = None, **overrides: object):
+    """A worker process of its own machine (several can live in one test)."""
+    from affilio.worker.studio import StudioWorker
+
+    name = host or f"test-{uuid.uuid4().hex[:8]}"
+    settings = env.settings.model_copy(update={"studio_host_name": name, **overrides})
+    return StudioWorker(settings, registry=env.registry, session_factory=factory)

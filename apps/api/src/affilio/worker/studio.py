@@ -1,36 +1,42 @@
 """`python -m affilio.worker.studio` — Studio ingest worker (F0).
 
-One file at a time, at low priority. Not part of any compose file yet: run it where the
-originals are readable and MEDIA_STUDIO_PATH is writable.
+One file at a time per process, at low priority. Runs next to the files (NAS) or on a dedicated
+machine with network mounts and a local scratch disk (docs/deployment/studio-pc-worker.md).
 
-    python -m affilio.worker.studio               # loop until SIGTERM/SIGINT
+    python -m affilio.worker.studio [--slot N]    # loop until SIGTERM/SIGINT
     python -m affilio.worker.studio --once        # process everything that is due, then exit
+    python -m affilio.worker.studio --check       # report configuration problems, change nothing
     python -m affilio.worker.studio --healthcheck # exit 0 when the heartbeat file is fresh
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import signal
-import socket
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import structlog
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from affilio.core.config import Settings, get_settings
+from affilio.core.enums import StudioIngestJobStatus
 from affilio.core.logging import configure_logging
 from affilio.db.session import get_session_factory
 from affilio.modules.media.roots import MediaRootRegistry
-from affilio.modules.studio import scheduling
-from affilio.modules.studio.ingest import StudioIngestor, claim_next, recover_stale
+from affilio.modules.studio import scheduling, storage, workers
+from affilio.modules.studio.ingest import StudioIngestor, claim_next, recover_stale, release
+from affilio.modules.studio.models import StudioIngestJob
 
 log = structlog.get_logger("affilio.studio")
-
-WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
 
 
 class StudioWorker:
@@ -40,38 +46,122 @@ class StudioWorker:
         *,
         registry: MediaRootRegistry | None = None,
         session_factory=None,
-        worker_id: str = WORKER_ID,
+        slot: int = 1,
     ) -> None:
         self.settings = settings or get_settings()
         self.registry = registry or MediaRootRegistry.from_settings(self.settings)
         self.session_factory = session_factory or get_session_factory()
-        self.worker_id = worker_id
+        self.slot = slot
+        self.instance = uuid.uuid4().hex[:12]
+        self.worker_id = workers.worker_id(self.settings, slot, self.instance)
         self.stop_event = threading.Event()
         self.waiting: str | None = None
+        self.registered = False
+        self._lock = None
         self.ingestor = StudioIngestor(
-            self.settings, self.registry, self.session_factory, worker_id=worker_id
+            self.settings, self.registry, self.session_factory, worker_id=self.worker_id
+        )
+        self.ingestor.on_beat = lambda session: self._seen(session, "working")
+
+    # ------------------------------------------------------------------ identity
+    def acquire_slot(self) -> bool:
+        """One process per slot on this machine. The lock dies with the process, so holding it
+        proves that an earlier process of the slot is gone."""
+        if self._lock is not None:
+            return True
+        base = self.settings.studio_scratch_path or Path(tempfile.gettempdir())
+        base.mkdir(parents=True, exist_ok=True)
+        machine = workers.machine_id(self.settings)
+        handle = (base / f"studio-worker-{machine}-{self.slot}.lock").open("w")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return False
+        self._lock = handle
+        return True
+
+    def register(self) -> None:
+        if not self.acquire_slot():
+            raise workers.RegistrationRefused(f"Slot {self.slot} is in use on this machine")
+        with self.session_factory() as session:
+            workers.register(session, self.settings, slot=self.slot, instance=self.instance)
+            left = release(session, workers.slot_prefix(self.settings, self.slot))
+            session.commit()
+        for job in left:
+            log.warning("studio.ingest.released", job_id=str(job.id))
+        self.registered = True
+        self._sweep_scratch()
+
+    def close(self) -> None:
+        if self.registered:
+            with contextlib.suppress(DBAPIError), self.session_factory() as session:
+                workers.stopped(session, self.settings, slot=self.slot, instance=self.instance)
+                session.commit()
+        self.registered = False
+        if self._lock is not None:
+            self._lock.close()
+            self._lock = None
+
+    def _seen(self, session: Session, state: str):
+        return workers.seen(
+            session, self.settings, slot=self.slot, instance=self.instance, state=state
         )
 
-    def run_once(self) -> bool:
+    def _sweep_scratch(self) -> None:
+        base = self.settings.studio_scratch_path
+        if base is None:
+            return
         with self.session_factory() as session:
+
+            def keep(job_id: uuid.UUID) -> bool:
+                job = session.get(StudioIngestJob, job_id)
+                return job is not None and job.status in (
+                    StudioIngestJobStatus.QUEUED,
+                    StudioIngestJobStatus.RUNNING,
+                )
+
+            removed = storage.sweep(base, keep)
+        if removed:
+            log.info("studio.scratch.swept", folders=removed)
+
+    # ---------------------------------------------------------------------- work
+    def run_once(self) -> bool:
+        """Recover lost jobs, then claim and run at most one. True if one ran."""
+        if not self.registered:
+            self.register()
+        with self.session_factory() as session:
+            # Nothing runs in this process now: a job still leased to it was interrupted.
+            release(session, self.worker_id)
             for job in recover_stale(
                 session, stale_after=timedelta(seconds=self.settings.studio_stale_after_seconds)
             ):
                 log.warning("studio.ingest.recovered", job_id=str(job.id), status=job.status.value)
             session.commit()
-            busy = scheduling.reason_to_wait(session, self.settings)
+            busy = (
+                storage.problem(self.settings, self.registry)
+                or storage.scratch_problem(self.settings)
+                or scheduling.reason_to_wait(session, self.settings)
+            )
+            me = self._seen(session, busy or "idle")
+            session.commit()
+            if me is None:
+                busy = "replaced"
+            elif not me.enabled:
+                busy = busy or "not_enabled"
             if busy is not None:
                 if busy != self.waiting:
                     log.info("studio.ingest.waiting", reason=busy)
                 self.waiting = busy
                 return False
             self.waiting = None
+            own = self.settings.studio_max_running_per_host
             job = claim_next(
                 session,
                 self.worker_id,
-                host=scheduling.host_name(self.settings),
+                host=workers.machine_id(self.settings),
                 max_running=self.settings.studio_max_running,
-                max_running_per_host=self.settings.studio_max_running_per_host,
+                max_running_per_host=own if me.max_running is None else min(own, me.max_running),
             )
             if job is None:
                 return False
@@ -91,16 +181,43 @@ class StudioWorker:
     def run_forever(self) -> None:
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: self.stop_event.set())
-        log.info("studio.started", studio_root=bool(self.registry.studio))
-        while not self.stop_event.is_set():
-            self.touch_heartbeat()
-            try:
-                did_work = self.run_once()
-            except Exception as exc:
-                log.exception("studio.iteration_failed", error=str(exc))
-                did_work = False
-            if not did_work:
-                self.stop_event.wait(self.settings.studio_poll_interval_seconds)
+        log.info("studio.started", worker_id=self.worker_id)
+        try:
+            while not self.stop_event.is_set():
+                self.touch_heartbeat()
+                try:
+                    did_work = self.run_once()
+                except workers.RegistrationRefused as exc:
+                    log.error("studio.registration_refused", reason=str(exc))
+                    did_work = False
+                except Exception as exc:
+                    log.exception("studio.iteration_failed", error=exc.__class__.__name__)
+                    did_work = False
+                if not did_work:
+                    self.stop_event.wait(self.settings.studio_poll_interval_seconds)
+        finally:
+            self.close()
+
+
+def check(settings: Settings) -> list[str]:
+    """Problems that would keep this machine from working. Reads only, except that it creates
+    the scratch folder."""
+    registry = MediaRootRegistry.from_settings(settings)
+    found = [storage.problem(settings, registry), storage.scratch_problem(settings)]
+    try:
+        workers.machine_id(settings)
+    except workers.RegistrationRefused as exc:
+        found.append(str(exc))
+    try:
+        with get_session_factory()() as session:
+            skew = abs((workers.db_now(session) - datetime.now(UTC)).total_seconds())
+            if skew > 5:
+                found.append(f"clock differs from the database by {skew:.0f}s")
+    except DBAPIError as exc:
+        found.append(f"database: {exc.__class__.__name__}")
+    if workers.capabilities(settings)["ffmpeg"] is None:
+        found.append("ffmpeg not found")
+    return [f for f in found if f]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -114,11 +231,21 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0 if age <= settings.studio_stale_after_seconds else 1
     configure_logging(level=settings.log_level, fmt=settings.log_format)
-    worker = StudioWorker(settings)
+    if "--check" in argv:
+        problems = check(settings)
+        sys.stdout.write("\n".join(problems or ["ok"]) + "\n")
+        return 1 if problems else 0
+    slot = int(argv[argv.index("--slot") + 1]) if "--slot" in argv else 1
+    if hasattr(os, "umask"):
+        os.umask(0o027)
+    worker = StudioWorker(settings, slot=slot)
     if "--once" in argv:
         count = 0
-        while worker.run_once():
-            count += 1
+        try:
+            while worker.run_once():
+                count += 1
+        finally:
+            worker.close()
         sys.stdout.write(f"{count} Studio job(s) processed\n")
         return 0
     worker.run_forever()

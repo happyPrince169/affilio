@@ -22,7 +22,7 @@ from affilio.core.audit import record_audit
 from affilio.core.enums import StudioProcessingStatus
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
-from affilio.modules.studio import metrics, service
+from affilio.modules.studio import metrics, service, workers
 from affilio.modules.studio import schemas as s
 
 router = APIRouter(prefix="/studio", tags=["studio"])
@@ -242,6 +242,37 @@ def enrol_folder(
     )
     session.commit()
     return result
+
+
+@router.get("/workers", response_model=list[s.WorkerSlotResponse], summary="Worker machines")
+def list_workers(session: DbSession, identity: RequireAdmin):
+    actor_of(identity)
+    return workers.list_slots(session)
+
+
+@router.patch("/workers/{machine_id}", response_model=list[s.WorkerSlotResponse])
+def update_worker(
+    machine_id: str, body: s.WorkerUpdate, session: DbSession, identity: RequireAdmin
+):
+    actor_of(identity)
+    rows = workers.configure(
+        session,
+        machine_id,
+        enabled=body.enabled,
+        max_running=body.max_running,
+        set_max="max_running" in body.model_fields_set,
+    )
+    _audit(
+        session,
+        identity,
+        "worker_configured",
+        "studio_worker",
+        rows[0],
+        machine_id=machine_id,
+        **body.model_dump(exclude_unset=True),
+    )
+    session.commit()
+    return rows
 
 
 @router.get("/metrics", response_model=s.MetricsResponse, summary="Measured processing figures")

@@ -51,6 +51,7 @@ from tests.studio_helpers import (
     grey_levels,
     grey_video,
     make_env,
+    make_worker,
     slated_video,
 )
 
@@ -118,9 +119,7 @@ def _enrol(session: Session, actor: Actor, env: StudioEnv, workspace, *paths: st
 
 
 def _worker(env: StudioEnv, factory) -> StudioWorker:
-    return StudioWorker(
-        env.settings, registry=env.registry, session_factory=factory, worker_id="test"
-    )
+    return make_worker(env, factory)
 
 
 def _drain(env: StudioEnv, factory) -> int:
@@ -166,7 +165,9 @@ def test_ingest_leaves_the_original_alone_and_fills_everything(
     working = asset.media_asset.variant(MediaVariantKind.WORKING)
     assert working.recipe_key == "studio-wc-v1" and working.height == 180  # not cropped
     files = [p for p in env.studio.rglob("*") if p.is_file()]
-    assert [f.name for f in files] == ["studio-wc-v1.mp4"]  # no leftovers
+    assert [f.name for f in files] == [
+        f"studio-wc-v1-{_digest(files[0])[0][:16]}.mp4"
+    ]  # complete, no leftovers
     assert {"working_copy_seconds", "fingerprint_seconds", "shots_seconds"} <= set(asset.job.stats)
 
 
@@ -255,7 +256,7 @@ def test_interrupted_ingest_resumes(
         session.commit()
     hashed: list[Path] = []
     real = ingest.full_hash
-    monkeypatch.setattr(ingest, "full_hash", lambda p: (hashed.append(p), real(p))[1])
+    monkeypatch.setattr(ingest, "full_hash", lambda p, beat: (hashed.append(p), real(p, beat))[1])
     assert _drain(env, factory) == 1
     asset = _asset(db_session, result.asset_id)
     assert asset.processing_status == StudioProcessingStatus.READY, asset.processing_error

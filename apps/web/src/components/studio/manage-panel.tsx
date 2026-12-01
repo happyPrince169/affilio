@@ -32,10 +32,60 @@ export function ManagePanel(props: { workspace: StudioWorkspace; workspaces: Stu
   return (
     <div className="space-y-4">
       <MetricsCard workspaceId={props.workspace.id} />
+      <WorkersCard />
       <RightsCard {...props} />
       <BrandCard workspace={props.workspace} />
       <BaselineCard workspaceId={props.workspace.id} />
     </div>
+  );
+}
+
+function WorkersCard() {
+  const { can } = useAuth();
+  const query = useQuery({ ...studioQueries.workers(), enabled: can("approve") });
+  const change = useStudioChange(
+    (v: { machine: string; enabled: boolean }) =>
+      studioApi.updateWorker(v.machine, { enabled: v.enabled }),
+    "Worker updated",
+  );
+  if (!query.data?.length) return null;
+  const machines = [...new Set(query.data.map((w) => w.machine_id))];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Worker machines</CardTitle>
+        <CardDescription>
+          A new dedicated machine starts work only after it was allowed here. Pausing lets its
+          current file finish.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        {machines.map((machine) => {
+          const slots = query.data.filter((w) => w.machine_id === machine);
+          const enabled = slots.every((w) => w.enabled);
+          return (
+            <div key={machine} className="flex flex-wrap items-center gap-2">
+              <span className="font-medium">{machine}</span>
+              <span className="text-muted-foreground">
+                {slots
+                  .map((w) => `slot ${w.slot}: ${w.stopped_at ? "stopped" : w.state}`)
+                  .join(", ")}{" "}
+                · last seen {slots[0]?.last_seen_at.slice(0, 19).replace("T", " ")}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="ml-auto"
+                disabled={change.isPending}
+                onClick={() => change.mutate({ machine, enabled: !enabled })}
+              >
+                {enabled ? "Pause" : "Allow"}
+              </Button>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -56,6 +106,14 @@ function MetricsCard({ workspaceId }: { workspaceId: string }) {
     [
       "Processing time",
       `median ${seconds(m.run_seconds.median)}, 95% ${seconds(m.run_seconds.p95)}`,
+    ],
+    [
+      "Transfer in / publish",
+      `${seconds(m.transfer_in_seconds.median)} / ${seconds(m.publish_seconds.median)}`,
+    ],
+    [
+      "CPU per file / peak memory",
+      `${seconds(m.cpu_seconds.median)} / ${m.peak_rss_mb.maximum === null ? "–" : `${Math.round(m.peak_rss_mb.maximum)} MB`}`,
     ],
     ["Work per second of footage", seconds(m.work_per_media_second.average)],
     ["Footage processed", seconds(m.media_seconds)],

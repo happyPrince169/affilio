@@ -13,6 +13,7 @@ import type {
   StudioShoot,
   StudioShot,
   StudioTake,
+  StudioWorkerSlot,
   StudioWorkspace,
 } from "@affilio/shared-types";
 import { queryOptions } from "@tanstack/react-query";
@@ -73,6 +74,8 @@ export const studioApi = {
   createRights: (body: unknown) => send<StudioRights>("POST", "/rights", body),
   updateRights: (id: string, body: unknown) => send<StudioRights>("PATCH", `/rights/${id}`, body),
   createReuse: (body: unknown) => send<unknown>("POST", "/reuse", body),
+  updateWorker: (machine: string, body: unknown) =>
+    send<StudioWorkerSlot[]>("PATCH", `/workers/${encodeURIComponent(machine)}`, body),
   createBaseline: (body: unknown) => send<StudioBaseline>("POST", "/baselines", body),
 };
 
@@ -138,6 +141,12 @@ export const studioQueries = {
       queryKey: key("metrics", workspace_id),
       queryFn: () => get<StudioMetrics>("/metrics", { workspace_id }),
       refetchInterval: 30_000,
+    }),
+  workers: () =>
+    queryOptions({
+      queryKey: key("workers"),
+      queryFn: () => get<StudioWorkerSlot[]>("/workers"),
+      refetchInterval: 15_000,
     }),
   baselines: (workspace_id: string) =>
     queryOptions({

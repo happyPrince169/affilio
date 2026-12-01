@@ -9,6 +9,7 @@ nothing is marked ready and the job starts over.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -24,6 +25,7 @@ from typing import Any
 
 import structlog
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from affilio.core.config import Settings
@@ -41,24 +43,26 @@ from affilio.core.enums import (
 from affilio.core.redaction import Redactor
 from affilio.modules.media import ingest as media_ingest
 from affilio.modules.media.errors import InvalidMediaPathError, MediaRootNotConfiguredError
-from affilio.modules.media.fingerprint import full_hash, quick_fingerprint
-from affilio.modules.media.models import MediaAsset, MediaFileVariant
+from affilio.modules.media.fingerprint import quick_fingerprint
+from affilio.modules.media.models import MediaAsset, MediaFileVariant, MediaRoot
 from affilio.modules.media.probe import FFprobe, ProbeError
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.media.service import scan_retry_backoff
-from affilio.modules.studio import slate, takes, video
+from affilio.modules.studio import resources, slate, storage, takes, video
 from affilio.modules.studio.models import (
     StudioAsset,
     StudioIngestJob,
     StudioIngestRun,
     StudioTake,
 )
+from affilio.modules.studio.storage import sha256 as full_hash
 from affilio.modules.studio.timing import (
     SourceAnalysis,
     TimingError,
     analyze_source,
     packet_timestamps,
 )
+from affilio.modules.studio.workers import db_now
 
 log = structlog.get_logger("affilio.studio.ingest")
 
@@ -68,8 +72,9 @@ MTIME_TOLERANCE_SECONDS = 2
 
 
 class IngestError(Exception):
-    def __init__(self, code: str, message: str, *, retry: bool) -> None:
+    def __init__(self, code: str, message: str, *, retry: bool, free: bool = False) -> None:
         super().__init__(message)
+        self.free = free  # nobody's fault (storage away, file still copying): no attempt used
         self.code = code
         self.message = message
         self.retry = retry
@@ -105,7 +110,7 @@ def enqueue(
     job.status = StudioIngestJobStatus.QUEUED
     job.attempt = 0
     job.max_attempts = max_attempts
-    job.next_attempt_at = job.queued_at = datetime.now(UTC)
+    job.next_attempt_at = job.queued_at = db_now(session)
     job.lane_id = asset.project_id or asset.workspace_id
     job.finished_at = None
     job.error = job.error_code = None
@@ -135,7 +140,7 @@ def claim_next(
     ).one()
     if running[0] >= max_running or running[1] >= max_running_per_host:
         return None
-    now = datetime.now(UTC)
+    now = db_now(session)
     due = (
         StudioIngestJob.status == StudioIngestJobStatus.QUEUED,
         or_(StudioIngestJob.next_attempt_at.is_(None), StudioIngestJob.next_attempt_at <= now),
@@ -178,7 +183,7 @@ def record_run(
 ) -> None:
     """Append this attempt to the measurements; call before the job's next due time is set.
     `wait` is the time it was due but not started."""
-    now = datetime.now(UTC)
+    now = db_now(session)
     started = job.started_at or now
     due = max(job.queued_at, min(job.next_attempt_at or job.queued_at, started))
     stats = job.stats or {}
@@ -205,16 +210,26 @@ def record_run(
 
 
 def recover_stale(session: Session, *, stale_after: timedelta) -> list[StudioIngestJob]:
-    """Re-queue jobs whose worker stopped; they resume after their last finished stage."""
-    now = datetime.now(UTC)
+    """Re-queue jobs whose lease ran out; they resume after their last finished stage."""
+    return _requeue(
+        session,
+        func.coalesce(StudioIngestJob.heartbeat_at, StudioIngestJob.created_at)
+        < db_now(session) - stale_after,
+    )
+
+
+def release(session: Session, worker_prefix: str) -> list[StudioIngestJob]:
+    """Re-queue at once what processes with this id prefix left behind. Only for a caller that
+    knows they are gone (it holds their slot lock) or that it is itself not running anything."""
+    return _requeue(session, StudioIngestJob.worker_id.startswith(worker_prefix, autoescape=True))
+
+
+def _requeue(session: Session, condition) -> list[StudioIngestJob]:
+    now = db_now(session)
     jobs = list(
         session.scalars(
             select(StudioIngestJob)
-            .where(
-                StudioIngestJob.status == StudioIngestJobStatus.RUNNING,
-                func.coalesce(StudioIngestJob.heartbeat_at, StudioIngestJob.created_at)
-                < now - stale_after,
-            )
+            .where(StudioIngestJob.status == StudioIngestJobStatus.RUNNING, condition)
             .with_for_update(skip_locked=True)
         )
     )
@@ -254,8 +269,10 @@ class _Fence:
         )
 
 
-def working_relative_path(asset_id: uuid.UUID) -> str:
-    return f"working/{asset_id.hex[:2]}/{asset_id}/{video.WORKING_RECIPE}.mp4"
+def working_relative_path(asset_id: uuid.UUID, digest: str) -> str:
+    """Named after its content: two workers can never replace each other's file."""
+    name = f"{video.WORKING_RECIPE}-{digest[:16]}.mp4"
+    return f"working/{asset_id.hex[:2]}/{asset_id}/{name}"
 
 
 def parse_recorded_at(value: str | None) -> datetime | None:
@@ -294,7 +311,11 @@ class StudioIngestor:
         self.after_stage = after_stage  # test hook: interrupt between stages
         self.redactor = Redactor.from_settings(settings)
         self.prober = FFprobe(settings.media_ffprobe_path, settings.media_probe_timeout_seconds)
-        self._last_beat = 0.0
+        self.on_beat: Callable[[Session], None] | None = None  # the worker's own heartbeat
+        self.scratch: storage.Scratch | None = None
+        self.meter: resources.Meter | None = None
+        self._last_beat = self._last_try = 0.0
+        self._local_working: Path | None = None
 
     # -------------------------------------------------------------- entry point
     def run(self, job_id: uuid.UUID) -> None:
@@ -304,26 +325,74 @@ class StudioIngestor:
             if job is None:
                 return
             fence = _Fence(job.id, self.worker_id, job.attempt)
+            session.commit()
+            self._last_beat = self._last_try = time.monotonic()
+            self._local_working = None
+            if self.settings.studio_scratch_path is not None:
+                self.scratch = storage.Scratch(self.settings.studio_scratch_path, job_id)
+            with resources.Meter() as self.meter:
+                self._guarded(session, job, fence)
+            if self.scratch is not None and self._is_over(session, fence):
+                self.scratch.remove()
+            self.scratch = None
+
+    def _is_over(self, session: Session, fence: _Fence) -> bool:
+        """Finished or someone else's now: the local copies are of no more use here."""
+        try:
+            job = session.get(StudioIngestJob, fence.job_id, populate_existing=True)
+            session.commit()
+        except DBAPIError:
+            return False
+        return job is None or job.status in (
+            StudioIngestJobStatus.SUCCEEDED,
+            StudioIngestJobStatus.FAILED,
+        )
+
+    def _guarded(self, session: Session, job: StudioIngestJob, fence: _Fence) -> None:
+        try:
             try:
                 self._execute(session, job, fence)
             except IngestAborted:
                 session.rollback()
-                log.warning("studio.ingest.aborted", job_id=str(job_id))
+                log.warning("studio.ingest.aborted", job_id=str(fence.job_id))
             except IngestError as exc:
                 session.rollback()
-                self._fail(session, fence, exc)
+                self._fail(session, fence, self._blame(exc))
+            except storage.TransferError as exc:
+                session.rollback()
+                error = IngestError("transfer_failed", str(exc), retry=True)
+                self._fail(session, fence, self._blame(error))
             except (video.FfmpegError, OSError, ProbeError) as exc:
                 session.rollback()
                 code = getattr(exc, "code", None) or exc.__class__.__name__.lower()
-                self._fail(session, fence, IngestError(str(code)[:64], str(exc), retry=True))
+                error = IngestError(str(code)[:64], str(exc), retry=True)
+                self._fail(session, fence, self._blame(error))
+            except DBAPIError:
+                raise
             except Exception as exc:  # never swallowed: recorded and retried
                 session.rollback()
-                log.exception("studio.ingest.unexpected", job_id=str(job_id))
+                log.exception("studio.ingest.unexpected", job_id=str(fence.job_id))
                 self._fail(
                     session,
                     fence,
                     IngestError("unexpected", f"{exc.__class__.__name__}: {exc}", retry=True),
                 )
+
+        except DBAPIError as exc:
+            # The database is away: nothing can be recorded. The job stays leased; this worker
+            # (or, once the lease ran out, another) takes it up again after its last stage.
+            log.warning("studio.ingest.database_lost", error=exc.__class__.__name__)
+            with contextlib.suppress(DBAPIError):
+                session.rollback()
+
+    def _blame(self, exc: IngestError) -> IngestError:
+        """An error while the storage is away is the storage's, not the file's."""
+        away = storage.problem(self.settings, self.registry) if exc.retry else None
+        if away is None:
+            return exc
+        return IngestError(
+            "storage_unavailable", f"Storage is not available ({away})", retry=True, free=True
+        )
 
     def _execute(self, session: Session, job: StudioIngestJob, fence: _Fence) -> None:
         asset = session.scalar(
@@ -346,8 +415,11 @@ class StudioIngestor:
         is_video = asset.media_type == StudioMediaType.VIDEO
 
         if self._before(job, StudioIngestStage.FINGERPRINTED):
-            with _timer(timings, "fingerprint_seconds"):
-                asset.content_hash = full_hash(path)
+            if self.scratch is not None:
+                _, asset.content_hash = self._input(path, identity, None, fence, timings)
+            else:
+                with _timer(timings, "fingerprint_seconds"):
+                    asset.content_hash = full_hash(path, self._beat(fence))
             if not same_source(self._identity(path), identity):
                 raise IngestError("source_changed", "The file is still changing", retry=True)
             variant.content_hash = asset.content_hash
@@ -358,21 +430,27 @@ class StudioIngestor:
             self._complete(session, job, fence, asset, path, identity, timings)
             return
 
+        def local() -> Path:
+            """The file to process: the original itself, or its verified local copy."""
+            if self.scratch is None:
+                return path
+            return self._input(path, identity, asset.content_hash, fence, timings)[0]
+
         if self._before(job, StudioIngestStage.ANALYZED):
+            source = local()
             with _timer(timings, "analyze_seconds"):
-                analysis = self._analyze(path)
+                analysis = self._analyze(source)
             self._store_analysis(asset, analysis, variant)
             self._finish_stage(session, job, fence, StudioIngestStage.ANALYZED, timings)
         else:
             analysis = self._stored_analysis(asset)
 
         if self._before(job, StudioIngestStage.WORKING_COPY) or not self._working_ok(asset):
-            with _timer(timings, "working_copy_seconds"):
-                self._working_copy(session, asset, analysis, path, fence, timings)
+            self._working_copy(session, asset, analysis, local(), fence, timings)
             self._finish_stage(session, job, fence, StudioIngestStage.WORKING_COPY, timings)
 
         if self._before(job, StudioIngestStage.SHOTS):
-            working = self._working_path(asset)
+            working = self._local_working or self._working_path(asset)
             if working is None:
                 raise IngestError("working_copy", "The working copy is missing", retry=True)
             with _timer(timings, "shots_seconds"):
@@ -395,6 +473,23 @@ class StudioIngestor:
         self._complete(session, job, fence, asset, path, identity, timings)
 
     # ------------------------------------------------------------------ source
+    def _input(
+        self,
+        path: Path,
+        identity: dict[str, Any],
+        expected: str | None,
+        fence: _Fence,
+        timings: dict[str, Any],
+    ) -> tuple[Path, str]:
+        if self.scratch is None:  # pragma: no cover - callers check
+            raise IngestError("scratch", "No scratch folder", retry=False)
+        started = time.monotonic()
+        target, digest, copied = self.scratch.fetch(path, identity, expected, self._beat(fence))
+        if copied:
+            timings["transfer_in_seconds"] = round(time.monotonic() - started, 2)
+            timings["transfer_in_bytes"] = identity["size"]
+        return target, digest
+
     def _source(self, session: Session, asset: StudioAsset) -> tuple[Path, MediaFileVariant]:
         variant = asset.media_asset.variant(MediaVariantKind.ORIGINAL)
         if variant is None:
@@ -408,8 +503,11 @@ class StudioIngestor:
                 "source_missing", f"The original is not there: {variant.relative_path}", retry=True
             )
         info = path.stat()
-        if time.time() - info.st_mtime < self.settings.studio_settle_seconds:
-            raise IngestError("source_settling", "The file may still be copying", retry=True)
+        # The database runs where the files are written: compare their clocks, not this one's.
+        if db_now(session).timestamp() - info.st_mtime < self.settings.studio_settle_seconds:
+            raise IngestError(
+                "source_settling", "The file may still be copying", retry=True, free=True
+            )
         if (
             info.st_size != variant.file_size
             or abs(info.st_mtime - variant.modified_at.timestamp()) > MTIME_TOLERANCE_SECONDS
@@ -525,18 +623,21 @@ class StudioIngestor:
             raise IngestError("studio_root", "The Studio folder is not writable", retry=True)
         if shutil.disk_usage(studio.path).free < self.settings.studio_min_free_bytes:
             raise IngestError("disk_full", "Too little free space for a working copy", retry=True)
-        relative = working_relative_path(asset.media_asset_id)
-        target = studio.resolve(relative)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(f".{target.stem}.{fence.job_id.hex}.{fence.attempt}.tmp")
-        self._remove_stale_tmp(target.parent, fence)
+        folder = studio.resolve(f"working/{asset.media_asset_id.hex[:2]}/{asset.media_asset_id}")
+        folder.mkdir(parents=True, exist_ok=True)
+        self._remove_stale_tmp(folder, fence)
+        base = folder if self.scratch is None else self.scratch.folder
+        tmp = base / f".working.{fence.job_id.hex}.{fence.attempt}.tmp"
+        tmp.unlink(missing_ok=True)
+        beat = self._beat(fence)
         try:
-            video.run_ffmpeg(
-                video.working_copy_args(self.settings, analysis, path, tmp),
-                settings=self.settings,
-                timeout=self._budget(analysis),
-                beat=self._beat(fence),
-            )
+            with _timer(timings, "working_copy_seconds"):
+                video.run_ffmpeg(
+                    video.working_copy_args(self.settings, analysis, path, tmp),
+                    settings=self.settings,
+                    timeout=self._budget(analysis),
+                    beat=beat,
+                )
             frames = video.count_packets(self.settings, tmp)
             if frames != analysis.frame_map.frame_count:
                 raise IngestError(
@@ -547,16 +648,39 @@ class StudioIngestor:
                 )
             probe = self.prober.probe(tmp)
             fingerprint = quick_fingerprint(tmp)
-            self._beat(fence, force=True)()
-            os.replace(tmp, target)
+            digest = storage.sha256(tmp, beat)
+            relative = working_relative_path(asset.media_asset_id, digest)
+            target = studio.resolve(relative)
+            still_ours = self._beat(fence, force=True)
+            if self.scratch is None:
+                still_ours()
+                os.replace(tmp, target)
+            else:
+                with _timer(timings, "publish_seconds"):
+                    storage.publish(
+                        tmp,
+                        target,
+                        digest,
+                        token=f"{fence.job_id.hex}.{fence.attempt}",
+                        still_ours=still_ours,
+                        beat=beat,
+                    )
+                self._local_working = self.scratch.folder / "working.mp4"
+                os.replace(tmp, self._local_working)
         finally:
             tmp.unlink(missing_ok=True)  # our own unfinished output, never a source
         info = target.stat()
-        roots = self.registry.ensure_db_roots(session, asset.organization_id)
+        root = session.scalar(
+            select(MediaRoot).where(
+                MediaRoot.organization_id == asset.organization_id, MediaRoot.key == "studio"
+            )
+        )
+        if root is None:
+            raise IngestError("studio_root", "The Studio root is not registered", retry=True)
         media_ingest.record_working_copy(
             session,
             asset.media_asset,
-            roots["studio"],
+            root,
             relative_path=relative,
             size=info.st_size,
             modified_at=datetime.fromtimestamp(info.st_mtime, tz=UTC),
@@ -723,7 +847,11 @@ class StudioIngestor:
     ) -> None:
         session.flush()
         self._fenced(
-            session, fence, stage=stage, stats=dict(timings), heartbeat_at=datetime.now(UTC)
+            session,
+            fence,
+            stage=stage,
+            stats=dict(timings),
+            heartbeat_at=func.clock_timestamp(),
         )
         session.commit()
         session.refresh(job)
@@ -754,13 +882,15 @@ class StudioIngestor:
                 else StudioProcessingStatus.READY
             )
         asset.processing_error = None
+        if self.meter is not None:
+            timings.update(self.meter.snapshot())
         session.flush()
         self._fenced(
             session,
             fence,
             stage=StudioIngestStage.DONE,
             status=StudioIngestJobStatus.SUCCEEDED,
-            finished_at=datetime.now(UTC),
+            finished_at=func.clock_timestamp(),
             stats=dict(timings),
         )
         session.refresh(job)
@@ -779,17 +909,19 @@ class StudioIngestor:
             return
         message = self.redactor.message(exc.message, limit=1000)
         again = exc.retry and job.attempt < job.max_attempts
-        if exc.code == "source_settling":
-            again = True  # waiting for a copy to finish is not a failed attempt
+        again = again or exc.free
+        if self.meter is not None:
+            job.stats = {**(job.stats or {}), **self.meter.snapshot()}
+        now = db_now(session)
         if exc.code != "source_settling":
             record_run(session, job, "retried" if again else "failed", exc.code)
         if exc.code == "source_changed":
             job.stage, job.source = StudioIngestStage.QUEUED, None
         job.status = StudioIngestJobStatus.QUEUED if again else StudioIngestJobStatus.FAILED
-        job.next_attempt_at = datetime.now(UTC) + scan_retry_backoff(job.attempt) if again else None
-        job.finished_at = None if again else datetime.now(UTC)
+        job.next_attempt_at = now + scan_retry_backoff(job.attempt) if again else None
+        job.finished_at = None if again else now
         job.error_code, job.error = exc.code, message
-        if exc.code == "source_settling":
+        if exc.free:
             job.attempt -= 1
         job.asset.processing_status = (
             StudioProcessingStatus.QUEUED if again else StudioProcessingStatus.FAILED
@@ -813,13 +945,24 @@ class StudioIngestor:
     def _beat(self, fence: _Fence, *, force: bool = False) -> Callable[[], None]:
         def beat() -> None:
             now = time.monotonic()
-            if not force and now - self._last_beat < self.settings.studio_heartbeat_seconds:
+            if not force and now - self._last_try < self.settings.studio_heartbeat_seconds:
+                return
+            self._last_try = now
+            try:
+                # A session of its own: the pipeline's pending changes stay uncommitted.
+                with self.session_factory() as session:
+                    self._fenced(session, fence, heartbeat_at=func.clock_timestamp())
+                    if self.on_beat is not None:
+                        self.on_beat(session)
+                    session.commit()
+            except DBAPIError:
+                # A short interruption costs nothing while the lease is certainly still ours.
+                # Before publishing (`force`) only a confirmed lease counts.
+                if force or now - self._last_beat > self.settings.studio_stale_after_seconds / 2:
+                    raise IngestAborted from None
+                log.warning("studio.ingest.heartbeat_missed", job_id=str(fence.job_id))
                 return
             self._last_beat = now
-            # A session of its own: the pipeline's pending changes stay uncommitted.
-            with self.session_factory() as session:
-                self._fenced(session, fence, heartbeat_at=datetime.now(UTC))
-                session.commit()
 
         return beat
 

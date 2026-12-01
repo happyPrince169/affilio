@@ -265,6 +265,36 @@ class StudioIngestRun(UUIDPrimaryKeyMixin, Base):
     )
 
 
+class StudioWorkerSlot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One worker process slot of one machine. Belongs to the installation, not to a tenant."""
+
+    __tablename__ = "studio_workers"
+    __table_args__ = (UniqueConstraint("machine_id", "slot"),)
+
+    machine_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    slot: Mapped[int] = mapped_column(Integer, nullable=False)
+    instance_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    install_id: Mapped[str] = mapped_column(String(300), nullable=False)
+    hostname: Mapped[str] = mapped_column(String(255), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Admin's decisions; a worker never writes them (no Python default: the database's applies).
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    max_running: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    limits: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )
+    capabilities: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )
+    resources: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )
+    state: Mapped[str] = mapped_column(String(64), nullable=False, server_default="starting")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class StudioTake(WorkspaceScoped, Base):
     __tablename__ = "studio_takes"
     __table_args__ = (

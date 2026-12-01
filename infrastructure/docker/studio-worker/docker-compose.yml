@@ -1,0 +1,55 @@
+# Dedicated Studio worker (Linux PC). Not part of the NAS project; nothing is published.
+# Read docs/deployment/studio-pc-worker.md first. Start: docker compose up -d
+# More processes on this machine: copy the service as slot 2 and raise STUDIO_MAX_RUNNING_PER_HOST.
+
+name: affilio-studio-worker
+
+services:
+  worker-1:
+    image: ${AFFILIO_API_IMAGE:?the same image the NAS runs}
+    command: ["python", "-m", "affilio.worker.studio", "--slot", "1"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    init: true
+    user: "${WORKER_UID:?}:${WORKER_GID:?}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: ${WORKER_CPUS:-4}
+    mem_limit: ${WORKER_MEMORY:-6g}
+    # Host network only to reach the SSH tunnel on 127.0.0.1; the worker listens on no port.
+    network_mode: host
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?}
+      DATABASE_TCP_USER_TIMEOUT_MS: 30000
+      DATABASE_POOL_SIZE: 2
+      DATABASE_MAX_OVERFLOW: 2
+      STUDIO_DEDICATED: "true"
+      STUDIO_HOST_NAME: ${STUDIO_HOST_NAME:?}
+      STUDIO_SCRATCH_PATH: /scratch
+      STUDIO_THREADS: ${STUDIO_THREADS:-2}
+      STUDIO_MAX_RUNNING: ${STUDIO_MAX_RUNNING:-1}
+      STUDIO_MAX_RUNNING_PER_HOST: ${STUDIO_MAX_RUNNING_PER_HOST:-1}
+      STUDIO_MAX_LOAD_PER_CPU: ${STUDIO_MAX_LOAD_PER_CPU:-1.5}
+      STUDIO_MIN_AVAILABLE_MEMORY_MB: ${STUDIO_MIN_AVAILABLE_MEMORY_MB:-2048}
+      STUDIO_YIELD_TO_EXPORTS: "false"
+      STUDIO_NICE: 5
+      MEDIA_ORIGINALS_PATH: /media/originals
+      MEDIA_PROXIES_PATH: /media/proxies
+      MEDIA_STUDIO_PATH: /media/studio
+      MEDIA_FINALS_PATH: ""
+      MEDIA_THUMBNAILS_PATH: ""
+      MEDIA_EXPORTS_PATH: ""
+      LOG_FORMAT: json
+    volumes:
+      - { type: bind, source: "${NAS_ORIGINALS_MOUNT:?}", target: /media/originals, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${NAS_PROXIES_MOUNT:?}", target: /media/proxies, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: "${NAS_STUDIO_MOUNT:?}", target: /media/studio, bind: { create_host_path: false } }
+      - { type: bind, source: "${WORKER_SCRATCH:?}", target: /scratch, bind: { create_host_path: false } }
+    tmpfs: ["/tmp:size=256m"]
+    entrypoint: []
+    healthcheck:
+      test: ["CMD", "python", "-m", "affilio.worker.studio", "--healthcheck"]
+      interval: 60s
+      timeout: 10s
+      retries: 3

@@ -19,10 +19,9 @@ from affilio.modules.identity.models import AuditEvent
 from affilio.modules.media.models import MediaAsset, MediaFileVariant, MediaRoot
 from affilio.modules.media.scanner import MediaScanner
 from affilio.modules.media.service import enqueue_scan
-from affilio.worker.studio import StudioWorker
 from tests.auth_helpers import create_member, login
 from tests.media_helpers import FakeProber, requires_ffmpeg
-from tests.studio_helpers import StudioEnv, cut_video, make_env
+from tests.studio_helpers import StudioEnv, cut_video, make_env, make_worker
 
 pytestmark = [pytest.mark.database, requires_ffmpeg]
 API = "/api/v1/studio"
@@ -89,9 +88,7 @@ def factory(schema) -> sessionmaker:
 
 
 def _drain(env: StudioEnv, factory) -> None:
-    worker = StudioWorker(
-        env.settings, registry=env.registry, session_factory=factory, worker_id="t"
-    )
+    worker = make_worker(env, factory)
     while worker.run_once():
         pass
 

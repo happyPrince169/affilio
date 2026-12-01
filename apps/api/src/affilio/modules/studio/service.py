@@ -434,6 +434,7 @@ def enrol(
     if registry.studio is None:
         raise StudioError("Studio has no working folder configured (MEDIA_STUDIO_PATH)")
     workspace = workspaces.get_workspace(session, actor, body.workspace_id)
+    registry.ensure_db_roots(session, actor.organization_id)  # workers only read root rows
     shoot = _get(session, actor, StudioShoot, body.shoot_id, "Shoot") if body.shoot_id else None
     project_id = body.project_id or (shoot.project_id if shoot else None)
     project = _get(session, actor, StudioProject, project_id, "Project") if project_id else None

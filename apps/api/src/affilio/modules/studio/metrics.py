@@ -6,7 +6,7 @@ import shutil
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import Float, cast, func, select
 from sqlalchemy.orm import Session
 
 from affilio.core.config import Settings
@@ -17,6 +17,15 @@ from affilio.modules.media.models import MediaFileVariant
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.studio import schemas as s
 from affilio.modules.studio.models import StudioAsset, StudioIngestJob, StudioIngestRun
+
+MEASURED = (
+    "transfer_in_seconds",
+    "publish_seconds",
+    "cpu_seconds",
+    "peak_rss_mb",
+    "disk_read_mb",
+    "disk_write_mb",
+)
 
 
 def _spread(column):
@@ -72,6 +81,14 @@ def measure(
             # First attempts only: a resumed one did part of its work earlier.
         ).where(*in_scope, ok, run.attempt == 1, run.media_seconds.is_not(None))
     ).one()
+    measured = {
+        name: session.execute(
+            select(*_spread(cast(run.stats[name].astext, Float))).where(
+                *in_scope, ok, run.stats.has_key(name)
+            )
+        ).one()
+        for name in MEASURED
+    }
     failures = session.execute(
         select(run.error_code, func.count())
         .where(*in_scope, run.outcome != "succeeded")
@@ -141,6 +158,7 @@ def measure(
         wait_seconds=_as_spread(totals[6:10]),
         run_seconds=_as_spread(speed[0:4]),
         work_per_media_second=_as_spread(speed[4:8]),
+        **{name: _as_spread(values) for name, values in measured.items()},
         failures=[s.FailureCount(code=code or "unknown", count=count) for code, count in failures],
         hosts=[
             s.HostThroughput(host=h or "", runs=n, media_seconds=float(m), run_seconds=float(r))
