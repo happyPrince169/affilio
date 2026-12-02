@@ -146,6 +146,14 @@ x-exports-ro: &exports-ro
   source: ${AFFILIO_EXPORTS_HOST_PATH:?set AFFILIO_EXPORTS_HOST_PATH}
   target: /data/exports
   read_only: true
+# Reup sources (R0B, ADR 0019): imported source videos, one folder per workspace. Read-only for
+# the api, except staging/ (nested rw bind, chunks); the worker places files (rw). No other
+# service mounts it.
+x-sources-ro: &sources-ro
+  type: bind
+  source: ${AFFILIO_SOURCES_HOST_PATH:?set AFFILIO_SOURCES_HOST_PATH}
+  target: /data/sources
+  read_only: true
 x-uploads-ro: &uploads-ro
   type: bind
   source: ${AFFILIO_UPLOADS_HOST_PATH:?set AFFILIO_UPLOADS_HOST_PATH}
@@ -191,6 +199,7 @@ services:
       <<: *api-env
       RUN_MIGRATIONS_ON_START: "true"
       UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+      MEDIA_SOURCES_PATH: /data/sources
     volumes:
       - *originals
       - *proxies
@@ -202,6 +211,11 @@ services:
       - type: bind
         source: ${AFFILIO_UPLOADS_HOST_PATH:?set AFFILIO_UPLOADS_HOST_PATH}/staging
         target: /data/uploads/staging
+      # Reup sources read-only (previews), staging/ read-write on top of it (import chunks).
+      - *sources-ro
+      - type: bind
+        source: ${AFFILIO_SOURCES_HOST_PATH:?set AFFILIO_SOURCES_HOST_PATH}/staging
+        target: /data/sources/staging
     depends_on:
       postgres:
         condition: service_healthy
@@ -226,6 +240,8 @@ services:
     environment:
       <<: *api-env
       MEDIA_UPLOADS_WRITABLE: "true" # the only process that finalizes uploads into ready/
+      MEDIA_SOURCES_PATH: /data/sources
+      MEDIA_SOURCES_WRITABLE: "true" # the only process that places imported sources
     volumes:
       - *originals
       - *proxies
@@ -235,6 +251,9 @@ services:
       - type: bind
         source: ${AFFILIO_UPLOADS_HOST_PATH:?set AFFILIO_UPLOADS_HOST_PATH}
         target: /data/uploads
+      - type: bind
+        source: ${AFFILIO_SOURCES_HOST_PATH:?set AFFILIO_SOURCES_HOST_PATH}
+        target: /data/sources
     depends_on:
       postgres:
         condition: service_healthy

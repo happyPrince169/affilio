@@ -166,7 +166,7 @@ preflight() {
   perms="$(stat -c %a "$ENV_FILE" 2>/dev/null || echo '?')"
   [[ "$perms" == "600" ]] || log "warning: $ENV_FILE has mode $perms (recommended 600)"
   local var missing=()
-  for var in POSTGRES_PASSWORD MEDIA_ADMIN_TOKEN AFFILIO_ORIGINALS_HOST_PATH AFFILIO_PROXIES_HOST_PATH AFFILIO_FINALS_HOST_PATH AFFILIO_UPLOADS_HOST_PATH AFFILIO_THUMBNAILS_HOST_PATH AFFILIO_EXPORTS_HOST_PATH AFFILIO_DATA_HOST_PATH; do
+  for var in POSTGRES_PASSWORD MEDIA_ADMIN_TOKEN AFFILIO_ORIGINALS_HOST_PATH AFFILIO_PROXIES_HOST_PATH AFFILIO_FINALS_HOST_PATH AFFILIO_UPLOADS_HOST_PATH AFFILIO_SOURCES_HOST_PATH AFFILIO_THUMBNAILS_HOST_PATH AFFILIO_EXPORTS_HOST_PATH AFFILIO_DATA_HOST_PATH; do
     [[ -n "$(env_value "$var")" ]] || missing+=("$var")
   done
   [[ ${#missing[@]} -eq 0 ]] || fail "unset in .env: ${missing[*]}"
@@ -212,6 +212,16 @@ preflight() {
     [[ -d "$uploads$sub" && ! -L "$uploads$sub" ]] || fail "AFFILIO_UPLOADS_HOST_PATH$sub is missing or a symlink: $uploads$sub (create it: sudo mkdir -p $uploads/staging $uploads/ready && sudo chown -R 1026:100 $uploads && sudo chmod 750 $uploads $uploads/staging $uploads/ready)"
   done
   case "$uploads" in "$(env_value AFFILIO_FINALS_HOST_PATH)"|"$(env_value AFFILIO_FINALS_HOST_PATH)"/*) fail "AFFILIO_UPLOADS_HOST_PATH must not be inside the legacy FINAL tree" ;; esac
+  # Reup sources (ADR 0019): the root and staging/ must exist (the api binds staging/ directly),
+  # and the root must stay out of every read-only media tree and out of the uploads root.
+  local sources tree
+  sources="$(env_value AFFILIO_SOURCES_HOST_PATH)"
+  for sub in "" /staging; do
+    [[ -d "$sources$sub" && ! -L "$sources$sub" ]] || fail "AFFILIO_SOURCES_HOST_PATH$sub is missing or a symlink: $sources$sub (create it: sudo mkdir $sources $sources/staging && sudo chown 1026:100 $sources $sources/staging && sudo chmod 750 $sources $sources/staging)"
+  done
+  for tree in AFFILIO_ORIGINALS_HOST_PATH AFFILIO_PROXIES_HOST_PATH AFFILIO_FINALS_HOST_PATH AFFILIO_UPLOADS_HOST_PATH; do
+    case "$sources" in "$(env_value "$tree")"|"$(env_value "$tree")"/*) fail "AFFILIO_SOURCES_HOST_PATH must not be inside $tree" ;; esac
+  done
   STEP="compose-config"
   if [[ -x "$DOCKER_BIN" ]]; then
     compose_nosudo config -q || fail "docker compose config rejected the compose file / .env"

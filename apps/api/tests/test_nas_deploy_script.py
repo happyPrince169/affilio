@@ -98,7 +98,7 @@ def project(tmp_path: Path) -> Path:
     shutil.copy(COMPOSE, compose_dir / "docker-compose.yml")
     for name in ("originals", "proxies", "finals", "thumbnails", "exports", "data"):
         (root / name).mkdir()
-    for name in ("uploads", "uploads/staging", "uploads/ready"):
+    for name in ("uploads", "uploads/staging", "uploads/ready", "sources", "sources/staging"):
         (root / name).mkdir()
     env = compose_dir / ".env"
     env.write_text(
@@ -110,6 +110,7 @@ def project(tmp_path: Path) -> Path:
                 f"AFFILIO_PROXIES_HOST_PATH={root / 'proxies'}",
                 f"AFFILIO_FINALS_HOST_PATH={root / 'finals'}",
                 f"AFFILIO_UPLOADS_HOST_PATH={root / 'uploads'}",
+                f"AFFILIO_SOURCES_HOST_PATH={root / 'sources'}",
                 f"AFFILIO_THUMBNAILS_HOST_PATH={root / 'thumbnails'}",
                 f"AFFILIO_EXPORTS_HOST_PATH={root / 'exports'}",
                 f"AFFILIO_DATA_HOST_PATH={root / 'data'}",
@@ -411,6 +412,23 @@ def test_check_refuses_a_wildcard_or_missing_trusted_proxy_setting(project: Path
     _set_env(project, "TRUSTED_PROXY_IPS", None)
     code, out, _ = _run(project, "check")
     assert code != 0 and "TRUSTED_PROXY_IPS is unset" in out
+
+
+def test_check_requires_the_reup_sources_folder(project: Path) -> None:
+    code, out, _ = _run(project, "check")
+    assert code == 0, out
+    (project / "sources" / "staging").rmdir()
+    code, out, _ = _run(project, "check")
+    assert code != 0 and "AFFILIO_SOURCES_HOST_PATH/staging is missing" in out
+    (project / "sources" / "staging").mkdir()
+    for inside in ("originals", "uploads"):
+        (project / inside / "reup" / "staging").mkdir(parents=True)
+        _set_env(project, "AFFILIO_SOURCES_HOST_PATH", str(project / inside / "reup"))
+        code, out, _ = _run(project, "check")
+        assert code != 0 and "AFFILIO_SOURCES_HOST_PATH must not be inside" in out, out
+    _set_env(project, "AFFILIO_SOURCES_HOST_PATH", None)
+    code, out, _ = _run(project, "check")
+    assert code != 0 and "AFFILIO_SOURCES_HOST_PATH" in out
 
 
 def test_check_requires_the_ingest_network_name(project: Path) -> None:
