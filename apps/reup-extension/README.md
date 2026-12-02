@@ -1,11 +1,14 @@
 # AFFILIO Reup Chrome extension
 
-Click it on a Douyin video page: AFFILIO Reup Studio opens with that video, says whether the
-workspace already has it, and asks for the video file. ADR 0019 explains what it does and does
-not do.
+On a Douyin video page, a small **AFFILIO Reup** panel shows whether the video is new or already
+imported, and offers **Send to AFFILIO** (download the file the page plays and import it into the
+Source Library) and **Download** (save it with Chrome). The toolbar button opens AFFILIO with the
+video for a manual file import. See ADR 0019 (amendment R1B).
 
-- Load: `chrome://extensions` → Developer mode → Load unpacked → this folder. The first click
-  opens the options page for the AFFILIO address.
-- Permissions: `activeTab` (the clicked tab's address, only when clicked) and `storage` (the
-  AFFILIO address). No host access, no content scripts, no downloads, no cookies.
-- Tests: `node --test apps/reup-extension/test/extension.test.mjs`
+- Load: `chrome://extensions` → Developer mode → Load unpacked → this folder. Fixed extension ID
+  `kdpklcfnaljiakddjnmkeijldjfadcib`.
+- Setup: the options page asks Chrome to let the extension reach the AFFILIO address. AFFILIO must
+  list `chrome-extension://kdpklcfnaljiakddjnmkeijldjfadcib` in `CORS_ORIGINS`.
+- Permissions: `activeTab`, `storage`, `downloads`; hosts `www.douyin.com` and Douyin video CDNs;
+  AFFILIO's address on request. No cookies, scripting, debugger or request rewriting.
+- Tests: `node --test apps/reup-extension/test/extension.test.mjs apps/reup-extension/test/importer.test.mjs`

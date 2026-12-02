@@ -9,9 +9,10 @@
           14px system-ui,
           sans-serif;
         margin: 2rem;
-        max-width: 32rem;
+        max-width: 34rem;
       }
-      input {
+      input,
+      select {
         width: 100%;
         padding: 0.4rem;
         margin: 0.4rem 0;
@@ -25,12 +26,17 @@
   <body>
     <h1>AFFILIO Reup</h1>
     <label for="address">AFFILIO address</label>
-    <input id="address" type="url" placeholder="https://affilio.example.com" required />
-    <button id="save">Save</button>
+    <input id="address" type="url" placeholder="http://localhost:3100" required />
+    <button id="save">Save and allow</button>
     <p id="status" role="status"></p>
+    <div id="workspaces" hidden>
+      <label for="workspace">Import into workspace</label>
+      <select id="workspace"></select>
+    </div>
     <p>
-      The extension sends only the address of the Douyin video you click it on. You sign in to
-      AFFILIO in the page it opens; the extension never sees your password or session.
+      Chrome asks once to let the extension reach this address. It uses your AFFILIO sign-in in this
+      browser; it never stores your password, session or cookies. On Douyin it reads only the video
+      you are watching, and only when you click.
     </p>
     <script type="module" src="options.js"></script>
   </body>

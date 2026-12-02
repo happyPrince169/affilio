@@ -71,31 +71,42 @@ test("the AFFILIO address", () => {
   }
 });
 
-test("permissions stay minimal", () => {
+test("permissions stay as decided (R1B)", () => {
   const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url)));
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual(manifest.permissions, ["activeTab", "storage"]);
+  assert.deepEqual(manifest.permissions, ["activeTab", "storage", "downloads"]);
+  assert.deepEqual(manifest.host_permissions, [
+    "https://www.douyin.com/*",
+    "https://*.douyinvod.com/*",
+    "https://*.zjcdn.com/*",
+    "https://*.douyincdn.com/*",
+  ]);
+  // AFFILIO's own address is asked for at setup, one origin, by the operator.
+  assert.deepEqual(manifest.optional_host_permissions, ["http://*/*", "https://*/*"]);
+  assert.deepEqual(manifest.content_scripts, [
+    { matches: ["https://www.douyin.com/*"], js: ["panel.js"], run_at: "document_idle" },
+  ]);
   for (const key of [
-    "host_permissions",
-    "content_scripts",
-    "optional_permissions",
-    "optional_host_permissions",
     "externally_connectable",
     "web_accessible_resources",
+    "optional_permissions",
   ]) {
     assert.equal(manifest[key], undefined, key);
   }
-  const code = ["background.js", "douyin.js", "options.js"]
+  assert.match(manifest.key, /^MII[A-Za-z0-9+/=]+$/); // a fixed id, so AFFILIO can trust it
+  const code = ["background.js", "douyin.js", "importer.js", "options.js", "panel.js"]
     .map((f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8"))
     .join("\n");
   for (const forbidden of [
-    "fetch(",
-    "XMLHttpRequest",
-    "chrome.downloads",
     "chrome.cookies",
+    "document.cookie",
     "executeScript",
+    "chrome.debugger",
     "eval(",
+    "new Function",
     "localStorage",
+    "webRequest",
+    "declarativeNetRequest",
   ]) {
     assert.ok(!code.includes(forbidden), forbidden);
   }
@@ -106,7 +117,10 @@ test("one click: video page opens AFFILIO next to it; other pages only hint", as
   const store = { affilioUrl: "https://affilio.example.com" };
   globalThis.chrome = {
     storage: { sync: { get: async () => store } },
-    runtime: { openOptionsPage: async () => calls.push(["options"]) },
+    runtime: {
+      openOptionsPage: async () => calls.push(["options"]),
+      onConnect: { addListener: () => undefined },
+    },
     tabs: { create: async (props) => calls.push(["tab", props]) },
     action: {
       onClicked: { addListener: () => undefined },

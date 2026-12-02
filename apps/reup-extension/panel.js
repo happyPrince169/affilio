@@ -1,0 +1,221 @@
+// AFFILIO Reup panel on Douyin pages. Reads only what the operator is looking at: the address,
+// the video element in view and the page title. Nothing happens without a click.
+(() => {
+  if (window.__affilioReup) return;
+  window.__affilioReup = true;
+
+  const CHALLENGE = [
+    "#captcha_container",
+    "#captcha-verify-image",
+    ".captcha_verify_container",
+    "iframe[src*='verifycenter']",
+    "iframe[src*='captcha']",
+  ];
+  const LOGIN = ["#login-panel-new", "[id^='login-pannel']", "[data-e2e='login-modal']"];
+  const CREATOR = ["[data-e2e='video-author-title']", "[data-e2e='feed-video-nickname']"];
+
+  /** The video in view: the largest visible one, preferring one that plays. */
+  function findMedia() {
+    const visible = [...document.querySelectorAll("video")]
+      .map((video) => ({ video, box: video.getBoundingClientRect() }))
+      .filter(
+        ({ box }) => box.width > 120 && box.height > 120 && box.bottom > 0 && box.top < innerHeight,
+      )
+      .sort(
+        (a, b) =>
+          Number(!b.video.paused) - Number(!a.video.paused) ||
+          b.box.width * b.box.height - a.box.width * a.box.height,
+      );
+    const video = visible[0]?.video;
+    const sources = video
+      ? [video.currentSrc, video.src, ...[...video.querySelectorAll("source")].map((s) => s.src)]
+      : [];
+    const unique = [...new Set(sources.filter(Boolean))];
+    const creator = CREATOR.map((s) => document.querySelector(s)?.textContent?.trim()).find(
+      Boolean,
+    );
+    return {
+      urls: unique.filter((u) => u.startsWith("https://")),
+      streamed: unique.some((u) => u.startsWith("blob:")),
+      title: document.title,
+      creator: creator ? creator.replace(/^@/, "").slice(0, 255) : null,
+    };
+  }
+
+  const needsPerson = () =>
+    CHALLENGE.some((s) => document.querySelector(s))
+      ? "verify"
+      : LOGIN.some((s) => document.querySelector(s))
+        ? "login"
+        : null;
+
+  // ------------------------------------------------------------------------- the panel
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;right:16px;bottom:88px;z-index:2147483647;";
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = `
+    <style>
+      :host { all: initial; }
+      .box { font: 13px/1.4 system-ui, sans-serif; color: #f5f5f4; background: #1c1917ee;
+        border: 1px solid #44403c; border-radius: 12px; padding: 10px 12px; width: 248px;
+        box-shadow: 0 8px 24px #0006; }
+      .head { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+      .head span { flex: 1; }
+      .badge { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+        background: #44403c; }
+      .badge.new { background: #f97316; color: #1c1917; }
+      .badge.ok { background: #16a34a; }
+      .badge.warn { background: #b42318; }
+      .msg { margin: 6px 0 0; color: #d6d3d1; font-size: 12px; }
+      .row { display: flex; gap: 6px; margin-top: 8px; }
+      button { font: inherit; font-size: 12px; border: 0; border-radius: 8px; padding: 6px 8px;
+        cursor: pointer; background: #44403c; color: inherit; }
+      button.main { background: #f97316; color: #1c1917; font-weight: 600; flex: 1; }
+      button:disabled { opacity: .5; cursor: default; }
+      .bar { height: 4px; background: #44403c; border-radius: 4px; margin-top: 8px; overflow: hidden; }
+      .bar div { height: 100%; width: 0; background: #f97316; transition: width .2s; }
+      .x { background: none; padding: 0 4px; color: #a8a29e; }
+      .mini { cursor: pointer; }
+    </style>
+    <div class="box" part="box">
+      <div class="head"><span>AFFILIO Reup</span><em class="badge" id="badge">…</em>
+        <button class="x" id="hide" title="Hide">–</button></div>
+      <p class="msg" id="msg">Checking…</p>
+      <div class="bar" id="bar" hidden><div id="fill"></div></div>
+      <div class="row">
+        <button class="main" id="send">Send to AFFILIO</button>
+        <button id="download" title="Save the video file on this computer">Download</button>
+        <button id="retry" hidden>Retry</button>
+      </div>
+    </div>
+    <div class="box mini" id="mini" hidden>AFFILIO Reup</div>`;
+  const $ = (id) => root.getElementById(id);
+  const box = root.querySelector(".box");
+  document.documentElement.appendChild(host);
+
+  let port = null;
+  let busy = false;
+  let lastAction = "status";
+
+  function connect() {
+    if (port) return port;
+    port = chrome.runtime.connect({ name: "reup" });
+    port.onMessage.addListener(onMessage);
+    port.onDisconnect.addListener(() => {
+      port = null;
+      if (busy) show("warn", "Failed", "The extension restarted. Press Retry.", { retry: true });
+      busy = false;
+    });
+    return port;
+  }
+
+  // `send`: Send to AFFILIO makes sense; `save`: the page has a video to save on this computer.
+  function show(
+    tone,
+    badge,
+    message,
+    { retry = false, send = true, save = send, bar = null } = {},
+  ) {
+    $("badge").className = `badge ${tone}`;
+    $("badge").textContent = badge;
+    $("msg").textContent = message;
+    $("retry").hidden = !retry;
+    $("send").disabled = busy || !send;
+    $("download").disabled = busy || !save;
+    $("bar").hidden = bar === null;
+    if (bar !== null) $("fill").style.width = `${bar}%`;
+  }
+
+  function onMessage(m) {
+    if (m.type === "progress") {
+      const pct = m.total ? Math.round((m.done / m.total) * 100) : null;
+      const mb = (m.done / 1048576).toFixed(1);
+      if (m.phase === "download")
+        show("", "Downloading", `Getting the video… ${mb} MB`, { bar: pct ?? 5 });
+      else if (m.phase === "upload")
+        show("", "Uploading", `Sending to AFFILIO… ${pct ?? 0}%`, { bar: pct ?? 0 });
+      else show("", "Processing", "AFFILIO is checking the file…", { bar: 100 });
+      return;
+    }
+    busy = false;
+    if (m.type === "failed") {
+      const person = needsPerson();
+      if (m.error === "affilio_login") return show("warn", "Sign in", m.message, { retry: true });
+      if (m.error === "douyin_verify" || person)
+        return show(
+          "warn",
+          "Verify",
+          person === "login"
+            ? "Douyin asks you to log in. Do it on this page, then press Retry."
+            : m.message,
+          { retry: true },
+        );
+      if (m.error === "duplicate")
+        return show("ok", "Already imported", m.message, { send: false, save: true });
+      if (m.error === "unsupported") return show("", "Unsupported", m.message, { send: false });
+      return show("warn", "Failed", m.message, { retry: true });
+    }
+    if (m.type === "status") {
+      if (m.state === "unsupported")
+        return show("", "Unsupported", "Open a single video to import it.", { send: false });
+      if (m.state === "in_library")
+        return show("ok", "Already imported", `In ${m.workspace}.`, { send: false, save: true });
+      if (m.state === "new") return show("new", "New", `Not in ${m.workspace} yet.`);
+      return show("", m.state, m.message ?? "", { send: false });
+    }
+    if (m.type === "done") {
+      if (m.state === "downloading")
+        return show("ok", "Saved", "Chrome is saving the file to Downloads/AFFILIO Reup.", {
+          send: true,
+        });
+      if (m.state === "in_library" || m.state === "imported")
+        return show(
+          "ok",
+          m.state === "imported" ? "Imported" : "Already imported",
+          "It is in the Source Library.",
+          { send: false, save: true },
+        );
+      return show("", "Processing", "AFFILIO is still processing it.", { send: false });
+    }
+  }
+
+  function run(type) {
+    lastAction = type;
+    const person = needsPerson();
+    if (type !== "status" && person) {
+      return show(
+        "warn",
+        "Verify",
+        person === "login"
+          ? "Douyin asks you to log in. Do it on this page, then press Retry."
+          : "Douyin asks for verification. Complete it on this page, then press Retry.",
+        { retry: true },
+      );
+    }
+    if (type !== "status") {
+      busy = true;
+      show("", "Starting", "…", { bar: 0 });
+    }
+    connect().postMessage({ type, media: type === "status" ? undefined : findMedia() });
+  }
+
+  $("send").addEventListener("click", () => run("send"));
+  $("download").addEventListener("click", () => run("download"));
+  $("retry").addEventListener("click", () => run(lastAction === "status" ? "status" : lastAction));
+  $("hide").addEventListener("click", () => {
+    box.hidden = true;
+    $("mini").hidden = false;
+  });
+  $("mini").addEventListener("click", () => {
+    box.hidden = false;
+    $("mini").hidden = true;
+  });
+
+  // Douyin changes videos without reloading: follow the address.
+  let seen = "";
+  setInterval(() => {
+    if (location.href === seen || busy) return;
+    seen = location.href;
+    run("status");
+  }, 800);
+})();
