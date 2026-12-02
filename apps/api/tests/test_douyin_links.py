@@ -73,6 +73,7 @@ def test_links_are_read_out_of_share_text_and_lists() -> None:
         (f"javascript://www.douyin.com/video/{VIDEO}", None),
         ("https://www.douyin.com/video/123", "unsupported"),
         (f"https://www.douyin.com/note/{VIDEO}", "unsupported"),
+        ("https://live.douyin.com/123456", "unsupported"),
         ("https://www.douyin.com/user/MS4w", "unsupported"),
         (f"https://www.douyin.com/video/{VIDEO}/../../x", "unsupported"),
     ],

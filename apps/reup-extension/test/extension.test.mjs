@@ -31,6 +31,7 @@ test("Douyin pages without a single video", () => {
     assert.ok(kind === "not_video" || kind === "not_douyin", address);
   }
   assert.equal(readPage("https://www.douyin.com/note/1").kind, "not_video");
+  assert.equal(readPage("https://live.douyin.com/123456").kind, "not_video"); // live stream
 });
 
 test("anything else is not Douyin", () => {

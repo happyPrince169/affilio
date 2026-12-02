@@ -9,6 +9,8 @@ export const VIDEO_HOSTS = new Set([
   "www.iesdouyin.com",
   "m.iesdouyin.com",
 ]);
+// Douyin pages that never show a single video.
+const OTHER_HOSTS = new Set(["live.douyin.com"]);
 const VIDEO_PATH = /^\/(?:share\/)?video\/(\d{15,21})\/?$/;
 const VIDEO_ID = /^\d{15,21}$/;
 
@@ -24,6 +26,7 @@ export function readPage(address) {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
     return { kind: "not_douyin" };
   }
+  if (OTHER_HOSTS.has(host)) return { kind: "not_video" };
   if (!VIDEO_HOSTS.has(host)) return { kind: "not_douyin" };
   const path = url.pathname.match(VIDEO_PATH);
   if (path) return { kind: "video", id: path[1] };

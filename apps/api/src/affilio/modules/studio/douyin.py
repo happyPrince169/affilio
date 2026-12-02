@@ -52,6 +52,7 @@ VIDEO_HOSTS = frozenset(
     }
 )
 SHORT_HOSTS = frozenset({"v.douyin.com"})
+OTHER_HOSTS = frozenset({"live.douyin.com"})  # never a single video
 # Share text separates the link with Chinese punctuation or spaces, never inside it.
 URL_IN_TEXT = re.compile(
     "https?://[^\\s<>\"'\uff0c\u3002\u3001\uff1b\uff01\uff1f\uff08\uff09()\u3010\u3011\u300c\u300d]+",
@@ -134,6 +135,8 @@ def video_id_of(url: str) -> str | None:
     if parsed is None:
         return None
     parts, host = parsed
+    if host in OTHER_HOSTS:
+        raise UnsupportedError(url)
     if host not in VIDEO_HOSTS:
         return None
     match = VIDEO_PATH.match(parts.path)
