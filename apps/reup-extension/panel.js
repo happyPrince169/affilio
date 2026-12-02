@@ -15,7 +15,28 @@
   const CREATOR = ["[data-e2e='video-author-title']", "[data-e2e='feed-video-nickname']"];
 
   /** The video in view: the largest visible one, preferring one that plays. */
+  const sourcesOf = (video) => [
+    ...new Set(
+      [video.currentSrc, video.src, ...[...video.querySelectorAll("source")].map((s) => s.src)]
+        .filter(Boolean)
+        .map((u) => (u.startsWith("//") ? `https:${u}` : u)),
+    ),
+  ];
+
+  /**
+   * The video the operator is looking at, as xdouyin found it (a `video` with `source` children,
+   * usually inside `xg-video-container`), but chosen by what is on top in the middle of the
+   * screen: on a `modal_id` page the feed behind the opened video has players of the same size.
+   */
   function findMedia() {
+    const onTop = document
+      .elementsFromPoint(innerWidth / 2, innerHeight / 2)
+      .map((element) =>
+        element instanceof HTMLVideoElement
+          ? element
+          : element.closest("xg-video-container, .xgplayer")?.querySelector("video"),
+      )
+      .filter(Boolean);
     const visible = [...document.querySelectorAll("video")]
       .map((video) => ({ video, box: video.getBoundingClientRect() }))
       .filter(
@@ -25,20 +46,23 @@
         (a, b) =>
           Number(!b.video.paused) - Number(!a.video.paused) ||
           b.box.width * b.box.height - a.box.width * a.box.height,
-      );
-    const video = visible[0]?.video;
-    const sources = video
-      ? [video.currentSrc, video.src, ...[...video.querySelectorAll("source")].map((s) => s.src)]
-      : [];
-    const unique = [...new Set(sources.filter(Boolean))];
+      )
+      .map(({ video }) => video);
+    const candidates = [...new Set([...onTop, ...visible])];
+    // The first candidate that has an address at all: one without is a placeholder.
+    const video = candidates.find((v) => sourcesOf(v).length) ?? null;
+    const unique = video ? sourcesOf(video) : [];
     const creator = CREATOR.map((s) => document.querySelector(s)?.textContent?.trim()).find(
       Boolean,
     );
+    const all = [...document.querySelectorAll("video")];
     return {
       urls: unique.filter((u) => u.startsWith("https://")),
       streamed: unique.some((u) => u.startsWith("blob:")),
       title: document.title,
       creator: creator ? creator.replace(/^@/, "").slice(0, 255) : null,
+      // For the message when nothing is found: what the page offered.
+      seen: `${all.length} video(s), ${all.filter((v) => sourcesOf(v).some((u) => u.startsWith("https://"))).length} with a file address, ${all.filter((v) => sourcesOf(v).some((u) => u.startsWith("blob:"))).length} streamed`,
     };
   }
 

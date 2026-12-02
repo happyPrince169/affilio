@@ -48,7 +48,7 @@ async function importVideo(url, media, report) {
       "blocked_media",
       media?.streamed
         ? "This video is streamed in pieces; it cannot be saved directly. Use Douyin's own download and choose the file in AFFILIO."
-        : "No video file was found on this page. Let the video play, then press Retry.",
+        : `No video file was found on this page (${media?.seen ?? "no video"}). Let the video play, then press Retry.`,
     );
   }
   const { api, base, workspace } = await connection();
@@ -103,8 +103,14 @@ async function download(url, media) {
   const page = readPage(url);
   if (page.kind !== "video") throw new StepError("unsupported", HINTS.not_video);
   const target = media?.urls?.[0];
-  if (!target)
-    throw new StepError("blocked_media", "No downloadable video file was found on this page.");
+  if (!target) {
+    throw new StepError(
+      "blocked_media",
+      media?.streamed
+        ? "This video is streamed in pieces; Chrome cannot save it as one file. Use Douyin's own download."
+        : `No downloadable video file was found on this page (${media?.seen ?? "no video"}). Let the video play, then press Retry.`,
+    );
+  }
   await chrome.downloads.download({
     url: target,
     filename: `AFFILIO Reup/${fileName(media.title, page.id)}`,
