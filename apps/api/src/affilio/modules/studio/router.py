@@ -23,7 +23,7 @@ from affilio.core.audit import record_audit
 from affilio.core.enums import SourceClass, StudioProcessingStatus
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
-from affilio.modules.studio import imports, metrics, projects, reup, service, workers
+from affilio.modules.studio import douyin, imports, metrics, projects, reup, service, workers
 from affilio.modules.studio import schemas as s
 
 router = APIRouter(prefix="/studio", tags=["studio"])
@@ -954,3 +954,27 @@ def create_reup_project_final(
         committed_offset=upload.committed_offset,
         expected_size=upload.expected_size,
     )
+
+
+# ------------------------------------------------------------------------ Douyin links (R1)
+
+
+def douyin_resolver() -> douyin.Resolver:
+    return douyin.Resolver()
+
+
+@router.post("/reup/douyin/check", response_model=list[s.DouyinLink])
+def check_douyin_links(
+    body: s.DouyinCheck,
+    session: DbSession,
+    identity: RequireEditor,
+    resolver: Annotated[douyin.Resolver, Depends(douyin_resolver)],
+):
+    """Which pasted links name Douyin videos this workspace does not have. Downloads nothing."""
+    links = douyin.check(session, actor_of(identity), body.workspace_id, body.text, resolver)
+    return [
+        s.DouyinLink(
+            text=x.text[:500], state=x.state, video_id=x.video_id, url=x.url, message=x.message
+        )
+        for x in links
+    ]

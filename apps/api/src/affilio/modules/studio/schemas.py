@@ -960,3 +960,21 @@ class ReupDashboard(BaseModel):
     retryable_imports: int
     failed_sources: int
     failed_uploads: int
+
+
+# ------------------------------------------------------------------------ Douyin links (R1)
+
+
+class DouyinCheck(Body):
+    workspace_id: uuid.UUID
+    text: Annotated[str, StringConstraints(min_length=1, max_length=20_000)]
+
+
+class DouyinLink(BaseModel):
+    """One pasted link. `state` new: a video this workspace does not have yet."""
+
+    text: str
+    state: Literal["new", "in_library", "repeated", "invalid", "unsupported", "unresolved"]
+    video_id: str | None
+    url: str | None
+    message: str | None
