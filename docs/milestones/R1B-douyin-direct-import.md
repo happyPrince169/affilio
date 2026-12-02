@@ -94,3 +94,17 @@ Real Chromium 151 with the local stand-in: popup **New** → Send → Starting �
 Uploading → Processing → **Imported**, the page's panel the same, no tab opened. Chrome showed
 the popup itself (`chrome.action.openPopup`); its buttons were driven on the same `popup.html`
 opened in a tab, because automation cannot reach a toolbar popup.
+
+## Live findings (2026-12-02, Chromium for Testing on the workstation, 7 page visits, no login)
+
+Observed only: no challenge appeared, nothing was solved or bypassed, and no tokens were
+recorded (host, path, parameter names and `mime_type` only).
+
+| Mode | Seen | Page | Result |
+|------|------|------|--------|
+| A | 4 of 6 visits with a player | Visible player is a `blob:` stream. A hidden `<video>` (width 0) holds 3 `<source>`s: two MP4s on `*.zjcdn.com` (`mime_type=video_mp4`) and `www.douyin.com/aweme/v1/play/…` (redirects to `*.douyinvod.com`). All carry `__vid` = the video id. | Each address serves the complete MP4 (8,174,123 bytes, `ftyp`) with **no cookies and no referer**: the extension can download and send it. |
+| B | 2 of 6 | Stream only: the player fetches ranges (206) of two separate files on `*.zjcdn.com`, without `__vid`. | No single file to take: the panel says so (fallback). |
+
+Extension 0.3.2 therefore looks through **all** `<video>` elements, hidden ones too, for sources
+tagged with this video's `__vid`, as `xdouyin` read `video source`. It prefers the CDN files and
+falls back to Douyin's play address. Preloaded feed videos carry other ids and are never taken.

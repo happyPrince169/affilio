@@ -125,6 +125,25 @@
     );
     const all = [...document.querySelectorAll("video")];
     let urls = unique.filter((u) => u.startsWith("https://"));
+    // Douyin often keeps the playing video's MP4 addresses in a hidden <video> (as xdouyin read
+    // them), each tagged with the video id (`__vid`). Those are exact: preloaded feed videos have
+    // other ids. CDN files first, Douyin's own play address last.
+    const id = pageVideoId();
+    const tagged = id
+      ? [...new Set(all.flatMap(sourcesOf))].filter((u) => {
+          try {
+            const url = new URL(u);
+            return url.protocol === "https:" && url.searchParams.get("__vid") === id;
+          } catch {
+            return false;
+          }
+        })
+      : [];
+    if (tagged.length) {
+      urls = tagged.sort(
+        (a, b) => Number(a.includes("/aweme/v1/play")) - Number(b.includes("/aweme/v1/play")),
+      );
+    }
     const streamed = !urls.length && unique.some((u) => u.startsWith("blob:"));
     const network = streamed ? streamedFile(pageVideoId()) : null;
     // Audio in its own file means video-only pieces: not one file, so not taken.
