@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { affilioTarget, canonicalUrl, normalizeBase, readPage } from "../douyin.js";
+import { canonicalUrl, normalizeBase, readPage } from "../douyin.js";
 
 const ID = "7706127554326903360";
 
@@ -48,11 +48,8 @@ test("anything else is not Douyin", () => {
   }
 });
 
-test("only the canonical video address is sent", () => {
-  const target = new URL(affilioTarget("https://affilio.example.com", ID));
-  assert.equal(target.origin + target.pathname, "https://affilio.example.com/reup");
-  assert.deepEqual([...target.searchParams.keys()], ["douyin"]);
-  assert.equal(target.searchParams.get("douyin"), canonicalUrl(ID));
+test("the canonical video address", () => {
+  assert.equal(canonicalUrl(ID), `https://www.douyin.com/video/${ID}`);
 });
 
 test("the AFFILIO address", () => {
@@ -94,7 +91,7 @@ test("permissions stay as decided (R1B)", () => {
     assert.equal(manifest[key], undefined, key);
   }
   assert.match(manifest.key, /^MII[A-Za-z0-9+/=]+$/); // a fixed id, so AFFILIO can trust it
-  const code = ["background.js", "douyin.js", "importer.js", "options.js", "panel.js"]
+  const code = ["background.js", "douyin.js", "importer.js", "options.js", "panel.js", "popup.js"]
     .map((f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8"))
     .join("\n");
   for (const forbidden of [
@@ -112,31 +109,18 @@ test("permissions stay as decided (R1B)", () => {
   }
 });
 
-test("one click: video page opens AFFILIO next to it; other pages only hint", async () => {
-  const calls = [];
-  const store = { affilioUrl: "https://affilio.example.com" };
-  globalThis.chrome = {
-    storage: { sync: { get: async () => store } },
-    runtime: {
-      openOptionsPage: async () => calls.push(["options"]),
-      onConnect: { addListener: () => undefined },
-    },
-    tabs: { create: async (props) => calls.push(["tab", props]) },
-    action: {
-      onClicked: { addListener: () => undefined },
-      setBadgeBackgroundColor: async () => undefined,
-      setBadgeText: async (p) => calls.push(["badge", p.text]),
-      setTitle: async (p) => calls.push(["title", p.title]),
-    },
-  };
-  const { send } = await import("../background.js");
-  assert.equal(await send({ id: 1, index: 4, url: `https://www.douyin.com/video/${ID}` }), "sent");
-  assert.deepEqual(calls, [["tab", { url: affilioTarget(store.affilioUrl, ID), index: 5 }]]);
-  calls.length = 0;
-  assert.equal(await send({ id: 1, index: 0, url: "https://www.douyin.com/note/1" }), "not_video");
-  assert.equal(calls.filter((c) => c[0] === "tab").length, 0);
-  assert.ok(calls.some((c) => c[0] === "title" && /not a single video/.test(c[1])));
-  delete store.affilioUrl;
-  assert.equal(await send({ id: 1, index: 0, url: `https://www.douyin.com/video/${ID}` }), "setup");
-  assert.deepEqual(calls.at(-1), ["options"]);
+test("the toolbar opens the popup; nothing opens AFFILIO", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url)));
+  assert.equal(manifest.action.default_popup, "popup.html");
+  const background = readFileSync(new URL("../background.js", import.meta.url), "utf8");
+  const popup = readFileSync(new URL("../popup.js", import.meta.url), "utf8");
+  for (const code of [background, popup]) {
+    assert.ok(!code.includes("tabs.create"), "no tab is opened");
+    assert.ok(!code.includes("onClicked"), "the popup replaces the click handler");
+  }
+  // The popup only presses the panel's own buttons.
+  assert.match(popup, /reup:run/);
+  const panel = readFileSync(new URL("../panel.js", import.meta.url), "utf8");
+  assert.match(panel, /\["send", "download", "retry"\]\.includes\(message\.action\)/);
+  assert.match(panel, /sender\.id !== chrome\.runtime\.id/);
 });

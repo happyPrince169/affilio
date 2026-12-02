@@ -1,4 +1,4 @@
-import { affilioTarget, canonicalUrl, readPage } from "./douyin.js";
+import { canonicalUrl, readPage } from "./douyin.js";
 import {
   createApi,
   fetchMedia,
@@ -11,41 +11,15 @@ import {
   workspaceOf,
 } from "./importer.js";
 
-// The toolbar button opens AFFILIO with the video (manual file import, the fallback). The panel
-// on Douyin video pages talks to this worker through a port; everything starts with a click.
+// The toolbar popup and the panel on Douyin video pages talk to this worker; everything starts
+// with a click. AFFILIO is never opened by the extension: files go straight to its import.
 
 const HINTS = {
   not_video: "This Douyin page is not a single video (photo post, live stream or profile).",
-  not_douyin: "Open a Douyin video page, then click again.",
 };
 const PARALLEL = 2;
 const jobs = new Map(); // video id → { blob, sha256, importId } kept for Retry
 let running = 0;
-
-async function hint(tabId, kind) {
-  await chrome.action.setBadgeBackgroundColor({ tabId, color: "#b42318" });
-  await chrome.action.setBadgeText({ tabId, text: "!" });
-  await chrome.action.setTitle({ tabId, title: HINTS[kind] });
-  setTimeout(() => {
-    chrome.action.setBadgeText({ tabId, text: "" });
-    chrome.action.setTitle({ tabId, title: "Send to AFFILIO" });
-  }, 6000);
-}
-
-export async function send(tab) {
-  const { affilioUrl } = await chrome.storage.sync.get("affilioUrl");
-  if (!affilioUrl) {
-    await chrome.runtime.openOptionsPage();
-    return "setup";
-  }
-  const page = readPage(tab.url ?? "");
-  if (page.kind !== "video") {
-    await hint(tab.id, page.kind);
-    return page.kind;
-  }
-  await chrome.tabs.create({ url: affilioTarget(affilioUrl, page.id), index: tab.index + 1 });
-  return "sent";
-}
 
 async function connection() {
   const { affilioUrl, workspaceId } = await chrome.storage.sync.get(["affilioUrl", "workspaceId"]);
@@ -178,5 +152,3 @@ chrome.runtime.onConnect.addListener((port) => {
     }
   });
 });
-
-chrome.action.onClicked.addListener((tab) => void send(tab));

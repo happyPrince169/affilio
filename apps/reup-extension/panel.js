@@ -124,7 +124,25 @@
     $("download").disabled = busy || !save;
     $("bar").hidden = bar === null;
     if (bar !== null) $("fill").style.width = `${bar}%`;
+    // The toolbar popup shows the same state.
+    state = { tone, badge, message, retry, send: !busy && send, save: !busy && save, bar };
+    chrome.runtime.sendMessage({ type: "reup:state", state }).catch(() => undefined);
   }
+
+  let state = null;
+  // The toolbar popup asks for the state and presses the same buttons.
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id) return;
+    if (message.type === "reup:get") respond({ state });
+    else if (
+      message.type === "reup:run" &&
+      ["send", "download", "retry"].includes(message.action)
+    ) {
+      if (message.action === "retry") run(lastAction === "status" ? "status" : lastAction);
+      else run(message.action);
+      respond({ state });
+    }
+  });
 
   function onMessage(m) {
     if (m.type === "progress") {

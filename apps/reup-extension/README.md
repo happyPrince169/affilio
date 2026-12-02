@@ -2,8 +2,9 @@
 
 On a Douyin video page, a small **AFFILIO Reup** panel shows whether the video is new or already
 imported, and offers **Send to AFFILIO** (download the file the page plays and import it into the
-Source Library) and **Download** (save it with Chrome). The toolbar button opens AFFILIO with the
-video for a manual file import. See ADR 0019 (amendment R1B).
+Source Library) and **Download** (save it with Chrome). The toolbar button opens a popup with the
+same status and buttons; nothing opens AFFILIO. Manual file import stays in AFFILIO (From Douyin).
+See ADR 0019 (amendment R1B).
 
 - Load: `chrome://extensions` → Developer mode → Load unpacked → this folder. Fixed extension ID
   `kdpklcfnaljiakddjnmkeijldjfadcib`.

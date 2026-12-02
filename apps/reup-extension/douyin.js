@@ -38,13 +38,6 @@ export function readPage(address) {
 
 export const canonicalUrl = (id) => `https://www.douyin.com/video/${id}`;
 
-/** The AFFILIO page that takes over. Only the canonical video URL leaves the browser. */
-export function affilioTarget(base, id) {
-  const target = new URL("/reup", base);
-  target.searchParams.set("douyin", canonicalUrl(id));
-  return target.toString();
-}
-
 /** An AFFILIO address the operator typed: http(s), no credentials, nothing after the host. */
 export function normalizeBase(value) {
   let url;

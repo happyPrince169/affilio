@@ -5,7 +5,9 @@ worktree `/home/mianguyen/AI/aff/affilio-r1a`. Decisions: ADR 0019 amendment R1B
 
 ## What the operator does
 
-Open a Douyin video → **Send to AFFILIO** in the panel → the video is in the Source Library.
+Open a Douyin video → **Send to AFFILIO** in the panel, or in the popup of the toolbar button → the
+video is in the Source Library. Nothing opens AFFILIO; the popup and the panel show the same state,
+and the work continues when the popup closes.
 One click when Douyin gives the page a whole file. Otherwise the panel says why, and the operator
 uses Douyin's own download or a file they hold, then imports it in AFFILIO (fallback).
 
@@ -27,6 +29,7 @@ uses Douyin's own download or a file they hold, then imports it in AFFILIO (fall
 | `panel.js` (content script, `www.douyin.com` only) | Watches the address (Douyin changes video without reloading). Picks the video in view: playing first, then largest. Reads its `https` sources, the page title and the creator. Detects known challenge and login elements. Acts only on clicks. |
 | `background.js` | Status: R1 `/douyin/check`. Send: fetches the file (no Douyin cookies), checks it is MP4 or WebM, takes SHA-256, runs the R0B import (`/studio/reup/imports`, chunks with SHA-256, complete) and waits for the worker. Download: `chrome.downloads` to `Downloads/AFFILIO Reup/`. At most 2 imports at a time. A refused or broken transfer keeps the file and session for Retry. |
 | `importer.js` | The steps above, testable without Chrome. |
+| `popup.html`, `popup.js` | Toolbar popup (v0.3): asks the panel of the active Douyin tab for its state and presses its buttons. |
 | AFFILIO | Unchanged apart from configuration: `CORS_ORIGINS` lists the extension's fixed origin. A known video is refused before upload, and duplicates are decided at registration (R1). |
 
 Metadata: platform `douyin`, canonical URL, video id, creator (when the page shows it), title
@@ -82,3 +85,12 @@ DevTools console.
   one. The title shown after import tells.
 - Challenge detection uses known element names; a new kind of challenge shows up as a refused
   file instead.
+
+## v0.3: toolbar popup (operator request)
+
+In real Chrome the toolbar button opened AFFILIO in a new tab. It now opens a popup with the
+panel's status, Send to AFFILIO, Download and Retry for the current Douyin tab, and opens no tab.
+Real Chromium 151 with the local stand-in: popup **New** → Send → Starting → Downloading →
+Uploading → Processing → **Imported**, the page's panel the same, no tab opened. Chrome showed
+the popup itself (`chrome.action.openPopup`); its buttons were driven on the same `popup.html`
+opened in a tab, because automation cannot reach a toolbar popup.
