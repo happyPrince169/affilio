@@ -108,3 +108,21 @@ recorded (host, path, parameter names and `mime_type` only).
 Extension 0.3.2 therefore looks through **all** `<video>` elements, hidden ones too, for sources
 tagged with this video's `__vid`, as `xdouyin` read `video source`. It prefers the CDN files and
 falls back to Douyin's play address. Preloaded feed videos carry other ids and are never taken.
+
+### Page data (`RENDER_DATA`), extension 0.3.3
+
+The operator's Chrome showed layout B (separate `media-video-avc1` and `media-audio-und-mp4a`
+range requests, no `<source>` list). The page HTML itself carries
+`<script id="RENDER_DATA" type="application/json">` (URL-encoded JSON). On `jingxuan?modal_id=`
+pages, `app.videoDetail` has `awemeId`, `desc`, `authorInfo.nickname`, `video.dataSize` and
+`video.playAddr` (progressive MP4s on `*.zjcdn.com`). Live check: both addresses served the whole
+file without cookies or referer, and its size equalled `dataSize` (8,423,500 bytes).
+Plain `/video/<id>` pages did not have it there, but mostly showed layout A.
+
+The panel now tries, in order:
+1. `RENDER_DATA`: exact id, title from `desc`, creator, size checked against `dataSize`.
+2. Hidden `<source>`s with `__vid`.
+3. Network records.
+
+`RENDER_DATA` describes the video the page was loaded with. After Douyin switches video in
+place, the id differs and it is not used, and the message asks for a reload.

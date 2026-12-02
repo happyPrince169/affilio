@@ -83,6 +83,45 @@
     };
   }
 
+  /**
+   * The page's own description of the video it was opened with (`<script id="RENDER_DATA">`,
+   * URL-encoded JSON): exact id, progressive MP4 addresses, size, description and creator.
+   * After Douyin switches video without reloading, it still describes the first one: then the id
+   * does not match and it is not used.
+   */
+  function renderData(id) {
+    const element = document.getElementById("RENDER_DATA");
+    if (!id || !element?.textContent) return null;
+    let data;
+    try {
+      data = JSON.parse(decodeURIComponent(element.textContent));
+    } catch {
+      return null;
+    }
+    let found = null;
+    const walk = (node, depth) => {
+      if (found || !node || typeof node !== "object" || depth > 14) return;
+      if (String(node.awemeId ?? node.aweme_id) === id && node.video?.playAddr) {
+        found = node;
+        return;
+      }
+      for (const value of Object.values(node)) walk(value, depth + 1);
+    };
+    walk(data, 0);
+    if (!found) return null;
+    const urls = (found.video.playAddr ?? [])
+      .map((entry) => (typeof entry === "string" ? entry : entry?.src))
+      .filter((src) => typeof src === "string")
+      .map((src) => (src.startsWith("//") ? `https:${src}` : src))
+      .filter((src) => src.startsWith("https://"));
+    return {
+      urls,
+      size: Number(found.video.dataSize) || 0,
+      title: typeof found.desc === "string" ? found.desc : null,
+      creator: found.authorInfo?.nickname ?? found.author?.nickname ?? null,
+    };
+  }
+
   const sourcesOf = (video) => [
     ...new Set(
       [video.currentSrc, video.src, ...[...video.querySelectorAll("source")].map((s) => s.src)]
@@ -143,6 +182,17 @@
       urls = tagged.sort(
         (a, b) => Number(a.includes("/aweme/v1/play")) - Number(b.includes("/aweme/v1/play")),
       );
+    }
+    const described = renderData(id);
+    if (described?.urls.length) {
+      return {
+        urls: described.urls,
+        size: described.size,
+        streamed: false,
+        title: described.title || document.title,
+        creator: (described.creator || creator || "").replace(/^@/, "").slice(0, 255) || null,
+        seen: "page data",
+      };
     }
     const streamed = !urls.length && unique.some((u) => u.startsWith("blob:"));
     const network = streamed ? streamedFile(pageVideoId()) : null;

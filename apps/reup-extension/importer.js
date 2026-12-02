@@ -78,7 +78,10 @@ export async function looksLikeVideo(blob) {
 }
 
 /** The first of the page's media addresses that gives a whole video file. */
-export async function fetchMedia(urls, { fetchImpl = fetch, maxBytes = 0, onProgress } = {}) {
+export async function fetchMedia(
+  urls,
+  { fetchImpl = fetch, maxBytes = 0, expectedSize = 0, onProgress } = {},
+) {
   let last = null;
   for (const url of urls) {
     let response;
@@ -117,8 +120,8 @@ export async function fetchMedia(urls, { fetchImpl = fetch, maxBytes = 0, onProg
       }
       onProgress?.(received, total);
     }
-    if (total && received !== total) {
-      last = new StepError("network", "The download was cut off. Press Retry.");
+    if ((total && received !== total) || (expectedSize && received !== expectedSize)) {
+      last = new StepError("network", "The download was incomplete. Press Retry.");
       continue;
     }
     const blob = new Blob(parts, { type: "video/mp4" });

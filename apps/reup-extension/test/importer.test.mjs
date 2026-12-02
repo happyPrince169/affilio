@@ -89,6 +89,23 @@ test("Douyin's refusals, damaged and oversized files are reported, never worked 
     (e) => e.kind === "network", // cut off
   );
   await assert.rejects(fetchMedia([], {}), (e) => e.kind === "blocked_media");
+  // The page states the size: a different one is not the file it described.
+  await assert.rejects(
+    fetchMedia(["https://a.zjcdn.com/1"], {
+      fetchImpl: async () => file(MP4),
+      expectedSize: MP4.length + 1,
+    }),
+    (e) => e.kind === "network",
+  );
+  assert.equal(
+    (
+      await fetchMedia(["https://a.zjcdn.com/1"], {
+        fetchImpl: async () => file(MP4),
+        expectedSize: MP4.length,
+      })
+    ).size,
+    MP4.length,
+  );
 });
 
 function server({ failChunk = 0, mismatchAt = -1, exists = false } = {}) {
