@@ -1,6 +1,6 @@
 "use client";
 
-import type { SourceClass, UploadSession } from "@affilio/shared-types";
+import type { ReupImportItem, SourceClass, UploadSession } from "@affilio/shared-types";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 
@@ -22,6 +22,8 @@ export interface LocalItem extends Transfer {
   workspaceId: string;
   sourceClass: SourceClass;
   batchId: string;
+  /** Where the video came from, when known (a Douyin link). */
+  item?: ReupImportItem;
 }
 
 // The runner speaks the editor upload protocol; an import answers with the fields it uses.
@@ -32,7 +34,7 @@ const api = (item: LocalItem): RunnerApi => ({
       filename: item.file.name,
       size: item.file.size,
       batch_id: item.batchId,
-      item: { source_class: item.sourceClass },
+      item: item.item ?? { source_class: item.sourceClass },
     }) as unknown as Promise<UploadSession>,
   fetchUpload: (id) => reupApi.fetchImport(id) as unknown as Promise<UploadSession>,
   uploadChunk,
@@ -46,13 +48,19 @@ export function useSourceImport() {
   });
 
   const add = useCallback(
-    (files: File[], workspaceId: string, sourceClass: SourceClass, extensions: string[]) => {
+    (
+      files: File[],
+      workspaceId: string,
+      sourceClass: SourceClass,
+      extensions: string[],
+      item?: ReupImportItem,
+    ) => {
       const videos = files.filter((f) => f.size > 0 && isVideoFile(f.name, extensions));
       const batchId = crypto.randomUUID();
       setItems((all) => [
         // A new import replaces the list of the previous one; unfinished files stay.
         ...all.filter((i) => i.state !== "sent"),
-        ...videos.map((file) => ({ ...fresh(file), workspaceId, sourceClass, batchId })),
+        ...videos.map((file) => ({ ...fresh(file), workspaceId, sourceClass, batchId, item })),
       ]);
       return { added: videos.length, skipped: files.length - videos.length };
     },

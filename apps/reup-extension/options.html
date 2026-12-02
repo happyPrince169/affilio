@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>AFFILIO Reup</title>
+    <style>
+      body {
+        font:
+          14px system-ui,
+          sans-serif;
+        margin: 2rem;
+        max-width: 32rem;
+      }
+      input {
+        width: 100%;
+        padding: 0.4rem;
+        margin: 0.4rem 0;
+        box-sizing: border-box;
+      }
+      #status {
+        min-height: 1.2em;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>AFFILIO Reup</h1>
+    <label for="address">AFFILIO address</label>
+    <input id="address" type="url" placeholder="https://affilio.example.com" required />
+    <button id="save">Save</button>
+    <p id="status" role="status"></p>
+    <p>
+      The extension sends only the address of the Douyin video you click it on. You sign in to
+      AFFILIO in the page it opens; the extension never sees your password or session.
+    </p>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "AFFILIO Reup",
+  "description": "Send the Douyin video you are looking at to AFFILIO Reup Studio.",
+  "version": "0.1.0",
+  "action": {
+    "default_title": "Send to AFFILIO"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "options_page": "options.html",
+  "permissions": ["activeTab", "storage"]
+}

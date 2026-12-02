@@ -519,3 +519,17 @@ export interface ReupFinalCreate {
   batch_id?: string;
   source_ids?: string[];
 }
+
+// ------------------------------------------------------------------- Douyin links (R1)
+
+export type DouyinLinkState =
+  "new" | "in_library" | "repeated" | "invalid" | "unsupported" | "unresolved";
+
+/** POST /studio/reup/douyin/check: one pasted link. */
+export interface DouyinLink {
+  text: string;
+  state: DouyinLinkState;
+  video_id: string | null;
+  url: string | null;
+  message: string | null;
+}

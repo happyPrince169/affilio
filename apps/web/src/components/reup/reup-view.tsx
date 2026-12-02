@@ -7,6 +7,7 @@ import { type DragEvent, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth/auth-provider";
+import { DouyinImport } from "@/components/reup/douyin-import";
 import { ImportPanel } from "@/components/reup/import-panel";
 import { CLASS_OPTIONS } from "@/components/reup/labels";
 import { Overview } from "@/components/reup/overview";
@@ -18,6 +19,7 @@ import { Choice } from "@/components/studio/shared";
 import { filesFromDataTransfer } from "@/components/uploads/upload-dropzone";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { reupQueries } from "@/lib/api/reup";
@@ -38,6 +40,15 @@ export function ReupView() {
   const [tab, setTab] = useState<Tab>("overview");
   const [project, setProject] = useState<string | null>(null);
   const [unclassifiedFirst, setUnclassifiedFirst] = useState(false);
+  const [douyin, setDouyin] = useState<string | null>(null);
+  useEffect(() => {
+    // The Chrome extension opens /reup?douyin=<video link>; the link is used once.
+    const link = new URLSearchParams(window.location.search).get("douyin");
+    if (!link) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read once after hydration
+    setDouyin(link.slice(0, 2_000));
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []);
   const openProject = (id: string) => {
     setProject(id);
     setTab("projects");
@@ -138,6 +149,9 @@ export function ReupView() {
             <Button disabled={!canImport} onClick={() => input.current?.click()}>
               <Upload /> Import videos
             </Button>
+            <Button variant="outline" disabled={!canImport} onClick={() => setDouyin("")}>
+              From Douyin
+            </Button>
             <input
               ref={input}
               type="file"
@@ -172,6 +186,38 @@ export function ReupView() {
         items={importer.items.filter((i) => i.workspaceId === workspace.id)}
         onRetryLocal={importer.retry}
       />
+      <Dialog open={douyin !== null} onOpenChange={(open) => (open ? null : setDouyin(null))}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+          {douyin !== null ? (
+            canImport ? (
+              <DouyinImport
+                key={`${workspace.id}-${douyin}`}
+                workspaceId={workspace.id}
+                initialText={douyin}
+                allowedExtensions={summary.data?.allowed_extensions ?? []}
+                onFile={(file, item) => {
+                  const { added } = importer.add(
+                    [file],
+                    workspace.id,
+                    "third_party",
+                    summary.data?.allowed_extensions ?? [],
+                    item,
+                  );
+                  if (added) toast.success(`Importing ${file.name}`);
+                  else toast.error(`${file.name} is not a video file`);
+                  return added > 0;
+                }}
+              />
+            ) : (
+              <p className="text-sm">
+                {can("edit")
+                  ? "Importing is not set up on this server."
+                  : "Only editors can import videos."}
+              </p>
+            )
+          ) : null}
+        </DialogContent>
+      </Dialog>
       <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>

@@ -249,12 +249,17 @@ def test_duplicates_are_found_in_the_same_workspace_only(desk: Desk) -> None:
     desk.work()
     original = desk.state(first)["source_id"]
     same_bytes = desk.bring(data, name="other name.mp4")
-    same_id = desk.bring(
-        payload(9_001, seed=4), item={"source_platform": "douyin", "source_video_id": "5"}
+    # A video id already here is refused before any byte is sent (R1); a race still ends as a
+    # duplicate at registration (test_known_platform_video_is_not_uploaded_again).
+    same_id = desk.start(
+        payload(9_001, seed=4),
+        item={"source_platform": "douyin", "source_video_id": "5"},
+        expect=409,
     )
+    assert same_id["error"]["code"] == "source_exists"
     private = desk.bring(data, workspace=desk.private)
     desk.work()
-    for made in (same_bytes, same_id):
+    for made in (same_bytes,):
         state = desk.state(made)
         assert (state["state"], state["source_id"]) == ("duplicate", original)
         assert state["message"] == "Already in this workspace" and not state["can_retry"]
@@ -942,3 +947,38 @@ def test_downgrade_keeps_files_and_finals(
         command.upgrade(config, "head")
     assert upload_finalize.Finalizer.purpose.value == "final"
     assert db_session.get(MediaAsset, source_media) is not None
+
+
+# ------------------------------------------------------------- platform videos (R1)
+
+
+def test_known_platform_video_is_not_uploaded_again(desk: Desk) -> None:
+    """The Chrome extension's import: one video id, never two uploads in a workspace."""
+    video = "7706127554326903360"
+    item = {
+        "source_platform": "douyin",
+        "source_video_id": video,
+        "source_url": f"https://www.douyin.com/video/{video}",
+        "source_class": "third_party",
+    }
+    raced = desk.start(payload(9_201, seed=402), item=item)  # started before the first finished
+    first = desk.bring(payload(9_200, seed=401), item=item)
+    desk.work()
+    done = desk.state(first)
+    source = desk.get(f"/sources/{done['source_id']}")
+    assert (source["source_platform"], source["source_video_id"], source["source_class"]) == (
+        "douyin", video, "third_party",
+    )  # fmt: skip
+    assert source["source_url"] == item["source_url"]
+    refused = desk.start(payload(9_202, seed=403), item=item, expect=409)
+    assert refused["error"]["code"] == "source_exists"
+    assert desk.start(
+        payload(9_202, seed=403), item={**item, "source_platform": "DOUYIN"}, expect=409
+    )
+    # The upload that started earlier still ends as a duplicate, not as a second source.
+    desk.send(raced, payload(9_201, seed=402))
+    desk.post(f"/imports/{raced['id']}/complete")
+    desk.work()
+    assert desk.state(raced)["state"] == "duplicate"
+    # Another workspace knows nothing of it and may import its own copy.
+    desk.start(payload(9_203, seed=404), item=item, workspace=desk.private)

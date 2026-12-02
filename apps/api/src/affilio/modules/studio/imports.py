@@ -25,7 +25,7 @@ from affilio.api.deps import Identity
 from affilio.core.audit import record_audit
 from affilio.core.config import Settings
 from affilio.core.enums import StudioProcessingStatus, UploadPurpose, UploadStatus
-from affilio.core.errors import AppError, NotFoundError
+from affilio.core.errors import AppError, ConflictError, NotFoundError
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.models import OrganizationMembership
 from affilio.modules.identity.workspaces import Actor
@@ -123,6 +123,7 @@ def create(
         raise UploadInvalidFileError(
             "The file is too large", details={"max_bytes": limits.max_file_bytes}
         )
+    _refuse_known_video(session, workspace.id, body.item)
     _drop_partials(session, actor, identity.user.id, workspace.id, body, staging)
     uploads.check_quotas(
         session, identity, staging, limits, body.size, purpose=UploadPurpose.SOURCE
@@ -155,6 +156,26 @@ def create(
     session.add(row)
     session.flush()
     return row
+
+
+class SourceExistsError(ConflictError):
+    code = "source_exists"
+
+
+def _refuse_known_video(session: Session, workspace_id: uuid.UUID, item: s.ManifestItem) -> None:
+    """A platform video this workspace already has is not uploaded again. Only this workspace
+    is consulted; registration repeats the check for imports that race each other."""
+    if not item.source_video_id:
+        return
+    platform = item.source_platform.strip().lower()
+    if session.scalar(
+        select(StudioAsset.id).where(
+            StudioAsset.workspace_id == workspace_id,
+            StudioAsset.source_platform == platform,
+            StudioAsset.source_video_id == item.source_video_id,
+        )
+    ):
+        raise SourceExistsError("This video is already in this workspace")
 
 
 def _drop_partials(

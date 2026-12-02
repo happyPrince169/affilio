@@ -1,6 +1,6 @@
 # R1: Douyin importer
 
-Status: **partly implemented, blocked on an acquisition decision.** Local branch `reup-r1` (from
+Status: **implemented locally with option A (ADR 0019): operator-initiated, operator-supplied file.** Local branch `reup-r1` (from
 `reup-r0c` `2a1b7c5`). Not deployed, not accepted.
 
 ## Feasibility (live, 2026-12-02, from the Ubuntu workstation, about 10 requests in total)

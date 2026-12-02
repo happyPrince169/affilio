@@ -1,4 +1,5 @@
 import type {
+  DouyinLink,
   ReupDashboard,
   ReupFinalCreate,
   ReupFinalUsage,
@@ -68,6 +69,8 @@ export const reupApi = {
     }
   },
   update: (id: string, body: unknown) => send<ReupSource>("PATCH", `/sources/${id}`, body),
+  checkDouyin: (workspace_id: string, text: string) =>
+    send<DouyinLink[]>("POST", "/douyin/check", { workspace_id, text }),
   createProject: (workspace_id: string, source_ids: string[], name?: string) =>
     send<ReupProjectDetail>("POST", "/projects", { workspace_id, source_ids, name }),
   updateProject: (id: string, body: { name?: string; status?: StudioProjectStatus }) =>
