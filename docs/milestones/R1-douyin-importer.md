@@ -60,8 +60,26 @@ It downloads nothing.
 - **Duplicates:** checked only inside the workspace, so another workspace's copy is never
   mentioned.
 
-No UI yet. A "Import from Douyin" box that can only check links would leave the operator at a
-dead end. It belongs with option A, where the same box hands the `new` links to the extension.
+## Option A as built (ADR 0019)
+
+1. The operator opens a Douyin video in Chrome and clicks **AFFILIO Reup**
+   (`apps/reup-extension`). The extension reads only that tab's address and opens
+   `/reup?douyin=<canonical link>` next to it. Photo posts, live streams, profiles and other sites
+   only show a hint on the button. The first click ever opens the options page for the AFFILIO
+   address.
+2. AFFILIO, already signed in or after sign-in (which returns to the same link), checks the link
+   at once. If the video is already in the workspace, it says so and asks for nothing.
+3. For a new video, the operator chooses its file. It is imported through R0B with platform
+   `douyin`, the canonical URL, the video id and class `third_party`. Progress, retry and errors
+   are the import panel's; previews and the library follow automatically.
+
+**From Douyin** on the Reup page does the same for pasted links and share texts. A video id
+already in the workspace is refused before upload (`source_exists`), and again at registration
+for two uploads that race.
+
+Acquisition method: **the file is supplied by the operator.** AFFILIO and the extension never
+download from Douyin. Whether Douyin's own download is offered for a given video, and on what
+terms, was not verified: it needs a real browser with a signed-in operator.
 
 ## Tests
 
