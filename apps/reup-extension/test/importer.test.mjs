@@ -70,7 +70,7 @@ test("the first address that gives a whole video file is used", async () => {
 test("Douyin's refusals, damaged and oversized files are reported, never worked around", async () => {
   await assert.rejects(
     fetchMedia(["https://a.douyinvod.com/1"], { fetchImpl: async () => file(MP4, 403) }),
-    (e) => e.kind === "douyin_verify" && e.message === DOUYIN_REFUSED,
+    (e) => e.kind === "douyin_verify" && e.message.startsWith(DOUYIN_REFUSED),
   );
   await assert.rejects(
     fetchMedia(["https://a.douyinvod.com/1"], {

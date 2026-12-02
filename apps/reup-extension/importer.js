@@ -89,7 +89,7 @@ export async function fetchMedia(urls, { fetchImpl = fetch, maxBytes = 0, onProg
       continue;
     }
     if (response.status === 401 || response.status === 403) {
-      last = new StepError("douyin_verify", DOUYIN_REFUSED);
+      last = new StepError("douyin_verify", `${DOUYIN_REFUSED} (HTTP ${response.status})`);
       continue;
     }
     if (!response.ok || !response.body) {

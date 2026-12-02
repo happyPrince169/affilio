@@ -15,6 +15,38 @@
   const CREATOR = ["[data-e2e='video-author-title']", "[data-e2e='feed-video-nickname']"];
 
   /** The video in view: the largest visible one, preferring one that plays. */
+  const MEDIA_HOST = /(^|\.)(douyinvod\.com|zjcdn\.com|douyincdn\.com)$/;
+  const pageVideoId = () =>
+    location.pathname.match(/\/video\/(\d{15,21})/)?.[1] ??
+    new URLSearchParams(location.search).get("modal_id");
+
+  /**
+   * A streamed player loads one MP4 file in ranges; the page's own network records name it. Only an
+   * address that carries this video's id is used, never a guess among preloaded videos.
+   */
+  function streamedFile(id) {
+    const media = performance
+      .getEntriesByType("resource")
+      .map((entry) => {
+        try {
+          return new URL(entry.name);
+        } catch {
+          return null;
+        }
+      })
+      .filter((url) => url && url.protocol === "https:" && MEDIA_HOST.test(url.hostname));
+    const audio = (url) => /audio/.test(url.searchParams.get("mime_type") ?? "");
+    const mine = media.filter((url) => id && url.searchParams.get("__vid") === id && !audio(url));
+    const separateAudio = media.some(
+      (url) => id && url.searchParams.get("__vid") === id && audio(url),
+    );
+    return {
+      urls: [...new Set(mine.reverse().map((url) => url.toString()))],
+      separateAudio,
+      seen: `${media.length} media request(s), ${mine.length} for this video${separateAudio ? ", separate audio" : ""}`,
+    };
+  }
+
   const sourcesOf = (video) => [
     ...new Set(
       [video.currentSrc, video.src, ...[...video.querySelectorAll("source")].map((s) => s.src)]
@@ -56,13 +88,20 @@
       Boolean,
     );
     const all = [...document.querySelectorAll("video")];
+    let urls = unique.filter((u) => u.startsWith("https://"));
+    const streamed = !urls.length && unique.some((u) => u.startsWith("blob:"));
+    const network = streamed ? streamedFile(pageVideoId()) : null;
+    // Audio in its own file means video-only pieces: not one file, so not taken.
+    if (network && !network.separateAudio) urls = network.urls;
     return {
-      urls: unique.filter((u) => u.startsWith("https://")),
-      streamed: unique.some((u) => u.startsWith("blob:")),
+      urls,
+      streamed: streamed && !urls.length,
       title: document.title,
       creator: creator ? creator.replace(/^@/, "").slice(0, 255) : null,
       // For the message when nothing is found: what the page offered.
-      seen: `${all.length} video(s), ${all.filter((v) => sourcesOf(v).some((u) => u.startsWith("https://"))).length} with a file address, ${all.filter((v) => sourcesOf(v).some((u) => u.startsWith("blob:"))).length} streamed`,
+      seen:
+        `${all.length} video(s), ${all.filter((v) => sourcesOf(v).some((u) => u.startsWith("https://"))).length} with a file address, ${all.filter((v) => sourcesOf(v).some((u) => u.startsWith("blob:"))).length} streamed` +
+        (network ? `; ${network.seen}` : ""),
     };
   }
 
