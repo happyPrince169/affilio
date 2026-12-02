@@ -9,6 +9,9 @@ import { toast } from "sonner";
 import { useAuth } from "@/components/auth/auth-provider";
 import { ImportPanel } from "@/components/reup/import-panel";
 import { CLASS_OPTIONS } from "@/components/reup/labels";
+import { Overview } from "@/components/reup/overview";
+import { ProjectList } from "@/components/reup/project-list";
+import { ProjectView } from "@/components/reup/project-view";
 import { SourceLibrary } from "@/components/reup/source-library";
 import { useSourceImport } from "@/components/reup/use-source-import";
 import { Choice } from "@/components/studio/shared";
@@ -16,11 +19,13 @@ import { filesFromDataTransfer } from "@/components/uploads/upload-dropzone";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { reupQueries } from "@/lib/api/reup";
 import { studioQueries } from "@/lib/api/studio";
 import { cn } from "@/lib/utils";
 
 const REMEMBER = "affilio.reup.workspace";
+type Tab = "overview" | "library" | "projects";
 
 export function ReupView() {
   const { can } = useAuth();
@@ -30,6 +35,13 @@ export function ReupView() {
   const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const importer = useSourceImport();
+  const [tab, setTab] = useState<Tab>("overview");
+  const [project, setProject] = useState<string | null>(null);
+  const [unclassifiedFirst, setUnclassifiedFirst] = useState(false);
+  const openProject = (id: string) => {
+    setProject(id);
+    setTab("projects");
+  };
 
   useEffect(() => {
     try {
@@ -66,6 +78,7 @@ export function ReupView() {
   const canImport = can("edit") && Boolean(summary.data?.can_import);
   const choose = (id: string) => {
     setChosen(id);
+    setProject(null);
     try {
       window.localStorage.setItem(REMEMBER, id);
     } catch {
@@ -81,6 +94,7 @@ export function ReupView() {
       summary.data?.allowed_extensions ?? [],
     );
     if (added) toast.success(`Importing ${added} video${added === 1 ? "" : "s"}`);
+    if (added) setTab("library");
     if (skipped) toast.error(`${skipped} file${skipped === 1 ? " is" : "s are"} not a video`);
   };
   const onDrop = async (event: DragEvent) => {
@@ -158,7 +172,39 @@ export function ReupView() {
         items={importer.items.filter((i) => i.workspaceId === workspace.id)}
         onRetryLocal={importer.retry}
       />
-      <SourceLibrary key={workspace.id} workspaceId={workspace.id} summary={summary.data} />
+      <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="library">Library</TabsTrigger>
+          <TabsTrigger value="projects">Projects</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview" className="pt-2">
+          <Overview
+            workspaceId={workspace.id}
+            onLibrary={(unclassified) => {
+              setUnclassifiedFirst(unclassified);
+              setTab("library");
+            }}
+            onProject={openProject}
+          />
+        </TabsContent>
+        <TabsContent value="library" className="pt-2">
+          <SourceLibrary
+            key={`${workspace.id}-${unclassifiedFirst}`}
+            workspaceId={workspace.id}
+            summary={summary.data}
+            unclassifiedFirst={unclassifiedFirst}
+            onProject={openProject}
+          />
+        </TabsContent>
+        <TabsContent value="projects" className="pt-2">
+          {project ? (
+            <ProjectView key={project} projectId={project} onBack={() => setProject(null)} />
+          ) : (
+            <ProjectList key={workspace.id} workspaceId={workspace.id} onOpen={openProject} />
+          )}
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

@@ -449,3 +449,73 @@ export interface ReupFinalUsage {
   blocked_reason: string | null;
   statement: string;
 }
+
+// ----------------------------------------------------------------- Reup projects (R0C)
+
+export type ReupFinalState =
+  | "uploading"
+  | "processing"
+  | "failed"
+  | "duplicate"
+  | "needs_confirmation"
+  | "needs_correction"
+  | "restricted"
+  | "in_review"
+  | "rejected"
+  | "ready"
+  | "published";
+
+export interface ReupProjectFinal {
+  final_id: string | null;
+  title: string;
+  state: ReupFinalState;
+  message: string | null;
+  created_at: string;
+}
+
+export interface ReupProject {
+  id: string;
+  workspace_id: string;
+  name: string;
+  status: StudioProjectStatus;
+  created_at: string;
+  sources: number;
+  finals: number;
+  attention: number;
+  ready: number;
+}
+
+export interface ReupProjectDetail extends ReupProject {
+  source_items: ReupSource[];
+  final_items: ReupProjectFinal[];
+}
+
+export interface ReupAttention {
+  final_id: string;
+  title: string;
+  state: ReupFinalState;
+  message: string;
+}
+
+export interface ReupDashboard {
+  sources_ready: number;
+  sources_unclassified: number;
+  projects: ReupProject[];
+  attention: ReupAttention[];
+  attention_total: number;
+  failed_imports: number;
+  retryable_imports: number;
+  failed_sources: number;
+  failed_uploads: number;
+}
+
+/** POST /studio/reup/projects/{id}/finals. `source_ids` left out: the project's sources. */
+export interface ReupFinalCreate {
+  filename: string;
+  size: number;
+  production_owner_category_id: string;
+  product_category_id: string;
+  content_type_id: string;
+  batch_id?: string;
+  source_ids?: string[];
+}

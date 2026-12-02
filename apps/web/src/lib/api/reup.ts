@@ -1,4 +1,12 @@
 import type {
+  ReupDashboard,
+  ReupFinalCreate,
+  ReupFinalUsage,
+  ReupProject,
+  ReupProjectDetail,
+  StudioProjectStatus,
+  UploadSession,
+  UsageContext,
   ReupImport,
   ReupImportCreate,
   ReupImportState,
@@ -21,7 +29,7 @@ const get = <T>(path: string, params: Record<string, unknown>) => {
       query.set(key, String(value));
   return apiFetch<T>(`${BASE}${path}?${query.toString()}`);
 };
-const send = <T>(method: "POST" | "PATCH", path: string, body: unknown = {}) =>
+const send = <T>(method: "POST" | "PATCH" | "PUT", path: string, body: unknown = {}) =>
   apiFetch<T>(`${BASE}${path}`, { method, headers: HEADERS, body: JSON.stringify(body) });
 
 export interface SourceQuery {
@@ -60,6 +68,23 @@ export const reupApi = {
     }
   },
   update: (id: string, body: unknown) => send<ReupSource>("PATCH", `/sources/${id}`, body),
+  createProject: (workspace_id: string, source_ids: string[], name?: string) =>
+    send<ReupProjectDetail>("POST", "/projects", { workspace_id, source_ids, name }),
+  updateProject: (id: string, body: { name?: string; status?: StudioProjectStatus }) =>
+    send<ReupProjectDetail>("PATCH", `/projects/${id}`, body),
+  changeSources: (id: string, change: { add?: string[]; remove?: string[] }) =>
+    send<ReupProjectDetail>("POST", `/projects/${id}/sources`, change),
+  startFinal: (projectId: string, body: ReupFinalCreate) =>
+    send<UploadSession>("POST", `/projects/${projectId}/finals`, body),
+  setLineage: (
+    finalId: string,
+    body: { source_asset_ids: string[]; expected_fingerprint: string; reason?: string },
+  ) => send<ReupFinalUsage>("PUT", `/finals/${finalId}/sources`, body),
+  confirm: (finalId: string, body: { expected_fingerprint: string; usage_context: UsageContext }) =>
+    send<ReupFinalUsage>("POST", `/finals/${finalId}/confirmation`, {
+      ...body,
+      accept_statement: true,
+    }),
 };
 
 const key = (...parts: unknown[]) => ["reup", ...parts] as const;
@@ -85,6 +110,34 @@ export const reupQueries = {
     queryOptions({
       queryKey: key("sources", params),
       queryFn: () => get<StudioPage<ReupSource>>("/sources", { ...params }),
+    }),
+  dashboard: (workspace_id: string) =>
+    queryOptions({
+      queryKey: key("dashboard", workspace_id),
+      queryFn: () => get<ReupDashboard>("/dashboard", { workspace_id }),
+      refetchInterval: 15_000,
+    }),
+  projects: (workspace_id: string, archived = false) =>
+    queryOptions({
+      queryKey: key("projects", workspace_id, archived),
+      queryFn: () => get<ReupProject[]>("/projects", { workspace_id, archived }),
+    }),
+  project: (id: string) =>
+    queryOptions({
+      queryKey: key("project", id),
+      queryFn: () => apiFetch<ReupProjectDetail>(`${BASE}/projects/${id}`),
+      refetchInterval: (query) =>
+        query.state.data?.final_items.some(
+          (f) => f.state === "uploading" || f.state === "processing",
+        )
+          ? 3_000
+          : false,
+    }),
+  finalUsage: (finalId: string) =>
+    queryOptions({
+      queryKey: key("final", finalId),
+      queryFn: () => apiFetch<ReupFinalUsage>(`${BASE}/finals/${finalId}`),
+      staleTime: 0,
     }),
   platforms: (workspace_id: string) =>
     queryOptions({

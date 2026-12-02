@@ -499,6 +499,11 @@ class StudioProjectStatus(StrEnum):
     ARCHIVED = "archived"
 
 
+class StudioProjectKind(StrEnum):
+    STUDIO = "studio"  # shoots and footage (F0)
+    REUP = "reup"  # finals made from external sources (R0C)
+
+
 class StudioSourceType(StrEnum):
     REAL = "real"
     AI_GENERATED = "ai_generated"

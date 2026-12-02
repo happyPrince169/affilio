@@ -809,8 +809,11 @@ class RetryResult(BaseModel):
 
 
 class LineageUpdate(Body):
+    """`reason` is required when a declared source is taken away, and kept in the audit."""
+
     source_asset_ids: list[uuid.UUID] = Field(max_length=50)
     expected_fingerprint: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
 
 
 class ConfirmationCreate(Body):
@@ -847,3 +850,113 @@ class FinalUsageResponse(BaseModel):
     blocked_code: str | None
     blocked_reason: str | None
     statement: str
+
+
+# ----------------------------------------------------------------------- Reup projects (R0C)
+
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+Ids = Annotated[list[uuid.UUID], Field(max_length=500)]
+FinalState = Literal[
+    "uploading",
+    "processing",
+    "failed",
+    "duplicate",
+    "needs_confirmation",
+    "needs_correction",
+    "restricted",
+    "in_review",
+    "rejected",
+    "ready",
+    "published",
+]
+
+
+class ReupProjectCreate(Body):
+    """`name` is made up when left out. `source_ids` are library ids (`ReupSource.id`)."""
+
+    workspace_id: uuid.UUID
+    name: Name | None = None
+    source_ids: Ids = []
+
+
+class ReupProjectUpdate(Body):
+    name: Name | None = None
+    status: StudioProjectStatus | None = None
+
+
+class ProjectSourcesChange(Body):
+    add: Ids = []
+    remove: Ids = []
+
+    @model_validator(mode="after")
+    def _some(self) -> ProjectSourcesChange:
+        if not self.add and not self.remove:
+            raise ValueError("Add or remove at least one source")
+        return self
+
+
+class ProjectFinalCreate(Body):
+    """`source_ids` left out: the project's sources at this moment. Given: exactly these."""
+
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(gt=0)
+    production_owner_category_id: uuid.UUID
+    product_category_id: uuid.UUID
+    content_type_id: uuid.UUID
+    batch_id: uuid.UUID | None = None
+    client_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    source_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=50)] | None = None
+
+
+class ProjectUploadResponse(BaseModel):
+    """What the browser's transfer needs; bytes then go to the ordinary upload routes."""
+
+    id: uuid.UUID
+    status: UploadStatus
+    chunk_bytes: int
+    committed_offset: int
+    expected_size: int
+
+
+class ProjectFinal(BaseModel):
+    final_id: uuid.UUID | None
+    title: str
+    state: FinalState
+    message: str | None
+    created_at: datetime
+
+
+class ReupProject(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    name: str
+    status: StudioProjectStatus
+    created_at: datetime
+    sources: int
+    finals: int
+    attention: int
+    ready: int
+
+
+class ReupProjectDetail(ReupProject):
+    source_items: list[SourceResponse]
+    final_items: list[ProjectFinal]
+
+
+class AttentionFinal(BaseModel):
+    final_id: uuid.UUID
+    title: str
+    state: FinalState
+    message: str
+
+
+class ReupDashboard(BaseModel):
+    sources_ready: int
+    sources_unclassified: int
+    projects: list[ReupProject]
+    attention: list[AttentionFinal]
+    attention_total: int
+    failed_imports: int
+    retryable_imports: int
+    failed_sources: int
+    failed_uploads: int

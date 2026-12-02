@@ -26,6 +26,7 @@ from affilio.core.enums import (
     StudioIdentification,
     StudioMediaType,
     StudioProcessingStatus,
+    StudioProjectKind,
     StudioRightsSubject,
     StudioShotOrigin,
     ThumbnailStatus,
@@ -196,8 +197,11 @@ def _unique_project(session: Session, workspace_id: uuid.UUID, name: str) -> Non
 def list_projects(
     session: Session, actor: Actor, workspace_id: uuid.UUID, *, page: int = 1, page_size: int = 100
 ) -> list[StudioProject]:
-    stmt = _scoped(session, actor, StudioProject, workspace_id).order_by(
-        StudioProject.created_at.desc(), StudioProject.id
+    # Reup projects have their own page.
+    stmt = (
+        _scoped(session, actor, StudioProject, workspace_id)
+        .where(StudioProject.kind == StudioProjectKind.STUDIO)
+        .order_by(StudioProject.created_at.desc(), StudioProject.id)
     )
     return list(session.scalars(_page(stmt, page, page_size)))
 

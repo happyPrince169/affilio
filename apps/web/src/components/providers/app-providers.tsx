@@ -1,6 +1,6 @@
 "use client";
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { ThemeProvider } from "next-themes";
 import { useState, type ReactNode } from "react";
@@ -8,9 +8,21 @@ import { useState, type ReactNode } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiError } from "@/lib/api/client";
+import { askUsageConfirmation, usageFinalOf } from "@/lib/usage-prompt";
 
-function makeQueryClient() {
+export function makeQueryClient() {
   return new QueryClient({
+    // Any action refused for an unconfirmed Reup video asks once, then runs again.
+    mutationCache: new MutationCache({
+      onError: (error, variables, _result, mutation) => {
+        const finalId = usageFinalOf(error);
+        if (finalId)
+          askUsageConfirmation({
+            finalId,
+            retry: () => mutation.execute(variables).catch(() => undefined),
+          });
+      },
+    }),
     defaultOptions: {
       queries: {
         staleTime: 10_000,

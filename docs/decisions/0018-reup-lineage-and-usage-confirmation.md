@@ -28,3 +28,10 @@ that an operator said usage was checked before third-party material leaves.
 - A final without lineage is treated as today. An edit uploaded without naming its sources cannot
   be recognised unless its bytes equal a source.
 - Client finals take the client's workspace and so leave the ordinary library.
+
+## Amendment R0C (2026-12-02)
+
+- Removing a declared source from a final requires a short reason, enforced in
+  `media.usage.set_sources` and kept in the audit event. Adding needs none.
+- A final uploaded from a Reup project declares the project's sources (or the editor's
+  correction of them) at upload start; the project's list is never the lineage itself.

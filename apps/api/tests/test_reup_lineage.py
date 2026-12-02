@@ -185,12 +185,20 @@ def confirm(api: TestClient, final: MediaAsset, expect: int = 200, **over) -> di
     return response.json()
 
 
-def put_sources(api, final, *sources, expect: int = 200, fingerprint: str | None = None) -> dict:
+def put_sources(
+    api,
+    final,
+    *sources,
+    expect: int = 200,
+    fingerprint: str | None = None,
+    reason: str | None = None,
+) -> dict:
     response = api.put(
         f"{API}/finals/{final.id}/sources",
         json={
             "source_asset_ids": [str(x.media_asset_id) for x in sources],
             "expected_fingerprint": fingerprint or state(api, final)["lineage_fingerprint"],
+            "reason": reason,
         },
     )
     assert response.status_code == expect, response.text
@@ -446,12 +454,17 @@ def test_lineage_is_what_the_editor_confirmed(
     assert body["blocked_code"] == "usage_confirmation_required"
     stale = put_sources(api, final, a, expect=409, fingerprint=empty["lineage_fingerprint"])
     assert stale["error"]["code"] == "lineage_changed"
-    only_b = put_sources(api, final, b)
+    # Taking a declared source away needs a reason; adding one does not.
+    refused = put_sources(api, final, b, expect=422)
+    assert refused["error"]["code"] == "lineage_invalid"
+    put_sources(api, final, b, expect=422, reason="  ")
+    only_b = put_sources(api, final, b, reason="Not in this edit")
     assert only_b["blocked_code"] is None and not only_b["confirmation_required"]
-    assert put_sources(api, final)["lineage_fingerprint"] == empty["lineage_fingerprint"]
+    emptied = put_sources(api, final, reason="Wrong video")
+    assert emptied["lineage_fingerprint"] == empty["lineage_fingerprint"]
     events = audits(db_session, organization, "reup.lineage_changed")
-    assert [(len(e.data["before"]), len(e.data["after"])) for e in events] == [
-        (0, 2), (2, 1), (1, 0),
+    assert [(len(e.data["before"]), len(e.data["after"]), e.data["reason"]) for e in events] == [
+        (0, 2, None), (2, 1, "Not in this edit"), (1, 0, "Wrong video"),
     ]  # fmt: skip
     footage = StudioAsset(media_asset_id=final.id)
     put_sources(api, final, footage, expect=404)  # only sources can be sources
@@ -546,7 +559,7 @@ def test_confirmation_belongs_to_one_final_and_one_lineage(
     confirm(api, final)
     api.patch(f"{API}/sources/{b.id}", json={"source_class": "third_party"})
     assert state(api, final)["blocked_code"] == "usage_confirmation_required"
-    put_sources(api, final, a)  # back to exactly what was confirmed first
+    put_sources(api, final, a, reason="b was not used")  # back to what was confirmed first
     assert state(api, final)["blocked_code"] is None
     rows = db_session.scalars(
         select(MediaUsageConfirmation).where(MediaUsageConfirmation.final_asset_id == final.id)

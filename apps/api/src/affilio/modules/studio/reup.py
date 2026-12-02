@@ -450,7 +450,12 @@ def set_sources(
         if source.workspace_id not in allowed:
             raise NotFoundError("Source not found")
     usage.set_sources(
-        session, final, body.source_asset_ids, user_id=actor.user_id, identity=identity
+        session,
+        final,
+        body.source_asset_ids,
+        user_id=actor.user_id,
+        identity=identity,
+        reason=body.reason,
     )
     return final
 

@@ -250,9 +250,11 @@ def set_sources(
     *,
     user_id: uuid.UUID | None,
     identity=None,
+    reason: str | None = None,
 ) -> bool:
     """Make these the final's sources (byte matches always stay). Returns whether the lineage
-    changed. The caller holds the final's row lock and checked access."""
+    changed. Taking a declared source away needs a reason. The caller holds the final's row
+    lock and checked access."""
     sources = check_sources(session, final.organization_id, source_ids)
     existing = {
         row.source_asset_id: row
@@ -290,6 +292,9 @@ def set_sources(
         except IntegrityError:
             raise LineageInvalidError("This video is already in that workspace") from None
     before = sorted(str(i) for i in existing)
+    removed = set(existing) - wanted - kept
+    if removed and not (reason and len(reason.strip()) >= 3):
+        raise LineageInvalidError("Say briefly why a source is removed")
     for source_id in wanted - set(existing):
         session.add(
             MediaFinalSource(
@@ -300,7 +305,7 @@ def set_sources(
                 recorded_by_user_id=user_id,
             )
         )
-    for source_id in set(existing) - wanted - kept:
+    for source_id in removed:
         session.delete(existing[source_id])
     session.flush()
     after = sorted(str(i) for i in wanted | kept)
@@ -317,6 +322,7 @@ def set_sources(
             "before": before,
             "after": after,
             "user_id": str(user_id) if user_id else None,
+            "reason": reason if removed else None,
         },
     )
     return True

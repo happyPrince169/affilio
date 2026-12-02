@@ -40,6 +40,7 @@ from affilio.core.enums import (
     StudioMediaType,
     StudioProcessingStatus,
     StudioProductionMode,
+    StudioProjectKind,
     StudioProjectStatus,
     StudioProxyState,
     StudioRightsSubject,
@@ -84,7 +85,39 @@ class StudioProject(WorkspaceScoped, Base):
         nullable=False,
         default=StudioProjectStatus.ACTIVE,
     )
+    kind: Mapped[StudioProjectKind] = mapped_column(
+        str_enum(StudioProjectKind, "project_kind"),
+        nullable=False,
+        default=StudioProjectKind.STUDIO,
+        server_default=StudioProjectKind.STUDIO.value,
+    )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class StudioProjectSource(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """A source a Reup project works with. A working list: what a final was made of is its
+    lineage (`media_final_sources`), recorded when the final is uploaded."""
+
+    __tablename__ = "studio_project_sources"
+    __table_args__ = (UniqueConstraint("project_id", "media_asset_id"),)
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id", ondelete="CASCADE")
+    workspace_id: Mapped[uuid.UUID] = _fk("workspaces.id", index=True)
+    project_id: Mapped[uuid.UUID] = _fk("studio_projects.id")
+    media_asset_id: Mapped[uuid.UUID] = _fk("media_assets.id", index=True)
+    added_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id", ondelete="SET NULL", nullable=True)
+
+
+class StudioProjectUpload(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """A final uploaded from a Reup project. The upload itself is an ordinary editor upload."""
+
+    __tablename__ = "studio_project_uploads"
+    __table_args__ = (UniqueConstraint("upload_id"),)
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id", ondelete="CASCADE")
+    workspace_id: Mapped[uuid.UUID] = _fk("workspaces.id")
+    project_id: Mapped[uuid.UUID] = _fk("studio_projects.id", index=True)
+    upload_id: Mapped[uuid.UUID] = _fk("media_uploads.id", ondelete="CASCADE")
 
 
 class StudioShoot(WorkspaceScoped, Base):

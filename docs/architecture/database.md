@@ -636,3 +636,17 @@ media_uploads  + purpose final|source, workspace_id, source_item JSONB, dedupe_s
 
 The downgrade removes the import records (sources and files stay) and marks finals that were only
 unique within their scope as duplicates.
+
+## Reup projects (migration `0033_reup_projects`)
+
+R0C (`docs/milestones/R0C-reup-projects.md`). Additive.
+
+```
+studio_projects          + kind studio|reup (existing rows: studio)
+studio_project_sources   project_id, media_asset_id (a source), workspace_id, added_by_user_id
+                         SET NULL; UNIQUE (project, media asset)
+studio_project_uploads   project_id, upload_id CASCADE (media_uploads), workspace_id;
+                         UNIQUE (upload)
+```
+
+The downgrade drops both tables and the kind; uploads, lineage and files stay.

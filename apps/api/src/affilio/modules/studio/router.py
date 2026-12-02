@@ -23,7 +23,7 @@ from affilio.core.audit import record_audit
 from affilio.core.enums import SourceClass, StudioProcessingStatus
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
-from affilio.modules.studio import imports, metrics, reup, service, workers
+from affilio.modules.studio import imports, metrics, projects, reup, service, workers
 from affilio.modules.studio import schemas as s
 
 router = APIRouter(prefix="/studio", tags=["studio"])
@@ -868,3 +868,89 @@ def confirm_final_usage(
     reup.confirm(session, actor, final_id, body, identity=identity)
     session.commit()
     return reup.final_usage(session, actor, final_id)
+
+
+# ----------------------------------------------------------------------- Reup projects (R0C)
+
+
+@router.get("/reup/dashboard", response_model=s.ReupDashboard)
+def reup_dashboard(workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor):
+    return projects.dashboard(session, actor, workspace_id)
+
+
+@router.get("/reup/projects", response_model=list[s.ReupProject])
+def list_reup_projects(
+    workspace_id: uuid.UUID, session: DbSession, actor: CurrentActor, archived: bool = False
+):
+    return projects.list_projects(session, actor, workspace_id, archived=archived)
+
+
+@router.post(
+    "/reup/projects", response_model=s.ReupProjectDetail, status_code=status.HTTP_201_CREATED
+)
+def create_reup_project(
+    body: s.ReupProjectCreate, session: DbSession, identity: RequireEditor, settings: SettingsDep
+):
+    actor = actor_of(identity)
+    row = projects.create(session, actor, body, identity=identity)
+    session.commit()
+    return projects.detail(session, actor, row.id, prefix=_prefix(settings))
+
+
+@router.get("/reup/projects/{project_id}", response_model=s.ReupProjectDetail)
+def read_reup_project(
+    project_id: uuid.UUID, session: DbSession, actor: CurrentActor, settings: SettingsDep
+):
+    return projects.detail(session, actor, project_id, prefix=_prefix(settings))
+
+
+@router.patch("/reup/projects/{project_id}", response_model=s.ReupProjectDetail)
+def update_reup_project(
+    project_id: uuid.UUID,
+    body: s.ReupProjectUpdate,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+):
+    actor = actor_of(identity)
+    projects.update(session, actor, project_id, body, identity=identity)
+    session.commit()
+    return projects.detail(session, actor, project_id, prefix=_prefix(settings))
+
+
+@router.post("/reup/projects/{project_id}/sources", response_model=s.ReupProjectDetail)
+def change_reup_project_sources(
+    project_id: uuid.UUID,
+    body: s.ProjectSourcesChange,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+):
+    actor = actor_of(identity)
+    projects.change_sources(session, actor, project_id, body, identity=identity)
+    session.commit()
+    return projects.detail(session, actor, project_id, prefix=_prefix(settings))
+
+
+@router.post(
+    "/reup/projects/{project_id}/finals",
+    response_model=s.ProjectUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_reup_project_final(
+    project_id: uuid.UUID,
+    body: s.ProjectFinalCreate,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+):
+    """Starts an ordinary final upload; the bytes go to `/media/uploads/{id}/chunk`."""
+    upload = projects.create_final_upload(session, identity, project_id, body, settings=settings)
+    session.commit()
+    return s.ProjectUploadResponse(
+        id=upload.id,
+        status=upload.status,
+        chunk_bytes=upload.chunk_bytes,
+        committed_offset=upload.committed_offset,
+        expected_size=upload.expected_size,
+    )

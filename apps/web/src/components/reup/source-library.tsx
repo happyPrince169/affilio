@@ -23,12 +23,17 @@ import { formatDuration } from "@/lib/format";
 
 const ALL = "All";
 
-export function SourceLibrary(props: { workspaceId: string; summary: ReupSummary | undefined }) {
+export function SourceLibrary(props: {
+  workspaceId: string;
+  summary: ReupSummary | undefined;
+  unclassifiedFirst?: boolean;
+  onProject?: (id: string) => void;
+}) {
   const { can } = useAuth();
   const { workspaceId } = props;
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
-  const [sourceClass, setClass] = useState("");
+  const [sourceClass, setClass] = useState(props.unclassifiedFirst ? "unclassified" : "");
   const [platform, setPlatform] = useState("");
   const [status, setStatus] = useState("");
   const [from, setFrom] = useState("");
@@ -62,6 +67,23 @@ export function SourceLibrary(props: { workspaceId: string; summary: ReupSummary
   const classify = useReupChange(
     (v: { ids: string[]; value: SourceClass }) => reupApi.classify(v.ids, v.value),
     (r) => `${r.changed} classified`,
+    () => setPicked([]),
+  );
+  const projects = useQuery({
+    ...reupQueries.projects(workspaceId),
+    enabled: can("edit") && picked.length > 0,
+  });
+  const newProject = useReupChange(
+    (ids: string[]) => reupApi.createProject(workspaceId, ids),
+    (r) => `${r.name} created`,
+    (r) => {
+      setPicked([]);
+      props.onProject?.(r.id);
+    },
+  );
+  const addTo = useReupChange(
+    (v: { id: string; ids: string[] }) => reupApi.changeSources(v.id, { add: v.ids }),
+    (r) => `Added to ${r.name}`,
     () => setPicked([]),
   );
   const classifyAll = useReupChange(
@@ -169,14 +191,35 @@ export function SourceLibrary(props: { workspaceId: string; summary: ReupSummary
                   {picked.length ? "Clear selection" : "Select page"}
                 </Button>
                 {picked.length ? (
-                  <Choice
-                    label={`Mark ${picked.length} selected as`}
-                    empty="Choose"
-                    value=""
-                    disabled={classify.isPending}
-                    onChange={(v) => v && classify.mutate({ ids: picked, value: v as SourceClass })}
-                    options={CLASS_OPTIONS}
-                  />
+                  <>
+                    <Choice
+                      label={`Mark ${picked.length} selected as`}
+                      empty="Choose"
+                      value=""
+                      disabled={classify.isPending}
+                      onChange={(v) =>
+                        v && classify.mutate({ ids: picked, value: v as SourceClass })
+                      }
+                      options={CLASS_OPTIONS}
+                    />
+                    <Button
+                      size="sm"
+                      disabled={newProject.isPending}
+                      onClick={() => newProject.mutate(picked)}
+                    >
+                      New project
+                    </Button>
+                    {(projects.data ?? []).length ? (
+                      <Choice
+                        label="Add to project"
+                        empty="Choose"
+                        value=""
+                        disabled={addTo.isPending}
+                        onChange={(v) => v && addTo.mutate({ id: v, ids: picked })}
+                        options={(projects.data ?? []).map((x) => ({ value: x.id, label: x.name }))}
+                      />
+                    ) : null}
+                  </>
                 ) : null}
               </>
             ) : null}
@@ -228,7 +271,7 @@ export function SourceLibrary(props: { workspaceId: string; summary: ReupSummary
   );
 }
 
-function SourceCard(props: {
+export function SourceCard(props: {
   item: ReupSource;
   selectable: boolean;
   selected: boolean;
