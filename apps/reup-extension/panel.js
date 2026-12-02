@@ -42,12 +42,23 @@
     };
   }
 
-  const needsPerson = () =>
-    CHALLENGE.some((s) => document.querySelector(s))
-      ? "verify"
-      : LOGIN.some((s) => document.querySelector(s))
-        ? "login"
-        : null;
+  // Douyin keeps some of these in the page, hidden, until it needs them: only a visible one
+  // means the operator is being asked something.
+  const shown = (selector) =>
+    [...document.querySelectorAll(selector)].some((element) => {
+      const box = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return (
+        box.width > 40 &&
+        box.height > 40 &&
+        style.display !== "none" &&
+        style.visibility !== "hidden" &&
+        Number(style.opacity) > 0.1 &&
+        box.bottom > 0 &&
+        box.top < innerHeight
+      );
+    });
+  const needsPerson = () => (CHALLENGE.some(shown) ? "verify" : LOGIN.some(shown) ? "login" : null);
 
   // ------------------------------------------------------------------------- the panel
   const host = document.createElement("div");
@@ -199,17 +210,7 @@
 
   function run(type) {
     lastAction = type;
-    const person = needsPerson();
-    if (type !== "status" && person) {
-      return show(
-        "warn",
-        "Verify",
-        person === "login"
-          ? "Douyin asks you to log in. Do it on this page, then press Retry."
-          : "Douyin asks for verification. Complete it on this page, then press Retry.",
-        { retry: true },
-      );
-    }
+    // No guessing beforehand: the download itself says whether Douyin refuses.
     if (type !== "status") {
       busy = true;
       show("", "Starting", "…", { bar: 0 });
