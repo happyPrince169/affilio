@@ -77,11 +77,13 @@ test("permissions stay as decided (R1B)", () => {
     "https://*.douyinvod.com/*",
     "https://*.zjcdn.com/*",
     "https://*.douyincdn.com/*",
+    "https://*.bytecdn.cn/*",
+    "https://*.bytevcloudcdn.com/*",
   ]);
   // AFFILIO's own address is asked for at setup, one origin, by the operator.
   assert.deepEqual(manifest.optional_host_permissions, ["http://*/*", "https://*/*"]);
   assert.deepEqual(manifest.content_scripts, [
-    { matches: ["https://www.douyin.com/*"], js: ["panel.js"], run_at: "document_idle" },
+    { matches: ["https://www.douyin.com/*"], js: ["panel.js"], run_at: "document_start" },
   ]);
   for (const key of [
     "externally_connectable",

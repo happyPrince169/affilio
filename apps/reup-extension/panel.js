@@ -15,7 +15,28 @@
   const CREATOR = ["[data-e2e='video-author-title']", "[data-e2e='feed-video-nickname']"];
 
   /** The video in view: the largest visible one, preferring one that plays. */
-  const MEDIA_HOST = /(^|\.)(douyinvod\.com|zjcdn\.com|douyincdn\.com)$/;
+  const MEDIA_HOST =
+    /(^|\.)(douyinvod\.com|zjcdn\.com|douyincdn\.com|bytecdn\.cn|bytevcloudcdn\.com)$/;
+  const isMedia = (url) => url.protocol === "https:" && MEDIA_HOST.test(url.hostname);
+
+  // Douyin loads hundreds of resources: the page's own list stops at 250, so every media request
+  // is noted here as it happens (only addresses on Douyin's video hosts, at most 300).
+  const noted = [];
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        try {
+          const url = new URL(entry.name);
+          if (isMedia(url)) noted.push(url.toString());
+        } catch {
+          // not an address
+        }
+      }
+      if (noted.length > 300) noted.splice(0, noted.length - 300);
+    }).observe({ type: "resource", buffered: true });
+  } catch {
+    // no observer: the page's own list is used
+  }
   const pageVideoId = () =>
     location.pathname.match(/\/video\/(\d{15,21})/)?.[1] ??
     new URLSearchParams(location.search).get("modal_id");
@@ -25,16 +46,31 @@
    * address that carries this video's id is used, never a guess among preloaded videos.
    */
   function streamedFile(id) {
-    const media = performance
-      .getEntriesByType("resource")
-      .map((entry) => {
+    const names = [...performance.getEntriesByType("resource").map((e) => e.name), ...noted];
+    const media = [...new Set(names)]
+      .map((name) => {
         try {
-          return new URL(entry.name);
+          return new URL(name);
         } catch {
           return null;
         }
       })
-      .filter((url) => url && url.protocol === "https:" && MEDIA_HOST.test(url.hostname));
+      .filter((url) => url && isMedia(url));
+    // For the operator to copy from the console when nothing matches: hosts, paths and parameter
+    // names only, never values (they hold access tokens).
+    if (!media.some((url) => id && url.searchParams.get("__vid") === id)) {
+      console.info(
+        "[AFFILIO Reup] media requests:",
+        JSON.stringify(
+          media
+            .slice(-12)
+            .map(
+              (url) =>
+                `${url.hostname}${url.pathname.slice(0, 48)} ?${[...url.searchParams.keys()].join(",")}`,
+            ),
+        ),
+      );
+    }
     const audio = (url) => /audio/.test(url.searchParams.get("mime_type") ?? "");
     const mine = media.filter((url) => id && url.searchParams.get("__vid") === id && !audio(url));
     const separateAudio = media.some(
