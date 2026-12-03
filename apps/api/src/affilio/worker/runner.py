@@ -24,6 +24,7 @@ from affilio.modules.media.scanner import JobFence, MediaScanner
 from affilio.modules.media.service import recover_stale_scan_jobs, scan_retry_backoff
 from affilio.modules.media.thumbnails import ThumbnailGenerator
 from affilio.modules.media.upload_finalize import Finalizer
+from affilio.modules.studio import categorize
 from affilio.modules.studio.imports import SourceImporter
 from affilio.worker import deletions
 from affilio.worker.maintenance import run_maintenance
@@ -191,7 +192,10 @@ def run_once(
                 return True
 
     generator = ThumbnailGenerator(settings, registry)
-    return generator.process_pending(session_factory) > 0
+    if generator.process_pending(session_factory) > 0:
+        return True
+    # Reup sources waiting for AI to choose a category (R1D): last, after their thumbnails.
+    return categorize.run_next(session_factory, settings, registry)
 
 
 def _touch_heartbeat(settings: Settings) -> None:

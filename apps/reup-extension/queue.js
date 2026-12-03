@@ -7,8 +7,10 @@
 
 import { canonicalUrl, readPage } from "./douyin.js";
 import {
+  categoryOptions,
   fetchMedia,
   fileName,
+  importItem,
   settle,
   sha256Hex,
   StepError,
@@ -77,7 +79,7 @@ export function createQueue({
   }
 
   /** One click on one video: fetch its file now and keep it. */
-  async function add(url, media, report = () => undefined) {
+  async function add(url, media, report = () => undefined, { choice = "" } = {}) {
     const page = readPage(url);
     if (page.kind !== "video") {
       throw new StepError(
@@ -114,6 +116,11 @@ export function createQueue({
       url: canonicalUrl(id),
       title: (media.title ?? "").replace(/\s*-\s*抖音\s*$/u, "").slice(0, 200) || null,
       creator: media.creator || null,
+      creatorId: media.creatorId || null,
+      details: media.details || null,
+      // The operator's choice when it was added: "" (none), "ai" or a category id.
+      category: choice,
+      categoryName: choice === "ai" ? "AI chooses" : null,
       filename: fileName(media.title, id),
       size: Number(media.size) || 0,
       sha256: null,
@@ -146,6 +153,11 @@ export function createQueue({
         }
         const summary = await api(`/studio/reup/summary?workspace_id=${workspace.id}`);
         maxBytes = summary.max_file_bytes || 0;
+        if (choice && choice !== "ai") {
+          const options = await categoryOptions(api);
+          const named = options?.categories.find((c) => c.id === choice)?.name ?? null;
+          await store.patch(id, { categoryName: named });
+        }
       } catch {
         // checked again when the queue is sent
       }
@@ -239,13 +251,10 @@ export function createQueue({
           batchId: entry.batchId,
           workspaceId,
           filename: entry.filename,
-          item: {
-            source_platform: "douyin",
-            source_url: entry.url,
-            source_video_id: id,
-            creator_name: entry.creator || null,
-            source_class: "third_party",
-          },
+          item: importItem(entry, {
+            choice: entry.category ?? "",
+            options: await categoryOptions(api),
+          }),
         },
         {
           sleep,

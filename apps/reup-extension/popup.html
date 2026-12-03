@@ -94,6 +94,25 @@
         color: #fdba74;
         cursor: pointer;
       }
+      .pick {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 10px;
+        font-size: 11px;
+        color: #a8a29e;
+      }
+      select {
+        flex: 1;
+        min-width: 0;
+        font: inherit;
+        font-size: 12px;
+        color: #f5f5f4;
+        background: #292524;
+        border: 1px solid #44403c;
+        border-radius: 8px;
+        padding: 4px 6px;
+      }
       .queue {
         border-top: 1px solid #44403c;
         margin-top: 10px;
@@ -166,6 +185,10 @@
       <div class="row" id="queue-row" hidden>
         <button id="queue">Add to queue</button>
       </div>
+      <label class="pick" id="pick" hidden
+        >Category for new videos
+        <select id="category"></select>
+      </label>
       <div class="queue">
         <div class="head">
           <span id="q-title">Queue</span><em class="badge" id="q-badge" hidden></em>

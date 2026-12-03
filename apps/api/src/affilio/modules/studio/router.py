@@ -770,6 +770,22 @@ def retry_failed(
     return result
 
 
+@router.get(
+    "/reup/categories",
+    response_model=s.CategoryOptions,
+    summary="Categories a source can be filed under",
+)
+def list_source_categories(session: DbSession, actor: CurrentActor, settings: SettingsDep):
+    """The organization's active product categories, for the library and for the extension."""
+    return s.CategoryOptions(
+        categories=[
+            s.CategoryChoice(id=c.id, name=c.name)
+            for c in reup.category_choices(session, actor.organization_id)
+        ],
+        ai_available=reup.ai_available(settings),
+    )
+
+
 @router.get("/reup/sources", response_model=s.SourcePage, summary="Search the source library")
 def list_sources(
     workspace_id: uuid.UUID,
@@ -782,6 +798,8 @@ def list_sources(
     status_filter: Annotated[StudioProcessingStatus | None, Query(alias="status")] = None,
     unclassified: bool = False,
     batch: Annotated[str | None, Query(max_length=128)] = None,
+    category_id: uuid.UUID | None = None,
+    uncategorized: bool = False,
     date_from: date | None = None,
     date_to: date | None = None,
     page: Page = 1,
@@ -798,6 +816,8 @@ def list_sources(
             status=status_filter,
             unclassified=unclassified,
             batch=batch,
+            category_id=category_id,
+            uncategorized=uncategorized,
             date_from=date_from,
             date_to=date_to,
             page=page,
@@ -840,7 +860,14 @@ def update_source(
     identity: RequireEditor,
     settings: SettingsDep,
 ):
-    row = reup.update_source(session, actor_of(identity), studio_asset_id, body, identity=identity)
+    row = reup.update_source(
+        session,
+        actor_of(identity),
+        studio_asset_id,
+        body,
+        identity=identity,
+        ai=reup.ai_available(settings),
+    )
     session.commit()
     return reup.source_response(row, prefix=_prefix(settings))
 

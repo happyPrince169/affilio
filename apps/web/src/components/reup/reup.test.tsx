@@ -271,3 +271,83 @@ describe("useSourceImport", () => {
     expect(posts.filter((p) => p.url.endsWith("/imports"))).toHaveLength(1);
   });
 });
+
+describe("categories (R1D)", () => {
+  const options = {
+    categories: [
+      { id: "c1", name: "Fitness" },
+      { id: "c2", name: "Pets" },
+    ],
+    ai_available: true,
+  };
+  const filed: ReupSource = {
+    ...source("1"),
+    category: { id: "c1", name: "Fitness" },
+    category_origin: "ai",
+    category_ai_state: null,
+    details: {
+      description: "Morning routine",
+      hashtags: ["fitness", "hiit"],
+      posted_at: "2026-10-14T08:46:56Z",
+      collection: { name: "Training", episode: 5, total: 92 },
+      stats: { likes: 12154, comments: 379 },
+      ai_generated: true,
+    },
+  };
+  const waiting: ReupSource = { ...source("2"), category: null, category_ai_state: "pending" };
+  const urls: string[] = [];
+  const library = () => {
+    urls.length = 0;
+    serve((url, init) => {
+      urls.push(url);
+      if (init?.method) return { ...filed, category: { id: "c2", name: "Pets" } };
+      if (url.includes("/categories")) return options;
+      return url.includes("/platforms") ? [] : page([filed, waiting]);
+    });
+    return render(<SourceLibrary workspaceId="w" summary={summary()} />, { wrapper });
+  };
+
+  it("shows the category on the card, who chose it, and filters by it", async () => {
+    library();
+    expect(await screen.findByText("Fitness · AI")).toBeTruthy();
+    expect(screen.getByText("AI choosing…")).toBeTruthy();
+    const filter = await screen.findByLabelText("Category");
+    await waitFor(() => expect(filter.querySelectorAll("option")).toHaveLength(4));
+    fireEvent.change(filter, { target: { value: "c2" } });
+    await waitFor(() => expect(urls.some((u) => u.includes("category_id=c2"))).toBe(true));
+    fireEvent.change(filter, { target: { value: "none" } });
+    await waitFor(() => expect(urls.some((u) => u.includes("uncategorized=true"))).toBe(true));
+  });
+
+  it("the video's card shows what the platform said and saves another category", async () => {
+    library();
+    fireEvent.click(await screen.findByText("Video 1"));
+    expect(await screen.findByText("Morning routine")).toBeTruthy();
+    expect(screen.getByText("#fitness #hiit")).toBeTruthy();
+    expect(screen.getByText("Training, episode 5 of 92")).toBeTruthy();
+    expect(screen.getByText("12,154 likes · 379 comments")).toBeTruthy();
+    expect(screen.getByText("2026-10-14")).toBeTruthy();
+    expect(screen.getByText("Category chosen by AI.")).toBeTruthy();
+    const choice = screen.getAllByLabelText("Category").at(-1)!;
+    fireEvent.change(choice, { target: { value: "c2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]?.body).toMatchObject({ category_id: "c2" });
+    expect(posts[0]?.body).not.toHaveProperty("category_ai");
+  });
+
+  it("asks AI from the card, and leaves the category alone when nothing changed", async () => {
+    library();
+    fireEvent.click(await screen.findByText("Video 1"));
+    await screen.findByText("Morning routine");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]?.body).not.toHaveProperty("category_id");
+    const choice = screen.getAllByLabelText("Category").at(-1)!;
+    await waitFor(() => expect(choice.querySelector('option[value="ai"]')).toBeTruthy());
+    fireEvent.change(choice, { target: { value: "ai" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]?.body).toMatchObject({ category_ai: true });
+  });
+});

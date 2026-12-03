@@ -161,7 +161,12 @@ function row(entry, run) {
       : entry.status === "QUEUED" && run.active
         ? "Waiting"
         : label;
-  const facts = [entry.title ? entry.creator : null, clock(entry.duration), size(entry.size)];
+  const facts = [
+    entry.title ? entry.creator : null,
+    entry.categoryName,
+    clock(entry.duration),
+    size(entry.size),
+  ];
   if (entry.savedAt) facts.push("saved");
   info.append(element("div", "sub", [state, ...facts].filter(Boolean).join(" · ")));
   if (entry.status === "TRANSFERRING" && entry.total) {
@@ -273,7 +278,24 @@ async function saveAll() {
   await tell({ type: "queue:get" });
 }
 
+/** The category new videos are filed under: the same choice as on the Douyin panel. */
+async function showCategory() {
+  const select = $("category");
+  const options = await chrome.runtime.sendMessage({ type: "reup:categories" }).catch(() => null);
+  const list = [
+    ["", "None"],
+    ...(options?.ai_available ? [["ai", "AI chooses"]] : []),
+    ...(options?.categories ?? []).map((c) => [c.id, c.name]),
+  ];
+  select.replaceChildren(...list.map(([value, label]) => new Option(label, value)));
+  $("pick").hidden = list.length < 2;
+  const { category } = await chrome.storage.sync.get("category");
+  select.value = list.some(([value]) => value === category) ? category : "";
+  select.addEventListener("change", () => chrome.storage.sync.set({ category: select.value }));
+}
+
 async function showQueue() {
+  void showCategory();
   $("q-send").addEventListener("click", () => tell({ type: "queue:send" }));
   $("q-stop").addEventListener("click", () => tell({ type: "queue:stop" }));
   $("q-clear").addEventListener("click", () => tell({ type: "queue:clear" }));

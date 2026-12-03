@@ -588,6 +588,21 @@ class ClassificationOrigin(StrEnum):
     OPERATOR = "operator"
 
 
+class CategoryOrigin(StrEnum):
+    """Who chose a Reup source's category."""
+
+    IMPORT = "import"  # chosen when the video was imported
+    AI = "ai"  # chosen by AI categorising, until a person changes it
+    OPERATOR = "operator"
+
+
+class CategoryAiState(StrEnum):
+    """AI categorising asked for and not finished. NULL when nothing is asked."""
+
+    PENDING = "pending"
+    FAILED = "failed"
+
+
 class LineageMethod(StrEnum):
     DECLARED = "declared"  # chosen at upload or corrected by an operator
     CONTENT_MATCH = "content_match"  # the final has the same bytes as the source

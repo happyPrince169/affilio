@@ -33,6 +33,8 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 
 from affilio.core.enums import (
+    CategoryAiState,
+    CategoryOrigin,
     ClassificationOrigin,
     StudioIdentification,
     StudioIngestJobStatus,
@@ -51,6 +53,8 @@ from affilio.db.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKey
 from affilio.db.types import str_enum
 from affilio.modules.media.models import MediaAsset
 from affilio.modules.products.models import Product
+from affilio.modules.taxonomy import service as taxonomy_service
+from affilio.modules.taxonomy.models import ContentCategory
 
 EMPTY_OBJECT = text("'{}'::jsonb")
 EMPTY_LIST = text("'[]'::jsonb")
@@ -248,8 +252,19 @@ class StudioAsset(WorkspaceScoped, Base):
     classification_origin: Mapped[ClassificationOrigin | None] = mapped_column(
         str_enum(ClassificationOrigin, "classification_origin"), nullable=True
     )
+    # Reup (R1D): the product category a source is filed under, who chose it, and what the
+    # platform's page said about the video when it was imported (never refreshed).
+    category_id: Mapped[uuid.UUID | None] = _fk("content_categories.id", nullable=True, index=True)
+    category_origin: Mapped[CategoryOrigin | None] = mapped_column(
+        str_enum(CategoryOrigin, "category_origin"), nullable=True
+    )
+    category_ai_state: Mapped[CategoryAiState | None] = mapped_column(
+        str_enum(CategoryAiState, "category_ai_state"), nullable=True
+    )
+    source_details: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
     media_asset: Mapped[MediaAsset] = relationship()
+    category: Mapped[ContentCategory | None] = relationship()
     job: Mapped[StudioIngestJob | None] = relationship(back_populates="asset", uselist=False)
 
 
@@ -487,3 +502,6 @@ class StudioBaseline(WorkspaceScoped, Base):
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     recorded_on: Mapped[date] = mapped_column(Date, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+taxonomy_service.register_reference("studio_assets", "category_id")

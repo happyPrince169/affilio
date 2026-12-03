@@ -1,8 +1,10 @@
 import { canonicalUrl, readPage } from "./douyin.js";
 import {
+  categoryOptions,
   createApi,
   fetchMedia,
   fileName,
+  importItem,
   settle,
   sha256Hex,
   StepError,
@@ -32,6 +34,18 @@ async function connection() {
     throw new StepError("setup", "Allow the extension to reach AFFILIO (options page).");
   const api = createApi(affilioUrl);
   return { api, base: affilioUrl, workspace: await workspaceOf(api, workspaceId) };
+}
+
+const chosenCategory = async () => (await chrome.storage.sync.get("category")).category ?? "";
+
+/** For the panel and the popup: the choices, or none when AFFILIO cannot be asked right now. */
+async function categoryChoices() {
+  try {
+    const { api } = await connection();
+    return (await categoryOptions(api)) ?? { categories: [], ai_available: false };
+  } catch {
+    return { categories: [], ai_available: false };
+  }
 }
 
 async function status(url) {
@@ -78,13 +92,16 @@ async function importVideo(url, media, report) {
       ...job,
       workspaceId: workspace.id,
       filename: fileName(media.title, page.id),
-      item: {
-        source_platform: "douyin",
-        source_url: canonicalUrl(page.id),
-        source_video_id: page.id,
-        creator_name: media.creator || null,
-        source_class: "third_party",
-      },
+      item: importItem(
+        {
+          id: page.id,
+          url: canonicalUrl(page.id),
+          creator: media.creator,
+          creatorId: media.creatorId,
+          details: media.details,
+        },
+        { choice: await chosenCategory(), options: await categoryOptions(api) },
+      ),
     },
     {
       onSession: (id) => (job.importId = id),
@@ -181,8 +198,12 @@ const QUEUE_ACTIONS = {
 // Only this extension's own pages (the popup) manage the queue.
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const action = QUEUE_ACTIONS[message?.type];
-  if (!action || sender.id !== chrome.runtime.id) return false;
-  if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
+  const own = sender.id === chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL(""));
+  if (message?.type === "reup:categories" && own) {
+    void categoryChoices().then(respond);
+    return true;
+  }
+  if (!action || !own) return false;
   Promise.resolve(action(message))
     .then(() => queue.state())
     .then(respond, () => respond(null));
@@ -214,15 +235,20 @@ chrome.runtime.onConnect.addListener((port) => {
         : null;
     const url = named ?? tab;
     try {
-      if (message.type === "status") reply({ type: "status", ...(await status(url)) });
+      if (message.type === "categories")
+        reply({ type: "categories", ...(await categoryChoices()) });
+      else if (message.type === "status") reply({ type: "status", ...(await status(url)) });
       else if (message.type === "download")
         reply({ type: "done", ...(await download(url, message.media)) });
       else if (message.type === "queue") {
         // Answers carry the video id: the operator may be on the next video by then.
         const id = message.id;
         try {
-          const result = await queue.add(url, message.media, (p) =>
-            reply({ type: "queue", id, event: "progress", ...p }),
+          const result = await queue.add(
+            url,
+            message.media,
+            (p) => reply({ type: "queue", id, event: "progress", ...p }),
+            { choice: await chosenCategory() },
           );
           reply({ type: "queue", id, event: "done", ...result });
         } catch (error) {

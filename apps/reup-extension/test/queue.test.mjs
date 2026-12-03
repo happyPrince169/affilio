@@ -34,6 +34,9 @@ function affilio() {
     loseAnswer: null, // "create" | "complete": the server does it, the answer never arrives
     failChunks: 0,
     rejectFile: false,
+    // R1D: `null` stands for an AFFILIO from before categories (the route answers 404).
+    options: { categories: [{ id: "cat-fitness", name: "Fitness" }], ai_available: true },
+    items: [], // what each created import was told about its video
   };
   const refuse = (message, extra) => {
     throw new StepError("failed", message, extra);
@@ -47,12 +50,17 @@ function affilio() {
       const video = body.text.match(/\d{15,21}/)[0];
       return [{ state: server.library.has(video) ? "in_library" : "new" }];
     }
+    if (path === "/studio/reup/categories") {
+      if (!server.options) refuse("Not Found", { status: 404, code: "not_found" });
+      return server.options;
+    }
     if (path.startsWith("/studio/reup/summary"))
       return { can_import: true, max_file_bytes: 1 << 30 };
     if (path === "/studio/reup/imports" && method === "POST") {
       if (server.library.has(body.item.source_video_id))
         refuse("This video is already in this workspace", { status: 409, code: "source_exists" });
       server.creates += 1;
+      server.items.push(body.item);
       const session = {
         id: `import-${server.creates}`,
         state: "uploading",
@@ -494,4 +502,66 @@ test("the queue is driven by clicks and keeps the single-video actions", () => {
   assert.equal(popup.match(/saveAll\(\)/g).length, 2);
   assert.match(popup, /\$\("q-save"\)\.addEventListener\("click", \(\) => void saveAll\(\)\)/);
   assert.match(popup, /conflictAction: "uniquify"/);
+});
+
+const FACTS = {
+  creatorId: "MS4wLjABAAAAAdkJOtOOpwsCEcJ",
+  details: { hashtags: ["fitness"], stats: { likes: 139000 }, read_from: "screen" },
+};
+
+test("the category chosen when a video is queued goes to AFFILIO with what the page said", async () => {
+  const { queue, server } = setup();
+  await queue.add(page(1), { ...media(1), ...FACTS }, undefined, { choice: "cat-fitness" });
+  await queue.add(page(2), media(2), undefined, { choice: "ai" });
+  await queue.add(page(3), media(3));
+  const entries = (await queue.state()).entries;
+  assert.deepEqual(
+    entries.map((e) => [e.category, e.categoryName]),
+    [
+      ["cat-fitness", "Fitness"],
+      ["ai", "AI chooses"],
+      ["", null],
+    ],
+  );
+  await run(queue);
+  assert.deepEqual(await statuses(queue), new Array(3).fill(STATUS.COMPLETED));
+  const [first, second, third] = server.items;
+  assert.equal(first.category_id, "cat-fitness");
+  assert.equal(first.creator_id, FACTS.creatorId);
+  assert.deepEqual(first.details, FACTS.details);
+  assert.equal(first.category_ai, undefined);
+  assert.equal(second.category_ai, true);
+  assert.equal(second.category_id, undefined);
+  assert.equal(third.category_id, undefined);
+  assert.equal(third.category_ai, undefined);
+  assert.equal(third.source_class, "third_party");
+});
+
+test("a category AFFILIO no longer offers, or AI where it is off, is left out, never guessed", async () => {
+  const { queue, server } = setup();
+  await queue.add(page(1), media(1), undefined, { choice: "cat-gone" });
+  await queue.add(page(2), media(2), undefined, { choice: "ai" });
+  server.options = { categories: [{ id: "cat-fitness", name: "Fitness" }], ai_available: false };
+  await run(queue);
+  assert.deepEqual(await statuses(queue), [STATUS.COMPLETED, STATUS.COMPLETED]);
+  for (const item of server.items) {
+    assert.equal(item.category_id, undefined);
+    assert.equal(item.category_ai, undefined);
+  }
+});
+
+test("an AFFILIO from before categories is sent nothing it would refuse", async () => {
+  const { queue, server } = setup();
+  server.options = null;
+  await queue.add(page(1), { ...media(1), ...FACTS }, undefined, { choice: "cat-fitness" });
+  await run(queue);
+  assert.deepEqual(await statuses(queue), [STATUS.COMPLETED]);
+  assert.deepEqual(Object.keys(server.items[0]).sort(), [
+    "creator_id", // a field AFFILIO has had since R0B
+    "creator_name",
+    "source_class",
+    "source_platform",
+    "source_url",
+    "source_video_id",
+  ]);
 });

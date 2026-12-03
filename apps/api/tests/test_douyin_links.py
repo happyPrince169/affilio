@@ -243,6 +243,7 @@ def test_import_metadata() -> None:
         "source_url": f"https://www.douyin.com/video/{VIDEO}",
         "source_video_id": VIDEO,
         "creator_name": "小明",
+        "category_ai": False,  # R1D: nothing is asked of AI unless the operator says so
     }
     with pytest.raises(ValueError):
         douyin.import_item(douyin.Link("x", "invalid"))

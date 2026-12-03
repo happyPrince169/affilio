@@ -22,6 +22,7 @@ import { reupApi, reupQueries } from "@/lib/api/reup";
 import { formatDuration } from "@/lib/format";
 
 const ALL = "All";
+const NO_CATEGORY = "none";
 
 export function SourceLibrary(props: {
   workspaceId: string;
@@ -36,6 +37,7 @@ export function SourceLibrary(props: {
   const [sourceClass, setClass] = useState(props.unclassifiedFirst ? "unclassified" : "");
   const [platform, setPlatform] = useState("");
   const [status, setStatus] = useState("");
+  const [category, setCategory] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
@@ -50,6 +52,7 @@ export function SourceLibrary(props: {
   }, [search]);
 
   const platforms = useQuery(reupQueries.platforms(workspaceId));
+  const categories = useQuery(reupQueries.categories());
   const sources = useQuery({
     ...reupQueries.sources({
       workspace_id: workspaceId,
@@ -58,6 +61,8 @@ export function SourceLibrary(props: {
       source_class: sourceClass === "unclassified" ? "" : sourceClass,
       unclassified: sourceClass === "unclassified",
       status,
+      category_id: category === NO_CATEGORY ? "" : category,
+      uncategorized: category === NO_CATEGORY,
       date_from: from,
       date_to: to,
       page,
@@ -99,7 +104,7 @@ export function SourceLibrary(props: {
   const pages = sources.data
     ? Math.max(1, Math.ceil(sources.data.total / sources.data.page_size))
     : 1;
-  const filtered = Boolean(q || sourceClass || platform || status || from || to);
+  const filtered = Boolean(q || sourceClass || platform || status || category || from || to);
   const opened = items.find((i) => i.id === open);
   const waiting = props.summary?.unclassified ?? 0;
 
@@ -120,7 +125,7 @@ export function SourceLibrary(props: {
           />
         </div>
       ) : null}
-      <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
         <Field label="Search">
           {(id) => (
             <Input
@@ -138,6 +143,16 @@ export function SourceLibrary(props: {
           value={sourceClass}
           onChange={set(setClass)}
           options={[{ value: "unclassified", label: "Not classified" }, ...CLASS_OPTIONS]}
+        />
+        <Choice
+          label="Category"
+          empty={ALL}
+          value={category}
+          onChange={set(setCategory)}
+          options={[
+            { value: NO_CATEGORY, label: "No category" },
+            ...(categories.data?.categories ?? []).map((c) => ({ value: c.id, label: c.name })),
+          ]}
         />
         <Choice
           label="Platform"
@@ -310,6 +325,14 @@ export function SourceCard(props: {
             <Badge variant={item.source_class === "unknown" ? "outline" : "secondary"}>
               {CLASS_LABELS[item.source_class]}
             </Badge>
+            {item.category ? (
+              <Badge variant="outline">
+                {item.category.name}
+                {item.category_origin === "ai" ? " · AI" : ""}
+              </Badge>
+            ) : item.category_ai_state === "pending" ? (
+              <Badge variant="outline">AI choosing…</Badge>
+            ) : null}
             {item.problem ? <Badge variant="destructive">No preview</Badge> : null}
           </div>
         </div>

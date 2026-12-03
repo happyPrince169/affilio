@@ -64,7 +64,13 @@ const douyin = https.createServer(
               id,
               i,
             ) => `<div class="slide" data-e2e-vid="${id}"${i ? "" : ' data-e2e="feed-active-video"'}>
-              <span data-e2e="video-author-title">@feedcreator${Number(id.slice(-5))}</span>
+              <a href="//www.douyin.com/user/MS4wLjABAAAAfeed${id.slice(-5)}_0123456789">
+                <span data-e2e="video-author-title">@feedcreator${Number(id.slice(-5))}</span>
+              </a>
+              <span>· 5月3日</span>
+              <span data-e2e="video-player-digg">13.9万</span>
+              <span data-e2e="feed-comment-icon">613</span>
+              <span>合集 · 训练 | 更新至第92集</span>
               <div data-e2e="video-desc">Feed video ${Number(id.slice(-5))} #tag</div>
               <video muted width="360" height="480" src="https://v.douyinvod.com/file/${id}.mp4"></video>
             </div>`,
@@ -100,7 +106,7 @@ const server = {
   creates: 0,
   signedOut: false,
   dropChunks: 0, // connections cut on the next chunk requests
-  loseComplete: 0, // complete is done, the answer is cut (this many times)
+  loseComplete: false, // complete is done, every answer to it is cut while this is on
   completeDelay: 1200,
 };
 const body = (request) =>
@@ -120,6 +126,14 @@ const affilio = http.createServer(async (request, response) => {
   if (server.signedOut) return json(401, { error: { code: "authentication_required" } });
   if (path === "/auth/me") return json(200, { email: "operator@example.com" });
   if (path === "/studio/workspaces") return json(200, [{ id: "w1", name: "Reup" }]);
+  if (path === "/studio/reup/categories")
+    return json(200, {
+      categories: [
+        { id: "cat-fitness", name: "Fitness" },
+        { id: "cat-pets", name: "Pets" },
+      ],
+      ai_available: true,
+    });
   if (path === "/studio/reup/summary")
     return json(200, { can_import: true, max_file_bytes: 1 << 30 });
   if (path === "/studio/reup/douyin/check") {
@@ -139,6 +153,7 @@ const affilio = http.createServer(async (request, response) => {
       size: asked.size,
       batch_id: asked.batch_id,
       video: asked.item.source_video_id,
+      item: asked.item,
       creator: asked.item.creator_name,
       filename: asked.filename,
       sha256: asked.sha256,
@@ -181,10 +196,7 @@ const affilio = http.createServer(async (request, response) => {
         session.state = server.library.has(session.video) ? "duplicate" : "imported";
         server.library.add(session.video);
       }
-      if (server.loseComplete > 0) {
-        server.loseComplete -= 1;
-        return request.socket.destroy();
-      }
+      if (server.loseComplete) return request.socket.destroy();
     }
     return json(200, session);
   }
@@ -211,6 +223,20 @@ const step = async (name, work) => {
     console.log(`PASS  ${name} (${Date.now() - started} ms)`);
   } catch (error) {
     results.push(["FAIL", name]);
+    if (popup && !popup.isClosed())
+      console.log(
+        `      popup: note=${JSON.stringify(
+          await popup
+            .locator("#q-note")
+            .textContent()
+            .catch(() => "?"),
+        )} rows=${JSON.stringify(
+          await popup
+            .locator("#q-list .item .sub")
+            .allTextContents()
+            .catch(() => []),
+        )} server: creates=${server.creates} drop=${server.dropChunks}`,
+      );
     console.log(
       `FAIL  ${name}\n      ${String(error.stack).split("\n").slice(0, 12).join("\n      ")}`,
     );
@@ -422,12 +448,14 @@ await step(
     await page.bringToFront();
     await open(14);
     await addCurrent();
-    server.loseComplete = 2; // twice: Chrome repeats a request once when its connection is reset
+    // On for as long as it takes: Chrome may repeat a request whose connection was reset.
+    server.loseComplete = true;
     await popup.bringToFront();
     await popup.locator("#q-send").click();
     await popup.locator("#q-note").filter({ hasText: "not reachable" }).waitFor({ timeout: 60000 });
     assert.ok(server.library.has(vid(14)), "AFFILIO has it");
     assert.equal((await rowStates()).at(-1), "Queued", "not claimed without AFFILIO's answer");
+    server.loseComplete = false;
     await popup.locator("#q-send").click();
     await until("imported", async () => (await rowStates()).at(-1) === "Imported");
     assert.equal(server.creates, 14);
@@ -523,6 +551,51 @@ await step("15. in a feed that keeps one address, each swipe is its own video", 
     assert.match(session.filename, new RegExp(`^Feed video ${n} tag ${vid(n)}\\.mp4$`));
   }
 });
+
+await step(
+  "16. the category chosen on the panel and the page's details go to AFFILIO",
+  async () => {
+    await page.bringToFront();
+    await page.goto(`https://www.douyin.com/search/abc?feed=41,42&modal_id=${vid(41)}`);
+    await page.locator("#badge").filter({ hasText: "New" }).waitFor();
+    const category = page.locator("#category");
+    await until("choices", async () => (await category.locator("option").count()) === 4);
+    assert.deepEqual(await category.locator("option").allTextContents(), [
+      "None",
+      "AI chooses",
+      "Fitness",
+      "Pets",
+    ]);
+    await category.selectOption("cat-fitness");
+    await addCurrent();
+    await page.evaluate(() => window.swipe(1));
+    await page.locator("#badge").filter({ hasText: "New" }).waitFor();
+    await category.selectOption("ai");
+    await page.locator("#send").click();
+    await page.locator("#badge").filter({ hasText: "Imported" }).waitFor({ timeout: 60000 });
+
+    await popup.close();
+    await openPopup(); // the popup shows the same choice, and the entry's category
+    assert.equal(await popup.locator("#category").inputValue(), "ai");
+    const queued = (await rows().allTextContents()).find((text) => text.includes("Feed video 41"));
+    assert.match(queued, /Fitness/);
+    await popup.locator("#q-send").click();
+    await until("imported", async () => (await rowStates()).at(-1) === "Imported");
+
+    const sent = (n) => [...server.sessions.values()].find((s) => s.video === vid(n)).item;
+    assert.equal(sent(41).category_id, "cat-fitness");
+    assert.equal(sent(41).category_ai, undefined);
+    assert.equal(sent(41).creator_id, "MS4wLjABAAAAfeed00041_0123456789");
+    assert.deepEqual(sent(41).details.hashtags, ["tag"]);
+    assert.deepEqual(sent(41).details.stats, { likes: 139000, comments: 613 });
+    assert.deepEqual(sent(41).details.collection, { name: "训练" });
+    assert.equal(sent(41).details.read_from, "screen");
+    assert.match(sent(41).details.posted_at, /^20\d\d-05-02T16:00:00/);
+    assert.equal(sent(42).category_ai, true);
+    assert.equal(sent(42).category_id, undefined);
+    assert.equal(sent(42).creator_id, "MS4wLjABAAAAfeed00042_0123456789");
+  },
+);
 
 if (LARGE_MB) {
   await step(

@@ -11,6 +11,10 @@ popup's Queue Manager sends the whole queue with **Send all to AFFILIO** (or sav
 **Download all**). One click per video; nothing is opened or listed automatically. See
 `docs/milestones/R1C-douyin-batch-queue.md` and ADR 0019 (amendment 0.4).
 
+Since 0.5, a **Category** choice (None, AI chooses, or one of AFFILIO's product categories) goes
+with every video sent or queued, together with what the page says about it (hashtags, posting
+date, creator id, collection, counters). See `docs/milestones/R1D-source-categories.md`.
+
 - Load: `chrome://extensions` → Developer mode → Load unpacked → this folder. Fixed extension ID
   `kdpklcfnaljiakddjnmkeijldjfadcib`.
 - Setup: the options page asks Chrome to let the extension reach the AFFILIO address. AFFILIO must

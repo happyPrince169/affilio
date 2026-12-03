@@ -8,6 +8,7 @@ import type {
   StudioProjectStatus,
   UploadSession,
   UsageContext,
+  ReupCategoryOptions,
   ReupImport,
   ReupImportCreate,
   ReupImportState,
@@ -40,6 +41,8 @@ export interface SourceQuery {
   source_class?: string;
   status?: string;
   unclassified?: boolean;
+  category_id?: string;
+  uncategorized?: boolean;
   date_from?: string;
   date_to?: string;
   page?: number;
@@ -141,6 +144,12 @@ export const reupQueries = {
       queryKey: key("final", finalId),
       queryFn: () => apiFetch<ReupFinalUsage>(`${BASE}/finals/${finalId}`),
       staleTime: 0,
+    }),
+  categories: () =>
+    queryOptions({
+      queryKey: key("categories"),
+      queryFn: () => apiFetch<ReupCategoryOptions>(`${BASE}/categories`),
+      staleTime: 60_000,
     }),
   platforms: (workspace_id: string) =>
     queryOptions({

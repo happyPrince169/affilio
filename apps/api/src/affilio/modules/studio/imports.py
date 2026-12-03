@@ -123,6 +123,10 @@ def create(
         raise UploadInvalidFileError(
             "The file is too large", details={"max_bytes": limits.max_file_bytes}
         )
+    if body.item.category_id is not None:
+        reup.product_category(session, actor.organization_id, body.item.category_id)
+    if body.item.category_ai and not reup.ai_available(settings):
+        raise reup.StudioError("AI categorising is not set up on this server")
     _refuse_known_video(session, workspace.id, body.item)
     _drop_partials(session, actor, identity.user.id, workspace.id, body, staging)
     uploads.check_quotas(

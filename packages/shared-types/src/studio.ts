@@ -349,6 +349,35 @@ export const SOURCE_CLASSES = [
 export type SourceClass = (typeof SOURCE_CLASSES)[number];
 export type UsageContext = "organic_social" | "paid_ads" | "client_delivery" | "other";
 
+/** What the platform's page said about a video when it was imported (R1D). Never refreshed. */
+export interface ReupSourceDetails {
+  description?: string | null;
+  hashtags?: string[];
+  posted_at?: string | null;
+  collection?: { name: string; episode?: number | null; total?: number | null } | null;
+  music_title?: string | null;
+  music_author?: string | null;
+  ai_generated?: boolean | null;
+  stats?: {
+    likes?: number | null;
+    comments?: number | null;
+    favorites?: number | null;
+    shares?: number | null;
+  } | null;
+  read_from?: "page_data" | "screen" | null;
+}
+
+export interface ReupCategory {
+  id: string;
+  name: string;
+}
+
+/** The product categories a source can be filed under, and whether AI can choose one. */
+export interface ReupCategoryOptions {
+  categories: ReupCategory[];
+  ai_available: boolean;
+}
+
 export interface ReupSource {
   id: string;
   media_asset_id: string;
@@ -373,6 +402,10 @@ export interface ReupSource {
   created_at: string;
   thumbnail_url: string | null;
   preview_url: string;
+  category: ReupCategory | null;
+  category_origin: "import" | "ai" | "operator" | null;
+  category_ai_state: "pending" | "failed" | null;
+  details: ReupSourceDetails | null;
 }
 
 export interface ReupImportItem {
@@ -383,6 +416,10 @@ export interface ReupImportItem {
   creator_id?: string | null;
   creator_name?: string | null;
   acquired_on?: string | null;
+  /** Either a product category, or `category_ai` to let AI choose; never both. */
+  category_id?: string | null;
+  category_ai?: boolean;
+  details?: ReupSourceDetails | null;
 }
 
 export interface ReupImportCreate {

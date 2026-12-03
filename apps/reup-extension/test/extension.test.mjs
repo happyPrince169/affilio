@@ -92,7 +92,11 @@ test("permissions stay as decided (R1B, and 0.4 for the queue)", () => {
   // AFFILIO's own address is asked for at setup, one origin, by the operator.
   assert.deepEqual(manifest.optional_host_permissions, ["http://*/*", "https://*/*"]);
   assert.deepEqual(manifest.content_scripts, [
-    { matches: ["https://www.douyin.com/*"], js: ["panel.js"], run_at: "document_start" },
+    {
+      matches: ["https://www.douyin.com/*"],
+      js: ["details.js", "panel.js"],
+      run_at: "document_start",
+    },
   ]);
   for (const key of [
     "externally_connectable",
@@ -104,6 +108,7 @@ test("permissions stay as decided (R1B, and 0.4 for the queue)", () => {
   assert.match(manifest.key, /^MII[A-Za-z0-9+/=]+$/); // a fixed id, so AFFILIO can trust it
   const code = [
     "background.js",
+    "details.js",
     "douyin.js",
     "importer.js",
     "options.js",

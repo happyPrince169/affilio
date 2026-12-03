@@ -111,7 +111,7 @@
    * After Douyin switches video without reloading, it still describes the first one: then the id
    * does not match and it is not used.
    */
-  function renderData(id) {
+  function pageNode(id) {
     const element = document.getElementById("RENDER_DATA");
     if (!id || !element?.textContent) return null;
     let data;
@@ -130,6 +130,11 @@
       for (const value of Object.values(node)) walk(value, depth + 1);
     };
     walk(data, 0);
+    return found;
+  }
+
+  function renderData(id) {
+    const found = pageNode(id);
     if (!found) return null;
     const urls = (found.video.playAddr ?? [])
       .map((entry) => (typeof entry === "string" ? entry : entry?.src))
@@ -142,6 +147,41 @@
       title: typeof found.desc === "string" ? found.desc : null,
       creator: found.authorInfo?.nickname ?? found.author?.nickname ?? null,
     };
+  }
+
+  // What the page says about the video (0.5, `details.js`): from the page's own data when it
+  // describes this video, otherwise from what is written in the slide on screen.
+  const COUNTERS = {
+    likes: "[data-e2e='video-player-digg']",
+    comments: "[data-e2e='feed-comment-icon']",
+    favorites: "[data-e2e='video-player-collect']",
+    shares: "[data-e2e='video-player-share']",
+  };
+  function readFacts(id, slide, description) {
+    const reader = globalThis.__affilioReupDetails;
+    if (!reader) return { creatorId: null, details: null };
+    try {
+      const within = slide ?? document;
+      const slideText = (slide ?? document.body)?.innerText?.slice(0, 6000) ?? "";
+      const node = pageNode(id);
+      if (node) {
+        const facts = reader.fromPageData(node);
+        if (facts.details && slideText.includes(reader.AI_STATEMENT))
+          facts.details.ai_generated = true;
+        return facts;
+      }
+      const counts = {};
+      for (const [name, selector] of Object.entries(COUNTERS))
+        counts[name] = within.querySelector(selector)?.textContent?.trim() ?? null;
+      return reader.fromScreen({
+        description,
+        slideText,
+        counts,
+        authorHref: within.querySelector("a[href*='/user/MS4w']")?.getAttribute("href"),
+      });
+    } catch {
+      return { creatorId: null, details: null }; // never in the way of the video itself
+    }
   }
 
   const sourcesOf = (video) => [
@@ -211,8 +251,10 @@
       );
     }
     const described = renderData(id);
+    const facts = readFacts(id, slide, onScreen);
     if (described?.urls.length) {
       return {
+        ...facts,
         urls: described.urls,
         size: described.size,
         streamed: false,
@@ -226,6 +268,7 @@
     // Audio in its own file means video-only pieces: not one file, so not taken.
     if (network && !network.separateAudio) urls = network.urls;
     return {
+      ...facts,
       urls,
       streamed: streamed && !urls.length,
       title: pageTitle,
@@ -278,6 +321,10 @@
         cursor: pointer; background: #44403c; color: inherit; }
       button.main { background: #f97316; color: #1c1917; font-weight: 600; flex: 1; }
       button:disabled { opacity: .5; cursor: default; }
+      .pick { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 11px;
+        color: #a8a29e; }
+      select { flex: 1; min-width: 0; font: inherit; font-size: 12px; color: #f5f5f4;
+        background: #292524; border: 1px solid #44403c; border-radius: 8px; padding: 4px 6px; }
       .bar { height: 4px; background: #44403c; border-radius: 4px; margin-top: 8px; overflow: hidden; }
       .bar div { height: 100%; width: 0; background: #f97316; transition: width .2s; }
       .x { background: none; padding: 0 4px; color: #a8a29e; }
@@ -296,6 +343,9 @@
       <div class="row">
         <button id="queue" title="Keep this video and send it later with the others">Add to queue</button>
       </div>
+      <label class="pick" id="pick" hidden>Category
+        <select id="category" title="Filed under this category in AFFILIO when sent or queued"></select>
+      </label>
     </div>
     <div class="box mini" id="mini" hidden>AFFILIO Reup</div>`;
   const $ = (id) => root.getElementById(id);
@@ -393,7 +443,42 @@
     );
   }
 
+  // The category new videos are filed under: one choice, kept, shared with the popup.
+  let chosenCategory = "";
+  function showCategories(m) {
+    const select = $("category");
+    const options = [
+      ["", "None"],
+      ...(m.ai_available ? [["ai", "AI chooses"]] : []),
+      ...(m.categories ?? []).map((c) => [c.id, c.name]),
+    ];
+    select.replaceChildren(
+      ...options.map(([value, label]) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        return option;
+      }),
+    );
+    $("pick").hidden = options.length < 2;
+    select.value = options.some(([value]) => value === chosenCategory) ? chosenCategory : "";
+  }
+  chrome.storage.sync.get("category").then(({ category }) => {
+    chosenCategory = category ?? "";
+    $("category").value = chosenCategory;
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "sync" || !changes.category) return;
+    chosenCategory = changes.category.newValue ?? "";
+    $("category").value = chosenCategory;
+  });
+  $("category").addEventListener("change", () => {
+    chosenCategory = $("category").value;
+    void chrome.storage.sync.set({ category: chosenCategory });
+  });
+
   function onMessage(m) {
+    if (m.type === "categories") return showCategories(m);
     if (m.type === "queue") return onQueue(m);
     if (m.type === "progress") {
       const pct = m.total ? Math.round((m.done / m.total) * 100) : null;
@@ -485,7 +570,13 @@
 
   // Douyin changes videos without reloading: follow the address and the video on screen.
   let seen = "";
+  let asked = 0;
   setInterval(() => {
+    // The category list, now and again (AFFILIO may be reached, or changed, later).
+    if (Date.now() - asked > 60000) {
+      asked = Date.now();
+      connect().postMessage({ type: "categories" });
+    }
     const now = `${location.href} ${pageVideoId() ?? ""}`;
     if (now === seen || busy) return;
     seen = now;

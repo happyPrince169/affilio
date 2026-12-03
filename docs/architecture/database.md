@@ -650,3 +650,20 @@ studio_project_uploads   project_id, upload_id CASCADE (media_uploads), workspac
 ```
 
 The downgrade drops both tables and the kind; uploads, lineage and files stay.
+
+## Reup source categories (migration `0034_source_categories`)
+
+R1D (`docs/milestones/R1D-source-categories.md`). Additive: four nullable columns.
+
+```
+studio_assets  + category_id → content_categories (a product-category value; RESTRICT, and
+                 registered with taxonomy so a category in use cannot be deleted)
+               + category_origin import|ai|operator      -- who chose it
+               + category_ai_state pending|failed        -- AI asked and not finished; else NULL
+               + source_details JSONB                    -- what the platform's page said at import
+               INDEX (category_id)
+```
+
+A source's category lives on the source, not in `media_content_categories`: sources are never
+routed or published, so they stay out of the classification that distribution reads. The
+downgrade drops the four columns; sources, files, lineage and the category tree stay.

@@ -10,6 +10,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from affilio.core.enums import (
+    CategoryAiState,
+    CategoryOrigin,
     ClassificationOrigin,
     LineageMethod,
     SourceClass,
@@ -635,6 +637,50 @@ SourceUrl = Annotated[str, StringConstraints(pattern=r"^https?://", max_length=2
 VideoId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 
 
+class SourceStats(Body):
+    """Counters as the platform showed them when the video was imported."""
+
+    likes: int | None = Field(default=None, ge=0)
+    comments: int | None = Field(default=None, ge=0)
+    favorites: int | None = Field(default=None, ge=0)
+    shares: int | None = Field(default=None, ge=0)
+
+
+class SourceCollection(Body):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    episode: int | None = Field(default=None, ge=0, le=100_000)
+    total: int | None = Field(default=None, ge=0, le=100_000)
+
+
+class SourceDetails(Body):
+    """What the platform's page said about a video when it was imported. Read once by the
+    operator's browser; never refreshed, and never proof of anything."""
+
+    description: Annotated[str, StringConstraints(max_length=4000)] | None = None
+    hashtags: list[Annotated[str, StringConstraints(min_length=1, max_length=100)]] = Field(
+        default_factory=list, max_length=30
+    )
+    posted_at: datetime | None = None
+    collection: SourceCollection | None = None
+    music_title: Annotated[str, StringConstraints(max_length=300)] | None = None
+    music_author: Annotated[str, StringConstraints(max_length=255)] | None = None
+    ai_generated: bool | None = None
+    stats: SourceStats | None = None
+    read_from: Literal["page_data", "screen"] | None = None
+
+
+class CategoryChoice(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+class CategoryOptions(BaseModel):
+    """The product categories a source can be filed under, and whether AI can choose."""
+
+    categories: list[CategoryChoice]
+    ai_available: bool
+
+
 class SourceRegistration(BaseModel):
     """What a trusted import knows about one file (no HTTP route yet: R0B)."""
 
@@ -655,6 +701,9 @@ class SourceRegistration(BaseModel):
     acquired_on: date | None = None
     import_batch: Annotated[str, StringConstraints(max_length=128)] | None = None
     sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] | None = None
+    category_id: uuid.UUID | None = None
+    category_ai: bool = False
+    details: SourceDetails | None = None
 
 
 class SourceClassify(Body):
@@ -685,6 +734,10 @@ class SourceResponse(BaseModel):
     created_at: datetime
     thumbnail_url: str | None
     preview_url: str
+    category: CategoryChoice | None = None
+    category_origin: CategoryOrigin | None = None
+    category_ai_state: CategoryAiState | None = None
+    details: SourceDetails | None = None
 
 
 class SourcePage(BaseModel):
@@ -722,6 +775,9 @@ class SourceUpdate(Body):
     creator_id: Annotated[str, StringConstraints(max_length=128)] | None = None
     creator_name: Annotated[str, StringConstraints(max_length=255)] | None = None
     acquired_on: date | None = None
+    # `null` takes the category away; `category_ai` asks AI to choose one.
+    category_id: uuid.UUID | None = None
+    category_ai: Literal[True] | None = None
 
 
 MANIFEST = "affilio.reup.manifest/1"
@@ -741,6 +797,16 @@ class ManifestItem(BaseModel):
     creator_id: Annotated[str, StringConstraints(max_length=128)] | None = None
     creator_name: Annotated[str, StringConstraints(max_length=255)] | None = None
     acquired_on: date | None = None
+    # R1D. Either a product category, or AI is asked to choose one; never both.
+    category_id: uuid.UUID | None = None
+    category_ai: bool = False
+    details: SourceDetails | None = None
+
+    @model_validator(mode="after")
+    def _one_way_to_a_category(self) -> ManifestItem:
+        if self.category_id is not None and self.category_ai:
+            raise ValueError("Choose a category or let AI choose, not both")
+        return self
 
 
 class ImportCreate(Body):

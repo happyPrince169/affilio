@@ -39,7 +39,16 @@ export function FinalUploadDialog(props: {
   const options = useQuery(uploadQueries.options());
   const [files, setFiles] = useState<File[]>([]);
   const [picked, setPicked] = useState(() => new Set(props.sources.map((s) => s.id)));
-  const [chosen, setChosen] = useState<Partial<Taxonomy>>(remembered);
+  // The category most of the project's sources were filed under comes first (R1D); what was
+  // chosen last time is used only when the sources say nothing.
+  const [chosen, setChosen] = useState<Partial<Taxonomy>>(() => {
+    const counts = new Map<string, number>();
+    for (const source of props.sources)
+      if (source.category)
+        counts.set(source.category.id, (counts.get(source.category.id) ?? 0) + 1);
+    const [top] = [...counts].sort((a, b) => b[1] - a[1]);
+    return { ...remembered(), ...(top ? { product_category_id: top[0] } : {}) };
+  });
   if (options.isPending) return <p className="text-sm text-muted-foreground">Loading…</p>;
   if (options.isError) return <p className="text-sm text-destructive">{options.error.message}</p>;
   const o = options.data;

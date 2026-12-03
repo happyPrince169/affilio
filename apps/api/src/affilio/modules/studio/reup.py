@@ -18,6 +18,10 @@ from sqlalchemy.orm import Session, selectinload
 from affilio.core.audit import record_audit
 from affilio.core.config import Settings
 from affilio.core.enums import (
+    CategoryAiState,
+    CategoryFacet,
+    CategoryOrigin,
+    CategoryStatus,
     ClassificationOrigin,
     MediaAssetKind,
     SourceClass,
@@ -39,6 +43,8 @@ from affilio.modules.media.roots import MediaRootRegistry, normalize_relative_pa
 from affilio.modules.studio import schemas as s
 from affilio.modules.studio.models import StudioAsset
 from affilio.modules.studio.service import StudioConflictError, StudioError, _get
+from affilio.modules.taxonomy import service as taxonomy_service
+from affilio.modules.taxonomy.models import ContentCategory
 
 BULK = 500
 FILE_SUFFIX = re.compile(r"\.(mp4|mov|m4v|mkv|webm|avi)$", re.IGNORECASE)
@@ -49,6 +55,34 @@ class DuplicateSourceError(StudioConflictError):
 
 
 # -------------------------------------------------------------------------- sources
+
+
+# ------------------------------------------------------------------- categories (R1D)
+
+
+def product_category(
+    session: Session, organization_id: uuid.UUID, category_id: uuid.UUID
+) -> ContentCategory:
+    """An active product category of this organization: what a source can be filed under."""
+    category = taxonomy_service.get_category(session, organization_id, category_id)
+    if (
+        category.facet != CategoryFacet.PRODUCT_CATEGORY
+        or category.parent_id is None
+        or category.status != CategoryStatus.ACTIVE
+    ):
+        raise StudioError("Choose an active product category")
+    return category
+
+
+def category_choices(session: Session, organization_id: uuid.UUID) -> list[ContentCategory]:
+    tree = taxonomy_service.load_tree(session, organization_id)
+    return sorted(
+        tree.facet_values(CategoryFacet.PRODUCT_CATEGORY), key=lambda c: (c.name.lower(), c.id)
+    )
+
+
+def ai_available(settings: Settings) -> bool:
+    return settings.anthropic_api_key is not None
 
 
 def register_source(
@@ -155,6 +189,13 @@ def _register(
             details={"studio_asset_id": str(twin.id)},
         )
     stated = body.source_class != SourceClass.UNKNOWN
+    category = None
+    if body.category_id is not None:
+        # Checked when the import began; a category archived since then is simply not applied.
+        try:
+            category = product_category(session, actor.organization_id, body.category_id)
+        except AppError:
+            category = None
     row = StudioAsset(
         organization_id=actor.organization_id,
         workspace_id=workspace_id,
@@ -177,6 +218,14 @@ def _register(
         classified_at=datetime.now(UTC) if stated else None,
         classified_by_user_id=actor.user_id if stated else None,
         classification_origin=ClassificationOrigin.IMPORT if stated else None,
+        category_id=category.id if category else None,
+        category_origin=CategoryOrigin.IMPORT if category else None,
+        category_ai_state=(
+            CategoryAiState.PENDING if body.category_ai and category is None else None
+        ),
+        source_details=(
+            body.details.model_dump(mode="json", exclude_none=True) if body.details else None
+        ),
     )
     session.add(row)
     session.flush()
@@ -261,10 +310,32 @@ def classify_many(
 
 
 def update_source(
-    session: Session, actor: Actor, studio_asset_id: uuid.UUID, body: s.SourceUpdate, *, identity
+    session: Session,
+    actor: Actor,
+    studio_asset_id: uuid.UUID,
+    body: s.SourceUpdate,
+    *,
+    identity,
+    ai: bool = False,
 ) -> StudioAsset:
     row = get_source(session, actor, studio_asset_id)
-    changed = body.model_dump(exclude_unset=True, exclude={"source_class", "title"})
+    changed = body.model_dump(
+        exclude_unset=True, exclude={"source_class", "title", "category_id", "category_ai"}
+    )
+    filed: list[str] = []
+    if "category_id" in body.model_fields_set:
+        if body.category_id is None:
+            row.category_id, row.category_origin = None, None
+        else:
+            category = product_category(session, actor.organization_id, body.category_id)
+            row.category_id, row.category_origin = category.id, CategoryOrigin.OPERATOR
+        row.category_ai_state = None
+        filed.append("category_id")
+    elif body.category_ai:
+        if not ai:
+            raise StudioError("AI categorising is not set up on this server")
+        row.category_ai_state = CategoryAiState.PENDING
+        filed.append("category_ai")
     if changed.get("source_platform", "x") is None:
         raise StudioError("A source needs a platform")
     for name, value in changed.items():
@@ -277,7 +348,7 @@ def update_source(
     except IntegrityError:
         session.expire_all()
         raise DuplicateSourceError("Another source in this workspace has this video ID") from None
-    if changed or body.title:
+    if changed or body.title or filed:
         record_audit(
             session,
             organization_id=actor.organization_id,
@@ -285,7 +356,7 @@ def update_source(
             action="reup.source_updated",
             entity_type="studio_asset",
             entity_id=row.id,
-            data={"fields": sorted([*changed, *(["title"] if body.title else [])])},
+            data={"fields": sorted([*changed, *filed, *(["title"] if body.title else [])])},
         )
     if body.source_class is not None:
         classify(session, actor, row.id, body.source_class, identity=identity)
@@ -301,6 +372,8 @@ class SourceFilters:
     status: StudioProcessingStatus | None = None
     unclassified: bool = False
     batch: str | None = None
+    category_id: uuid.UUID | None = None
+    uncategorized: bool = False
     date_from: date | None = None
     date_to: date | None = None
     page: int = 1
@@ -339,13 +412,20 @@ def list_sources(session: Session, actor: Actor, f: SourceFilters) -> tuple[list
         stmt = stmt.where(StudioAsset.classified_at.is_(None))
     if f.batch:
         stmt = stmt.where(StudioAsset.import_batch == f.batch)
+    if f.category_id:
+        stmt = stmt.where(StudioAsset.category_id == f.category_id)
+    if f.uncategorized:
+        stmt = stmt.where(StudioAsset.category_id.is_(None))
     if f.date_from:
         stmt = stmt.where(StudioAsset.acquired_on >= f.date_from)
     if f.date_to:
         stmt = stmt.where(StudioAsset.acquired_on <= f.date_to)
     total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = session.scalars(
-        stmt.options(selectinload(StudioAsset.media_asset).selectinload(MediaAsset.variants))
+        stmt.options(
+            selectinload(StudioAsset.media_asset).selectinload(MediaAsset.variants),
+            selectinload(StudioAsset.category),
+        )
         .order_by(StudioAsset.created_at.desc(), StudioAsset.id)
         .offset((f.page - 1) * f.page_size)
         .limit(f.page_size)
@@ -400,7 +480,22 @@ def source_response(row: StudioAsset, *, prefix: str = "/api/v1/studio") -> s.So
             else None
         ),
         preview_url=f"{prefix}/assets/{row.id}/preview",
+        category=(
+            s.CategoryChoice(id=row.category.id, name=row.category.name) if row.category else None
+        ),
+        category_origin=row.category_origin,
+        category_ai_state=row.category_ai_state,
+        details=_details(row.source_details),
     )
+
+
+def _details(stored: dict | None) -> s.SourceDetails | None:
+    if not stored:
+        return None
+    try:
+        return s.SourceDetails.model_validate(stored)
+    except ValueError:
+        return None  # written by a newer version than this one: not shown rather than wrong
 
 
 # --------------------------------------------------------------------------- finals

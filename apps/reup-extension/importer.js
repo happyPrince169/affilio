@@ -55,6 +55,47 @@ export async function workspaceOf(api, wanted) {
   return list.find((w) => w.id === wanted) ?? list[0];
 }
 
+/**
+ * The product categories of this AFFILIO and whether AI can choose (R1D). `null` for an AFFILIO
+ * that does not know categories yet: nothing new is sent to it then.
+ */
+export async function categoryOptions(api) {
+  try {
+    const options = await api("/studio/reup/categories");
+    return {
+      categories: Array.isArray(options?.categories) ? options.categories : [],
+      ai_available: Boolean(options?.ai_available),
+    };
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+}
+
+/**
+ * What AFFILIO is told about one Douyin video. The category is the operator's choice when the
+ * video was sent or queued: "" (none), "ai" (AFFILIO's AI chooses) or a category id. A choice
+ * AFFILIO no longer offers is left out, never guessed.
+ */
+export function importItem(video, { choice = "", options = null } = {}) {
+  const item = {
+    source_platform: "douyin",
+    source_url: video.url,
+    source_video_id: video.id,
+    creator_name: video.creator || null,
+    source_class: "third_party",
+  };
+  if (video.creatorId) item.creator_id = video.creatorId;
+  if (!options) return item;
+  if (video.details) item.details = video.details;
+  if (choice === "ai") {
+    if (options.ai_available) item.category_ai = true;
+  } else if (choice && options.categories.some((c) => c.id === choice)) {
+    item.category_id = choice;
+  }
+  return item;
+}
+
 /** new | in_library | unsupported | … for one canonical video link. */
 export async function videoState(api, workspaceId, url) {
   const [link] = await api("/studio/reup/douyin/check", {

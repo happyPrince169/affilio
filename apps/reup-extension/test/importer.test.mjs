@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  categoryOptions,
   createApi,
   DOUYIN_REFUSED,
   fetchMedia,
   fileName,
+  importItem,
   settle,
   sha256Hex,
   StepError,
@@ -206,4 +208,29 @@ test("file names", () => {
   assert.equal(fileName("../../etc/passwd", "77"), ".. .. etc passwd 77.mp4");
   assert.equal(fileName("", "77"), "77.mp4");
   assert.equal(fileName("x".repeat(300), "77").length, 80 + 1 + 6);
+});
+
+test("categories: asked from AFFILIO; an older AFFILIO simply has none", async () => {
+  const options = { categories: [{ id: "c1", name: "Fitness" }], ai_available: true };
+  assert.deepEqual(await categoryOptions(async () => options), options);
+  assert.deepEqual(await categoryOptions(async () => ({})), {
+    categories: [],
+    ai_available: false,
+  });
+  const missing = async () => {
+    throw new StepError("failed", "Not Found", { status: 404 });
+  };
+  assert.equal(await categoryOptions(missing), null);
+  await assert.rejects(
+    categoryOptions(async () => {
+      throw new StepError("affilio_login", "Sign in");
+    }),
+    (e) => e.kind === "affilio_login",
+  );
+  const video = { id: "1", url: "https://www.douyin.com/video/1", creator: "x", details: { a: 1 } };
+  assert.equal(importItem(video, { choice: "c1", options }).category_id, "c1");
+  assert.equal(importItem(video, { choice: "ai", options }).category_ai, true);
+  assert.equal(importItem(video, { choice: "", options }).category_id, undefined);
+  assert.deepEqual(importItem(video, { choice: "c1", options }).details, { a: 1 });
+  assert.equal(importItem(video, { choice: "c1", options: null }).details, undefined);
 });

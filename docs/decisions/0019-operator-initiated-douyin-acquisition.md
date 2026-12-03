@@ -96,3 +96,21 @@ Extends amendment R1B. Nothing in it is withdrawn.
    decided by AFFILIO (video id before upload, content at registration).
 6. **Still excluded:** profile crawling, opening links in sequence, Douyin API calls, CAPTCHA
    or anti-bot bypass, Douyin cookies. Each would need its own decision.
+
+## Amendment 0.5: category and page details at import (product owner request, 2026-12-03)
+
+Extends amendments R1B and 0.4.
+
+1. **A category at import.** The extension shows AFFILIO's own product categories and sends the
+   operator's choice with the video; "AI chooses" hands the choice to AFFILIO's AI. The
+   extension holds no category list of its own and no AI.
+2. **What the page says about the video is kept with the source**: description, hashtags,
+   posting date, the creator's id, collection, sound, the like/comment/favourite/share counters
+   and the creator's "AI-generated" statement. Read once, when the operator sends or queues the
+   video, from the page already open in their browser: the page's own data about the video it
+   was opened with, or what is written in the slide on screen. No request to Douyin is made for
+   it, the page's network traffic is not intercepted, and nothing is refreshed later.
+3. **Not collected:** comments, other videos of the creator, follower lists, anything behind a
+   request the operator's browser did not make itself.
+4. **The details are a note, not evidence.** They do not replace lineage or usage confirmation
+   (R0A–R0C) and say nothing about the right to use a video.

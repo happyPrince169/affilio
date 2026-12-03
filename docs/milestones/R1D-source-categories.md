@@ -1,0 +1,88 @@
+# R1D: categories and page details for Reup sources (AFFILIO + extension 0.5)
+
+Status: **implemented locally on `reup-extension-batch-04`; not merged, not deployed. Needs
+migration `0034` on the NAS and extension 0.5 in the operator's Chrome.** Decision: ADR 0019,
+amendment 0.5.
+
+## What changes for the operator
+
+- **In the extension:** a **Category** choice on the Douyin panel and in the popup: None, **AI
+  chooses** (when AFFILIO has AI set up), or one of AFFILIO's product categories. The choice is
+  kept for the next videos and applies to Send to AFFILIO and to Add to queue. A queued video
+  keeps the choice it was added with.
+- **In the Library:** each video shows its category ("Fitness", "Fitness · AI", "AI choosing…"),
+  the list can be filtered by category or "No category", and the video's card can change it or
+  ask AI.
+- **On the video's card:** what Douyin's page said at import: description, hashtags, posting
+  date, collection, sound, counters, and the creator's "AI-generated" statement.
+- **Uploading a project's final video:** the product category most of the project's sources were
+  filed under is offered first. The editor can still change it.
+
+## Decisions (the owner accepted the proposals of 2026-12-03)
+
+1. The categories are the existing **product category** values, the ones distribution uses.
+2. **AI files the video itself** and the result is marked "AI", so it can be found and corrected.
+   One Claude call per video, with the title, the page details and one frame.
+3. A source's category is **offered** for the final video, not copied silently.
+
+## How it works
+
+| Part | Does |
+|------|------|
+| Migration `0034_source_categories` | four nullable columns on `studio_assets` (`database.md`) |
+| `studio/reup.py` | validates the category (an active product-category value of the organization), stores it with its origin, stores the details, filters the library, lets an operator change it or ask AI |
+| `studio/categorize.py` | AI categorising. The worker takes one waiting source after its thumbnail exists (or after 5 minutes without one), asks Claude to pick a number from the organization's list or "none", and files the source. Nothing is held open during the call; if a person chose meanwhile, their choice stands. A failure is shown ("AI could not choose"), never retried on its own |
+| `GET /studio/reup/categories` | the choices and whether AI is available (an `ANTHROPIC_API_KEY` is set) |
+| Import item (`ManifestItem`) | `category_id` or `category_ai` (never both), and `details` |
+| Extension `details.js` | reads the page (below) |
+| Extension `importer.js` | asks AFFILIO for the choices. An AFFILIO without the route gets nothing new, so 0.5 works against a server that has not been updated |
+
+AI uses the model and key already configured for AI captions. It runs only when asked.
+
+### What is read from Douyin, and how sure it is
+
+| Detail | From the page's data (video the page was opened with) | From the screen (after swiping in a feed) |
+|--------|------|------|
+| description, hashtags | verified on a real page (2026-12-03) | description verified; hashtags are the `#…` in it |
+| creator id (`secUid`) | verified | from the creator's link in the slide: **not verified on real Douyin** |
+| posting date | verified (exact time) | from text like "5月3日": **not verified**; the day only |
+| counters | verified (exact) | button texts like "13.9万": **not verified**; rounded |
+| collection | verified (name, episode, total) | name from "合集 · …": **not verified** |
+| sound | verified (title, author) | not read |
+| "AI-generated" statement | the text "内容由AI生成" in the slide, both readings: **not verified** |
+
+Verified means: the field names were seen in the page data of one public video opened without
+login (3 page loads, read only). Everything read from the screen is best effort: when a marker is
+missing the detail is left out, and the video is imported all the same.
+
+## Tests
+
+| Kind | What | Result |
+|------|------|--------|
+| Backend (pytest, PostgreSQL) | 17 new: choices, category and details at import, invalid categories, validation, AI not set up, AI files and marks, AI "none", AI failure, a person's choice wins a race, model answers never guessed, category in use not deletable. Full suite 1039 | PASS |
+| Web (vitest) | 4 new: badge and filter, card details and saving, asking AI, final-upload prefill. Full suite 108 | PASS |
+| Extension unit (Node) | 9 new: page-data and screen readings, counters, dates, category choice in the queue, choices no longer offered, an AFFILIO from before categories. Total 40 | PASS |
+| Local browser (Chromium 151, stand-ins for Douyin and AFFILIO) | 16 steps, one new: category chosen on the panel, shown in the popup, sent with the screen details | PASS (mocked Douyin, mocked AFFILIO) |
+| Real Claude call | the categorising prompt against the real API | NOT RUN |
+| Real AFFILIO, real Douyin | | NOT RUN |
+
+## Deployment (not done)
+
+1. Sync and deploy AFFILIO: migration `0034` (additive), api, worker, web.
+2. AI needs `ANTHROPIC_API_KEY` in the NAS `.env` (the same key AI captions use). Without it the
+   "AI chooses" option is not offered.
+3. Product categories must exist (Settings → categories); with none, the choice is hidden.
+4. Reload the extension (0.5.0) and the open Douyin tabs.
+
+Order does not matter: extension 0.5 against the current NAS sends nothing new, and extension
+0.4 against the new AFFILIO keeps working.
+
+## Known limits
+
+- The counters are a snapshot at import, and from the screen they are rounded.
+- The screen reading rests on Douyin's page markers; three of them were not seen on a real page.
+- AI sees one frame and the text; it can be wrong. A wrong choice is corrected on the card.
+- A source has one category. Content type and production owner are still chosen at final upload.
+- The web import (Import videos) has no category choice yet; the card and the filter work for
+  every source.
+- A downgrade of `0034` loses the categories of sources and the collected details.
