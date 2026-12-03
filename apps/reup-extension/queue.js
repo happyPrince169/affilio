@@ -53,6 +53,7 @@ export function createQueue({
   const acquiring = new Map(); // video id → AbortController of the file being fetched
   const cancelled = new Set();
   let current = null;
+  let currentStop = null; // AbortController of the transfer in hand
   let pumping = null;
 
   const runState = async () => (await store.getMeta(RUN)) ?? { active: false, note: null };
@@ -227,6 +228,8 @@ export function createQueue({
       return "next";
     }
     current = id;
+    const stop = new AbortController();
+    currentStop = stop;
     await patch(id, { status: STATUS.TRANSFERRING, phase: entry.phase ?? "upload", error: null });
     try {
       const { api, workspace } = await connect();
@@ -274,6 +277,8 @@ export function createQueue({
         },
         {
           sleep,
+          // Cancel cuts the chunk being sent; what AFFILIO already has stays for Retry.
+          signal: stop.signal,
           onSession: (session) => void store.patch(id, { importId: session }),
           onProgress: (done, total) => {
             if (cancelled.has(id)) throw new Cancelled();
@@ -289,7 +294,11 @@ export function createQueue({
         total: blob.size,
       });
       // Only AFFILIO's own answer makes it Completed.
-      const result = await settle(api, completed.id, { sleep, limit: settleLimit });
+      const result = await settle(api, completed.id, {
+        sleep,
+        limit: settleLimit,
+        signal: stop.signal,
+      });
       if (result.state === "imported") {
         await patch(id, { status: STATUS.COMPLETED, phase: null });
       } else if (result.state === "duplicate") {
@@ -308,7 +317,7 @@ export function createQueue({
       }
       return "next";
     } catch (error) {
-      if (error instanceof Cancelled) {
+      if (error instanceof Cancelled || stop.signal.aborted) {
         cancelled.delete(id);
         await patch(id, { status: STATUS.CANCELLED, phase: null });
         return "next";
@@ -333,6 +342,7 @@ export function createQueue({
       return "next";
     } finally {
       current = null;
+      currentStop = null;
     }
   }
 
@@ -401,8 +411,10 @@ export function createQueue({
     if (acquiring.has(id)) return void acquiring.get(id).abort();
     const entry = await store.get(id);
     if (!entry) return;
-    if (current === id) cancelled.add(id);
-    else if (entry.status === STATUS.TRANSFERRING || ready(entry)) {
+    if (current === id) {
+      cancelled.add(id);
+      currentStop?.abort();
+    } else if (entry.status === STATUS.TRANSFERRING || ready(entry)) {
       await patch(id, { status: STATUS.CANCELLED, phase: null });
     }
   }

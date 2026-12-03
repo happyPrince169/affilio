@@ -604,3 +604,37 @@ test("a file still being fetched can be cancelled: nothing is kept, and it can b
   assert.equal(entry.status, STATUS.QUEUED);
   assert.equal(entry.hasFile, true);
 });
+
+test("Cancel cuts the chunk being sent at once; Retry continues the same import", async () => {
+  const { queue, server } = setup();
+  await queue.add(page(1), media(1));
+  await queue.add(page(2), media(2));
+  const api = server.api;
+  let held = 0;
+  // A slow line: the second chunk of the first video never finishes by itself.
+  server.api = (path, init = {}) => {
+    if (path.includes("/chunk") && server.chunks === 1 && !held) {
+      held += 1;
+      return new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () =>
+          reject(new StepError("cancelled", "Cancelled.")),
+        );
+        setTimeout(() => void queue.cancel(id(1)), 5);
+      });
+    }
+    return api(path, init);
+  };
+  const started = Date.now();
+  await run(queue);
+  assert.ok(Date.now() - started < 2000, "did not wait for the chunk");
+  assert.deepEqual(await statuses(queue), [STATUS.CANCELLED, STATUS.COMPLETED]);
+  const [first] = (await queue.state()).entries;
+  assert.equal(first.importId, "import-1");
+  assert.equal(first.hasFile, true);
+  assert.equal(server.sessions.get("import-1").committed_offset, CHUNK, "one chunk had arrived");
+
+  await queue.retry(id(1));
+  await queue.pump();
+  assert.deepEqual(await statuses(queue), [STATUS.COMPLETED, STATUS.COMPLETED]);
+  assert.equal(server.creates, 2, "no second import for the cancelled video");
+});

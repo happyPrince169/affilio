@@ -286,3 +286,39 @@ test("a file that stops coming is given up, with what had arrived", async () => 
     (e) => e.kind === "network" && /stopped sending the file after 0\.0 MB/.test(e.message),
   );
 });
+
+test("a request to AFFILIO that is cancelled is not mistaken for a network failure", async () => {
+  const stop = new AbortController();
+  const api = createApi("http://localhost:3100", (url, init) => {
+    assert.equal(init.signal, stop.signal);
+    return new Promise((_, reject) => {
+      init.signal.addEventListener("abort", () =>
+        reject(new DOMException("aborted", "AbortError")),
+      );
+    });
+  });
+  const pending = api("/media/uploads/u1/chunk", {
+    method: "PATCH",
+    raw: new Blob(["x"]),
+    signal: stop.signal,
+  });
+  stop.abort();
+  await assert.rejects(pending, (e) => e.kind === "cancelled");
+  // upload() does not retry it as a transient failure
+  let calls = 0;
+  const session = { id: "u1", state: "uploading", chunk_bytes: 4, committed_offset: 0 };
+  const cut = async (path) => {
+    calls += 1;
+    if (path.endsWith("/chunk")) throw new StepError("cancelled", "Cancelled.");
+    return session;
+  };
+  await assert.rejects(
+    upload(
+      cut,
+      { blob: new Blob(["abcdefgh"]), workspaceId: "w", filename: "a.mp4", item: {} },
+      { sleep: nowait },
+    ),
+    (e) => e.kind === "cancelled",
+  );
+  assert.equal(calls, 2, "create, one chunk, and no retry");
+});

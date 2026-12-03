@@ -120,6 +120,8 @@ const server = {
   creates: 0,
   signedOut: false,
   dropChunks: 0, // connections cut on the next chunk requests
+  holdChunks: false, // a slow line: chunks are not answered while this is on
+  heldClosed: 0,
   loseComplete: false, // complete is done, every answer to it is cut while this is on
   completeDelay: 1200,
 };
@@ -183,6 +185,10 @@ const affilio = http.createServer(async (request, response) => {
   }
   const chunk = path.match(/^\/media\/uploads\/([\w-]+)\/chunk$/);
   if (chunk) {
+    if (server.holdChunks) {
+      request.socket.on("close", () => (server.heldClosed += 1));
+      return undefined; // never answered: only a cancel ends it
+    }
     if (server.dropChunks > 0) {
       server.dropChunks -= 1;
       return request.socket.destroy();
@@ -678,6 +684,36 @@ await step(
     await page.locator("#retry").click();
     await page.locator("#badge").filter({ hasText: "Imported" }).waitFor({ timeout: 60000 });
     assert.equal(server.creates, creates + 1);
+  },
+);
+
+await step(
+  "20. Cancel while a queued video is being uploaded stops at once; Retry finishes it",
+  async () => {
+    // Whatever earlier steps left in the queue goes first, on a normal line.
+    await popup.bringToFront();
+    if (await popup.locator("#q-send").isEnabled()) await popup.locator("#q-send").click();
+    await until("queue drained", async () =>
+      (await rowStates()).every((state) => state === "Imported" || state === "Already in AFFILIO"),
+    );
+    await page.bringToFront();
+    await open(72, "video");
+    await addCurrent();
+    const creates = server.creates;
+    server.holdChunks = true;
+    await popup.bringToFront();
+    await popup.locator("#q-send").click();
+    const row = rows().filter({ hasText: "Video 72" });
+    await until("sending", async () => (await row.textContent()).includes("Sending"));
+    await until("the import exists", () => server.creates === creates + 1);
+    await row.getByRole("button", { name: "Cancel" }).click();
+    await until("cancelled", async () => (await row.textContent()).includes("Cancelled"), 8000);
+    await until("the request was dropped", () => server.heldClosed >= 1, 8000);
+    assert.equal(server.library.has(vid(72)), false);
+    server.holdChunks = false;
+    await row.getByRole("button", { name: "Retry" }).click();
+    await until("imported", async () => (await row.textContent()).includes("Imported"));
+    assert.equal(server.creates, creates + 1, "the same import was continued");
   },
 );
 

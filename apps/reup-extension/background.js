@@ -120,6 +120,7 @@ async function importSteps(page, media, report, signal) {
       ),
     },
     {
+      signal,
       onSession: (id) => (job.importId = id),
       // Between chunks: what has arrived stays in AFFILIO, and Retry sends only the rest.
       onProgress: (done, total) => {
@@ -129,7 +130,7 @@ async function importSteps(page, media, report, signal) {
     },
   );
   report({ phase: "processing" });
-  const result = await settle(api, completed.id);
+  const result = await settle(api, completed.id, { signal });
   if (result.state === "failed") {
     throw new StepError("failed", result.message ?? "AFFILIO could not import the file.");
   }

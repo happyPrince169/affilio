@@ -15,7 +15,7 @@ export const DOUYIN_REFUSED =
 
 /** Calls AFFILIO with the operator's own session (the browser sends its cookie). */
 export function createApi(base, fetchImpl = fetch) {
-  return async function api(path, { method = "GET", body, raw, headers = {} } = {}) {
+  return async function api(path, { method = "GET", body, raw, headers = {}, signal } = {}) {
     let response;
     try {
       response = await fetchImpl(`${base}/api/v1${path}`, {
@@ -23,8 +23,11 @@ export function createApi(base, fetchImpl = fetch) {
         credentials: "include",
         headers: raw ? headers : { "Content-Type": "application/json", ...headers },
         body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+        signal,
       });
     } catch {
+      // Stopped by the operator, not by the network: never retried, never called "offline".
+      if (signal?.aborted) throw new StepError("cancelled", "Cancelled.");
       throw new StepError("network", "AFFILIO is not reachable. Is it running?");
     }
     if (response.status === 401) {
@@ -220,16 +223,17 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * The R0B import: create (or resume) the session, send chunks with their SHA-256 at the
  * server's offset, complete. Transient failures are retried a few times.
  */
-export async function upload(api, job, { onProgress, onSession, sleep = wait } = {}) {
+export async function upload(api, job, { onProgress, onSession, sleep = wait, signal } = {}) {
   let session = null;
   if (job.importId) {
-    session = await api(`/studio/reup/imports/${job.importId}`).catch(() => null);
+    session = await api(`/studio/reup/imports/${job.importId}`, { signal }).catch(() => null);
     if (session && session.state === "failed") session = null;
   }
   if (!session) {
     try {
       session = await api("/studio/reup/imports", {
         method: "POST",
+        signal,
         body: {
           workspace_id: job.workspaceId,
           filename: job.filename,
@@ -255,6 +259,7 @@ export async function upload(api, job, { onProgress, onSession, sleep = wait } =
     try {
       const answer = await api(`/media/uploads/${session.id}/chunk`, {
         method: "PATCH",
+        signal,
         raw: chunk,
         headers: {
           "Content-Type": "application/offset+octet-stream",
@@ -278,13 +283,13 @@ export async function upload(api, job, { onProgress, onSession, sleep = wait } =
       await sleep(1000 * 2 ** tries);
     }
   }
-  return api(`/studio/reup/imports/${session.id}/complete`, { method: "POST" });
+  return api(`/studio/reup/imports/${session.id}/complete`, { method: "POST", signal });
 }
 
 /** Waits for the worker: imported, duplicate or failed. */
-export async function settle(api, importId, { sleep = wait, limit = 90 } = {}) {
+export async function settle(api, importId, { sleep = wait, limit = 90, signal } = {}) {
   for (let i = 0; i < limit; i += 1) {
-    const state = await api(`/studio/reup/imports/${importId}`);
+    const state = await api(`/studio/reup/imports/${importId}`, { signal });
     if (["imported", "duplicate", "failed"].includes(state.state)) return state;
     await sleep(2000);
   }

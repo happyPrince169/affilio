@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "AFFILIO Reup",
   "description": "Send the Douyin videos you are watching to AFFILIO Reup Studio, one by one or as a queue.",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr1Cl5P28DF0Pmu2lrnQSfmMv/occQ8e2kQsj91yCf5O3UvHLLbsU1trLxTK81BlhsTUA4tKdrhGgvx8FyppKaHIayklkljTCI8Emz1OprQvAdjq0TenXkdlFo30iT+23ZrAoRp1F9gPlElATMv2MEg3egtYTWhGtolFPIqRKrdunnruSkq25y1U8VBgrDDAeSlvz285qHUeN0FuNWgQDETCyqZaelQArNBk6TOO8i1j/KX+tnsd6A/VAvpej3vdu4yWASME1wc2saUoLO4+E+Oh/ORFjy4h3pIgjfUHk0XWW7V35lbuoiICp7/Ik427k/6M3PjP9qLRqXzT0H76YNwIDAQAB",
   "action": {
     "default_title": "Send to AFFILIO",

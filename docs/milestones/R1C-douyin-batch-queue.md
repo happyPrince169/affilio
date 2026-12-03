@@ -100,6 +100,13 @@ Not verified on real Douyin: the fix rests on one page reading and the local sta
   **Stop** ends the run after the video in hand. A download from Douyin cannot be paused, only
   cancelled and started again.
 
+### 0.5.4 (the same day)
+
+In real use Cancel on an entry that was being uploaded seemed to do nothing: it took effect only
+between two 8 MB chunks, and on a slow line one chunk takes a minute or more. Cancel now cuts the
+request in hand, for the queue and for Send to AFFILIO. What AFFILIO has already received stays,
+and Retry sends only the rest.
+
 ## Tests
 
 | Kind | What | Result |
