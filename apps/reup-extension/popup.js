@@ -149,7 +149,9 @@ function row(entry, run) {
   const thumb = entry.thumb ? element("img", "thumb") : element("div", "thumb");
   if (entry.thumb) thumb.src = entry.thumb;
   const info = element("div", "info");
-  info.append(element("div", "title", entry.title || entry.creator || entry.id));
+  const title = element("div", "title", entry.title || entry.creator || entry.id);
+  title.title = `${entry.title ?? ""}\n${entry.url}`;
+  info.append(title);
   const adding = entry.phase === "acquiring";
   const [label] = LABEL[entry.status];
   const state = adding
@@ -221,13 +223,17 @@ function draw(state) {
 /** One finished download per file, so nothing is cut off and nothing is saved twice. */
 function saved(id) {
   return new Promise((resolve) => {
-    const watch = (delta) => {
-      if (delta.id !== id || !delta.state) return;
-      if (delta.state.current === "in_progress") return;
+    const settle = (state) => {
+      if (!state || state === "in_progress") return;
       chrome.downloads.onChanged.removeListener(watch);
-      resolve(delta.state.current === "complete");
+      resolve(state === "complete");
+    };
+    const watch = (delta) => {
+      if (delta.id === id) settle(delta.state?.current);
     };
     chrome.downloads.onChanged.addListener(watch);
+    // A small file can be done before anyone listens: ask once as well.
+    void chrome.downloads.search({ id }).then(([item]) => settle(item?.state));
   });
 }
 

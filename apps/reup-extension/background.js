@@ -39,7 +39,8 @@ async function status(url) {
   if (page.kind !== "video") return { state: "unsupported", page: page.kind };
   const { api, workspace } = await connection();
   const link = await videoState(api, workspace.id, canonicalUrl(page.id));
-  return { state: link.state, message: link.message, id: page.id, workspace: workspace.name };
+  const state = link.state === "new" && (await queue.has(page.id)) ? "queued" : link.state;
+  return { state, message: link.message, id: page.id, workspace: workspace.name };
 }
 
 async function importVideo(url, media, report) {
@@ -204,7 +205,14 @@ chrome.runtime.onConnect.addListener((port) => {
     }
   };
   port.onMessage.addListener(async (message) => {
-    const url = port.sender.tab.url ?? "";
+    // The panel names the video on screen (a feed keeps one address for several videos). Its
+    // word is taken only on a Douyin page and only for something shaped like a video id.
+    const tab = port.sender.tab.url ?? "";
+    const named =
+      /^\d{15,21}$/.test(message.id ?? "") && readPage(tab).kind !== "not_douyin"
+        ? canonicalUrl(message.id)
+        : null;
+    const url = named ?? tab;
     try {
       if (message.type === "status") reply({ type: "status", ...(await status(url)) });
       else if (message.type === "download")

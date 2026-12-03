@@ -69,12 +69,30 @@ In code the statuses are `QUEUED`, `TRANSFERRING`, `COMPLETED`, `DUPLICATE`, `FA
 - Files are removed only by Remove or Clear finished. `unlimitedStorage` stops Chrome from
   evicting them.
 
+## 0.4.1: which video is on screen (operator's real-Douyin finding, 2026-12-03)
+
+On Douyin search results the operator saw "Already in the queue" on a video that had not been
+added, and entries titled with the search page's title. A reading of that page showed that Douyin
+keeps the neighbouring videos loaded, with their descriptions and authors, and marks the one on
+screen (`data-e2e="feed-active-video"`, `data-e2e-vid`). In that reading the address agreed
+with the mark, so a lagging address was **not confirmed** as the cause.
+
+Changed, for the queue and for Send to AFFILIO, Download and the status alike:
+- The video is the one Douyin marks as on screen; the address is used when there is no mark.
+- Title (the video's description), creator and player are read inside that slide.
+- The panel follows a change of the marked video, not only of the address, and ignores an
+  answer about a video the operator has left.
+- A video that is already queued shows **Queued** before any click.
+- Download all no longer waits forever when a small file finishes before it is watched.
+
+Not verified on real Douyin: the fix rests on one page reading and the local stand-in.
+
 ## Tests
 
 | Kind | What | Result |
 |------|------|--------|
 | Unit (Node, mocked AFFILIO and file fetch) | 18 queue tests: 10 videos, same video twice, video already in AFFILIO, new worker continues a run, interrupted add, network drop, lost create answer, lost complete answer, expired session, rejected file and Retry, cancel/remove/clear, cancel mid-upload, Stop, too large / no storage / no file, AFFILIO offline while adding, queue limit, lost file, popup write limits, code checks. Plus the 13 existing tests | 31 PASS |
-| Local browser: Chromium for Testing 151, extension unpacked, Douyin and its video host replaced by a local HTTPS stand-in, AFFILIO replaced by a local server speaking the import API (`test/browser/queue.browser.mjs`) | 14 steps: add 10 across page changes; refresh and add again; Queue Manager with picture, title, creator, duration, size; popup closed and reopened; Download all; Send all with the service worker stopped at 2 of 10 and the popup closed; results and Clear finished; expired session; connection cut during upload; lost complete answer; Remove; single-video Send, Download and duplicate check; profile page; 300 MB file | 14 PASS (mocked Douyin, mocked AFFILIO) |
+| Local browser: Chromium for Testing 151, extension unpacked, Douyin and its video host replaced by a local HTTPS stand-in, AFFILIO replaced by a local server speaking the import API (`test/browser/queue.browser.mjs`) | 15 steps: add 10 across page changes; refresh and add again; Queue Manager with picture, title, creator, duration, size; popup closed and reopened; Download all; Send all with the service worker stopped at 2 of 10 and the popup closed; results and Clear finished; expired session; connection cut during upload; lost complete answer; Remove; single-video Send, Download and duplicate check; profile page; 300 MB file; a feed that keeps one address across swipes | 15 PASS (mocked Douyin, mocked AFFILIO) |
 | Real AFFILIO (local or NAS) | the same import API with the real server and worker | NOT RUN |
 | Real Chrome, real Douyin | checklist below | NOT RUN (operator) |
 
@@ -86,7 +104,7 @@ Update, in `chrome://extensions`:
 - If Chrome already loads the extension from the folder that now holds 0.4: press reload (↻).
   The saved AFFILIO address stays.
 - If it loads another folder (R1B was loaded from the `affilio-r1a` worktree): **Load unpacked**
-  the 0.4 folder. The ID is the same; if the options page is empty, enter the AFFILIO address
+  the 0.4.1 folder. The ID is the same; if the options page is empty, enter the AFFILIO address
   again and press **Save and allow**.
 - Then reload open Douyin tabs once. The two new permissions raise no question.
 

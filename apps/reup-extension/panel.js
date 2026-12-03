@@ -37,7 +37,29 @@
   } catch {
     // no observer: the page's own list is used
   }
+  // In a feed (search results, recommendations, a creator's videos opened one over another)
+  // Douyin keeps the previous and next videos loaded beside the one playing, and marks the one
+  // on screen with its id. That mark says which video the operator is looking at; the address
+  // is used when there is no mark.
+  const VIDEO_ID = /^\d{15,21}$/;
+  function activeSlide() {
+    return (
+      [...document.querySelectorAll("[data-e2e='feed-active-video'][data-e2e-vid]")].find(
+        (element) => {
+          const box = element.getBoundingClientRect();
+          return (
+            VIDEO_ID.test(element.getAttribute("data-e2e-vid")) &&
+            box.width > 120 &&
+            box.height > 120 &&
+            box.bottom > 0 &&
+            box.top < innerHeight
+          );
+        },
+      ) ?? null
+    );
+  }
   const pageVideoId = () =>
+    activeSlide()?.getAttribute("data-e2e-vid") ??
     location.pathname.match(/\/video\/(\d{15,21})/)?.[1] ??
     new URLSearchParams(location.search).get("modal_id");
 
@@ -155,13 +177,18 @@
           b.box.width * b.box.height - a.box.width * a.box.height,
       )
       .map(({ video }) => video);
-    const candidates = [...new Set([...onTop, ...visible])];
+    // Title, creator and player are read inside the slide on screen: the page also holds those
+    // of the neighbouring videos.
+    const slide = activeSlide();
+    const inSlide = slide ? [...slide.querySelectorAll("video")] : [];
+    const candidates = [...new Set([...inSlide, ...onTop, ...visible])];
     // The first candidate that has an address at all: one without is a placeholder.
     const video = candidates.find((v) => sourcesOf(v).length) ?? null;
     const unique = video ? sourcesOf(video) : [];
-    const creator = CREATOR.map((s) => document.querySelector(s)?.textContent?.trim()).find(
-      Boolean,
-    );
+    const within = slide ?? document;
+    const creator = CREATOR.map((s) => within.querySelector(s)?.textContent?.trim()).find(Boolean);
+    const onScreen = slide?.querySelector("[data-e2e='video-desc']")?.textContent?.trim();
+    const pageTitle = (onScreen || document.title).slice(0, 300);
     const all = [...document.querySelectorAll("video")];
     let urls = unique.filter((u) => u.startsWith("https://"));
     // Douyin often keeps the playing video's MP4 addresses in a hidden <video> (as xdouyin read
@@ -189,7 +216,7 @@
         urls: described.urls,
         size: described.size,
         streamed: false,
-        title: described.title || document.title,
+        title: described.title || pageTitle,
         creator: (described.creator || creator || "").replace(/^@/, "").slice(0, 255) || null,
         seen: "page data",
       };
@@ -201,7 +228,7 @@
     return {
       urls,
       streamed: streamed && !urls.length,
-      title: document.title,
+      title: pageTitle,
       creator: creator ? creator.replace(/^@/, "").slice(0, 255) : null,
       // For the message when nothing is found: what the page offered.
       seen:
@@ -397,10 +424,14 @@
       return show("warn", "Failed", m.message, { retry: true });
     }
     if (m.type === "status") {
+      // An answer about a video the operator has already left says nothing about this one.
+      if (m.id && m.id !== pageVideoId()) return;
       if (m.state === "unsupported")
         return show("", "Unsupported", "Open a single video to import it.", { send: false });
       if (m.state === "in_library")
         return show("ok", "Already imported", `In ${m.workspace}.`, { send: false, save: true });
+      if (m.state === "queued")
+        return show("ok", "Queued", "In the queue.", { send: false, save: true });
       if (m.state === "new") return show("new", "New", `Not in ${m.workspace} yet.`);
       return show("", m.state, m.message ?? "", { send: false });
     }
@@ -432,7 +463,11 @@
       busy = true;
       show("", "Starting", "…", { bar: 0 });
     }
-    connect().postMessage({ type, media: type === "status" ? undefined : findMedia() });
+    connect().postMessage({
+      type,
+      id: pageVideoId(),
+      media: type === "status" ? undefined : findMedia(),
+    });
   }
 
   $("send").addEventListener("click", () => run("send"));
@@ -448,11 +483,12 @@
     $("mini").hidden = true;
   });
 
-  // Douyin changes videos without reloading: follow the address.
+  // Douyin changes videos without reloading: follow the address and the video on screen.
   let seen = "";
   setInterval(() => {
-    if (location.href === seen || busy) return;
-    seen = location.href;
+    const now = `${location.href} ${pageVideoId() ?? ""}`;
+    if (now === seen || busy) return;
+    seen = now;
     run("status");
   }, 800);
 })();

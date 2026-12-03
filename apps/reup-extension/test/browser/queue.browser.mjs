@@ -48,6 +48,38 @@ const douyin = https.createServer(
       response.writeHead(200, { "content-type": "video/mp4", "content-length": bytes.length });
       return response.end(bytes);
     }
+    // A feed as Douyin builds it: neighbouring videos stay loaded, the one on screen is marked,
+    // and (here, always) the address does not follow a swipe.
+    if (url.pathname.startsWith("/search/")) {
+      const ids = url.searchParams
+        .get("feed")
+        .split(",")
+        .map((n) => vid(Number(n)));
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      return response.end(`<!doctype html><title>发现更多精彩视频 - 抖音搜索</title>
+        <style>body{margin:0}.slide{height:100vh}</style>
+        ${ids
+          .map(
+            (
+              id,
+              i,
+            ) => `<div class="slide" data-e2e-vid="${id}"${i ? "" : ' data-e2e="feed-active-video"'}>
+              <span data-e2e="video-author-title">@feedcreator${Number(id.slice(-5))}</span>
+              <div data-e2e="video-desc">Feed video ${Number(id.slice(-5))} #tag</div>
+              <video muted width="360" height="480" src="https://v.douyinvod.com/file/${id}.mp4"></video>
+            </div>`,
+          )
+          .join("")}
+        <script>
+          window.swipe = (step) => {
+            const slides = [...document.querySelectorAll(".slide")];
+            const at = slides.findIndex((s) => s.dataset.e2e === "feed-active-video");
+            slides[at].removeAttribute("data-e2e");
+            slides[at + step].setAttribute("data-e2e", "feed-active-video");
+            slides[at + step].scrollIntoView();
+          };
+        </script>`);
+    }
     const id = url.pathname.match(/^\/video\/(\d+)/)?.[1] ?? url.searchParams.get("modal_id");
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(
@@ -179,7 +211,9 @@ const step = async (name, work) => {
     console.log(`PASS  ${name} (${Date.now() - started} ms)`);
   } catch (error) {
     results.push(["FAIL", name]);
-    console.log(`FAIL  ${name}\n      ${String(error.message).split("\n")[0]}`);
+    console.log(
+      `FAIL  ${name}\n      ${String(error.stack).split("\n").slice(0, 12).join("\n      ")}`,
+    );
   }
 };
 
@@ -221,7 +255,7 @@ const open = async (n, kind = "modal") => {
   );
   await page
     .locator("#badge")
-    .filter({ hasText: /New|Already imported/ })
+    .filter({ hasText: /New|Queued|Already imported/ })
     .waitFor();
 };
 const message = () => page.locator("#msg").textContent();
@@ -262,14 +296,13 @@ await step("1. ten videos are added while browsing (page changes between each)",
   assert.equal(server.creates, 0, "nothing was sent to AFFILIO yet");
 });
 
-await step("2. the same video again, after a page refresh, is not added twice", async () => {
+await step("2. after a page refresh a queued video says so and cannot be added twice", async () => {
   await page.reload();
-  await page.locator("#badge").filter({ hasText: "New" }).waitFor();
-  await addCurrent();
-  assert.match(await message(), /Already in the queue/);
+  await page.locator("#badge").filter({ hasText: "Queued" }).waitFor();
+  assert.equal(await message(), "In the queue.");
+  assert.equal(await page.locator("#queue").isDisabled(), true);
   await open(3);
-  await addCurrent();
-  assert.match(await message(), /Already in the queue/);
+  assert.equal(await page.locator("#badge").textContent(), "Queued");
 });
 
 await step(
@@ -444,6 +477,51 @@ await step("13. a profile page offers nothing to add", async () => {
   await page.goto("https://www.douyin.com/user/MS4w");
   await page.locator("#badge").filter({ hasText: "Unsupported" }).waitFor();
   assert.equal(await page.locator("#queue").isDisabled(), true);
+});
+
+await step("15. in a feed that keeps one address, each swipe is its own video", async () => {
+  const sha = async (id) =>
+    Buffer.from(await crypto.subtle.digest("SHA-256", fileOf(id))).toString("hex");
+  await page.bringToFront();
+  await page.goto(`https://www.douyin.com/search/abc?feed=31,32,33&modal_id=${vid(31)}`);
+  const badge = (text) => page.locator("#badge").filter({ hasText: text }).waitFor();
+  await badge("New");
+  await addCurrent();
+  assert.match(await message(), /In the queue\. Keep browsing/);
+  const address = page.url();
+  await page.evaluate(() => window.swipe(1));
+  await badge("New"); // not "Already in the queue": it is another video
+  assert.equal(page.url(), address, "the address did not change");
+  await addCurrent();
+  assert.match(await message(), /In the queue\. Keep browsing/);
+  await page.evaluate(() => window.swipe(-1));
+  // back on the first one: it says so before any click
+  await page
+    .locator("#msg")
+    .filter({ hasText: /^In the queue\.$/ })
+    .waitFor();
+  assert.equal(await page.locator("#badge").textContent(), "Queued");
+  await page.evaluate(() => window.swipe(2));
+  await badge("New");
+  await page.locator("#send").click(); // the single-video action follows the swipe too
+  await page.locator("#badge").filter({ hasText: "Imported" }).waitFor({ timeout: 60000 });
+
+  await popup.bringToFront();
+  const texts = await rows().allTextContents();
+  const mine = texts.filter((text) => text.includes("Feed video"));
+  assert.equal(mine.length, 2);
+  assert.match(mine[0], /Feed video 31 #tag.*feedcreator31/s);
+  assert.match(mine[1], /Feed video 32 #tag.*feedcreator32/s);
+  await popup.locator("#q-send").click();
+  await until("both imported", async () =>
+    (await rowStates()).slice(-2).every((s) => s === "Imported"),
+  );
+  for (const n of [31, 32, 33]) {
+    const session = [...server.sessions.values()].find((s) => s.video === vid(n));
+    assert.equal(session.sha256, await sha(vid(n)), `video ${n} carries its own file`);
+    assert.equal(session.creator, `feedcreator${n}`);
+    assert.match(session.filename, new RegExp(`^Feed video ${n} tag ${vid(n)}\\.mp4$`));
+  }
 });
 
 if (LARGE_MB) {

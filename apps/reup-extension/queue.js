@@ -70,6 +70,12 @@ export function createQueue({
     return { entries: await ordered(), run: await runState(), usage: await storage() };
   }
 
+  /** Is this video in the queue (with its file, or on its way)? */
+  async function has(id) {
+    const entry = await store.get(id);
+    return Boolean(entry) && !(entry.status === STATUS.FAILED && !entry.hasFile);
+  }
+
   /** One click on one video: fetch its file now and keep it. */
   async function add(url, media, report = () => undefined) {
     const page = readPage(url);
@@ -422,6 +428,7 @@ export function createQueue({
     cancel,
     clearFinished,
     describe,
+    has,
     pump,
     remove,
     resume,

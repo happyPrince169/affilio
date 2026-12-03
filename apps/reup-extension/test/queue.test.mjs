@@ -182,6 +182,8 @@ test("the same video twice is one entry; a video AFFILIO has is not fetched", as
   assert.equal((await queue.add(page(2), media(2))).state, "in_library");
   assert.equal(fetched.length, 1);
   assert.deepEqual(await statuses(queue), [STATUS.QUEUED, STATUS.DUPLICATE]);
+  assert.equal(await queue.has(id(1)), true);
+  assert.equal(await queue.has(id(9)), false);
 });
 
 test("a video imported elsewhere in the meantime ends as a duplicate, not a second record", async () => {
