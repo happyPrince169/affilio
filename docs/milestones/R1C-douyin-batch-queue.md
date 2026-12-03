@@ -82,8 +82,13 @@ Test-only difference: the stand-in AFFILIO address is granted in a copy of the m
 
 ## Operator checklist (real Chrome, real Douyin, AFFILIO)
 
-Update: `chrome://extensions` → AFFILIO Reup → reload (↻) from the folder holding 0.4, then reload
-open Douyin tabs once. The ID and the saved AFFILIO address stay. Chrome asks nothing new.
+Update, in `chrome://extensions`:
+- If Chrome already loads the extension from the folder that now holds 0.4: press reload (↻).
+  The saved AFFILIO address stays.
+- If it loads another folder (R1B was loaded from the `affilio-r1a` worktree): **Load unpacked**
+  the 0.4 folder. The ID is the same; if the options page is empty, enter the AFFILIO address
+  again and press **Save and allow**.
+- Then reload open Douyin tabs once. The two new permissions raise no question.
 
 | # | Do | Expected |
 |---|----|----------|
