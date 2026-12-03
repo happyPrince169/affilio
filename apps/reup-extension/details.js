@@ -100,13 +100,16 @@
    * From what is written in the slide on screen. `counts` holds the texts of the like, comment,
    * favourite and share buttons where the panel found them.
    */
-  function fromScreen({ description, slideText, counts = {}, authorHref } = {}, now = new Date()) {
+  function fromScreen(
+    { description, slideText, byline, counts = {}, authorHref } = {},
+    now = new Date(),
+  ) {
     const all = String(slideText ?? "");
     const collection = all.match(/合集\s*[·・:：]?\s*([^|｜\n]{1,200}?)\s*[|｜]/);
     const details = tidy({
       description: text(description, 4000),
       hashtags: hashtagsOf(description),
-      posted_at: parsePosted(all, now),
+      posted_at: parsePosted(byline, now), // the line with the creator's name, nowhere else
       collection: collection ? { name: collection[1].trim() } : null,
       ai_generated: all.includes(AI_STATEMENT) ? true : null,
       stats: tidy({

@@ -288,7 +288,7 @@ describe("categories (R1D)", () => {
     details: {
       description: "Morning routine",
       hashtags: ["fitness", "hiit"],
-      posted_at: "2026-10-14T08:46:56Z",
+      posted_at: "2026-10-13T16:00:00Z", // 14 October, 00:00 in China: read from a day on screen
       collection: { name: "Training", episode: 5, total: 92 },
       stats: { likes: 12154, comments: 379 },
       ai_generated: true,

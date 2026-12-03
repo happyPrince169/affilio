@@ -64,10 +64,13 @@ const douyin = https.createServer(
               id,
               i,
             ) => `<div class="slide" data-e2e-vid="${id}"${i ? "" : ' data-e2e="feed-active-video"'}>
-              <a href="//www.douyin.com/user/MS4wLjABAAAAfeed${id.slice(-5)}_0123456789">
-                <span data-e2e="video-author-title">@feedcreator${Number(id.slice(-5))}</span>
-              </a>
-              <span>· 5月3日</span>
+              <div>
+                <a href="//www.douyin.com/user/MS4wLjABAAAAfeed${id.slice(-5)}_0123456789">
+                  <span data-e2e="video-author-title">@feedcreator${Number(id.slice(-5))}</span>
+                </a>
+                <span>· 5月3日</span>
+              </div>
+              <p>A comment: 1月1日 <a href="//www.douyin.com/user/MS4wLjABAAAAsomeoneelse_0000">@other</a></p>
               <span data-e2e="video-player-digg">13.9万</span>
               <span data-e2e="feed-comment-icon">613</span>
               <span>合集 · 训练 | 更新至第92集</span>

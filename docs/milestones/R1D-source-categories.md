@@ -23,7 +23,8 @@ amendment 0.5.
 1. The categories are the existing **product category** values, the ones distribution uses.
 2. **AI files the video itself** and the result is marked "AI", so it can be found and corrected.
    One Claude call per video, with the title, the page details and one frame.
-3. A source's category is **offered** for the final video, not copied silently.
+3. A source's category is **offered** for the final video, not copied silently. Only a clear
+   leader among the project's sources is offered; on a tie nothing is, and the editor chooses.
 
 ## How it works
 
@@ -31,7 +32,7 @@ amendment 0.5.
 |------|------|
 | Migration `0034_source_categories` | four nullable columns on `studio_assets` (`database.md`) |
 | `studio/reup.py` | validates the category (an active product-category value of the organization), stores it with its origin, stores the details, filters the library, lets an operator change it or ask AI |
-| `studio/categorize.py` | AI categorising. The worker takes one waiting source after its thumbnail exists (or after 5 minutes without one), asks Claude to pick a number from the organization's list or "none", and files the source. Nothing is held open during the call; if a person chose meanwhile, their choice stands. A failure is shown ("AI could not choose"), never retried on its own |
+| `studio/categorize.py` | AI categorising. The worker takes one waiting source after its thumbnail exists (or after 5 minutes without one), asks Claude to pick a number from the organization's list or "none", and files the source. Nothing is held open during the call; if a person chose meanwhile, their choice stands. A failure of any kind (API error, timeout after 45 s and one retry, an answer outside the list, the key removed) is shown as "AI could not choose" and never retried on its own |
 | `GET /studio/reup/categories` | the choices and whether AI is available (an `ANTHROPIC_API_KEY` is set) |
 | Import item (`ManifestItem`) | `category_id` or `category_ai` (never both), and `details` |
 | Extension `details.js` | reads the page (below) |
@@ -51,6 +52,10 @@ AI uses the model and key already configured for AI captions. It runs only when 
 | sound | verified (title, author) | not read |
 | "AI-generated" statement | the text "内容由AI生成" in the slide, both readings: **not verified** |
 
+From the screen, only the slide Douyin marks as on screen is read: the creator's link and the
+posting date are taken next to the creator's name and nowhere else (comments and suggestions
+carry links and dates too). Without that slide, no screen details are read at all.
+
 Verified means: the field names were seen in the page data of one public video opened without
 login (3 page loads, read only). Everything read from the screen is best effort: when a marker is
 missing the detail is left out, and the video is imported all the same.
@@ -59,14 +64,14 @@ missing the detail is left out, and the video is imported all the same.
 
 | Kind | What | Result |
 |------|------|--------|
-| Backend (pytest, PostgreSQL) | 17 new: choices, category and details at import, invalid categories, validation, AI not set up, AI files and marks, AI "none", AI failure, a person's choice wins a race, model answers never guessed, category in use not deletable. Full suite 1039 | PASS |
-| Web (vitest) | 4 new: badge and filter, card details and saving, asking AI, final-upload prefill. Full suite 108 | PASS |
-| Extension unit (Node) | 9 new: page-data and screen readings, counters, dates, category choice in the queue, choices no longer offered, an AFFILIO from before categories. Total 40 | PASS |
+| Backend (pytest, PostgreSQL) | 18 new: choices, category and details at import, invalid categories, validation, AI not set up, AI files and marks, AI "none", AI failure, a person's choice wins a race, model answers never guessed, category in use not deletable. Full suite 1040 | PASS |
+| Web (vitest) | 5 new: badge and filter, card details and saving, asking AI, final-upload prefill, a tie. Full suite 109 | PASS |
+| Extension unit (Node) | 9 new: page-data and screen readings, counters, dates, category choice in the queue, choices no longer offered, an AFFILIO from before categories, a date elsewhere in the slide. Total 41 | PASS |
 | Local browser (Chromium 151, stand-ins for Douyin and AFFILIO) | 16 steps, one new: category chosen on the panel, shown in the popup, sent with the screen details | PASS (mocked Douyin, mocked AFFILIO) |
 | Real Claude call | the categorising prompt against the real API | NOT RUN |
 | Real AFFILIO, real Douyin | | NOT RUN |
 
-## Deployment (not done)
+## Deployment (not done; plan in `docs/deployment/R1D-nas-deploy.md`)
 
 1. Sync and deploy AFFILIO: migration `0034` (additive), api, worker, web.
 2. AI needs `ANTHROPIC_API_KEY` in the NAS `.env` (the same key AI captions use). Without it the

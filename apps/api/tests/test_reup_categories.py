@@ -274,6 +274,49 @@ def test_ai_failures_are_shown_and_a_person_s_choice_wins_a_race(
     assert kept["category"]["name"] == "Pets" and kept["category_origin"] == "operator"
 
 
+def test_ai_that_breaks_or_disappears_never_leaves_a_source_waiting(
+    desk: Desk,
+    shop: Shop,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    from affilio.core.config import get_settings
+
+    get_settings.cache_clear()
+    later = datetime.now(UTC) + timedelta(minutes=6)
+    first = desk.bring(payload(9_000, seed=20), item={"category_ai": True})
+    second = desk.bring(payload(9_001, seed=21), item={"category_ai": True})
+    third = desk.bring(payload(9_002, seed=22), item={"category_ai": True})
+    desk.work()
+
+    # Something nobody foresaw inside the call: that source fails, the worker goes on.
+    assert ai(desk, Picks(RuntimeError("boom")), now=later) is True
+
+    class OutOfRange(Picks):
+        def choose(self, request):
+            return 99
+
+    assert ai(desk, OutOfRange(None), now=later) is True
+    states = [source_of(desk, made)["category_ai_state"] for made in (first, second, third)]
+    assert sorted(states, key=str) == ["failed", "failed", "pending"]
+    assert all(source_of(desk, made)["category"] is None for made in (first, second, third))
+
+    # The key is taken away while a source still waits: it is told, not left "choosing".
+    settings = desk.settings(anthropic_api_key=None)
+    assert settings.anthropic_api_key is None
+    handled = categorize.run_next(
+        lambda: _Keep(desk.world.session), settings, MediaRootRegistry.from_settings(settings)
+    )
+    assert handled is True
+    assert {source_of(desk, made)["category_ai_state"] for made in (first, second, third)} == {
+        "failed"
+    }
+    again = categorize.run_next(
+        lambda: _Keep(desk.world.session), settings, MediaRootRegistry.from_settings(settings)
+    )
+    assert again is False
+
+
 def test_the_model_s_answer_is_never_guessed() -> None:
     assert categorize.parse_choice('{"category": "2"}', 3) == 1
     assert categorize.parse_choice('{"category": "none"}', 3) is None

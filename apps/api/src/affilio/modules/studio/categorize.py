@@ -123,8 +123,9 @@ class ClaudeCategorizer:
 
         if settings.anthropic_api_key is None:
             raise CategorizerError("ANTHROPIC_API_KEY is not set")
+        # The worker does one thing at a time: a slow answer must not hold up imports for long.
         self._client = anthropic.Anthropic(
-            api_key=settings.anthropic_api_key.get_secret_value(), timeout=120.0, max_retries=2
+            api_key=settings.anthropic_api_key.get_secret_value(), timeout=45.0, max_retries=1
         )
         self._model = settings.ai_caption_model
 
@@ -199,6 +200,23 @@ def _next(session: Session, now: datetime) -> StudioAsset | None:
     )
 
 
+def _give_up(session_factory: sessionmaker[Session], reason: str) -> bool:
+    with session_factory() as session:
+        row = session.scalar(
+            select(StudioAsset)
+            .where(StudioAsset.category_ai_state == CategoryAiState.PENDING)
+            .order_by(StudioAsset.updated_at, StudioAsset.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+        if row is None:
+            return False
+        row.category_ai_state = CategoryAiState.FAILED
+        log.warning("reup.categorize.failed", source_id=str(row.id), reason=reason)
+        session.commit()
+    return True
+
+
 def run_next(
     session_factory: sessionmaker[Session],
     settings: Settings,
@@ -208,9 +226,10 @@ def run_next(
     now: datetime | None = None,
 ) -> bool:
     """File one waiting source. Returns True if one was handled (whatever the outcome)."""
-    if categorizer is None and not reup.ai_available(settings):
-        return False
     now = now or datetime.now(UTC)
+    if categorizer is None and not reup.ai_available(settings):
+        # Asked for while AI was set up, and the key is gone since: say so instead of waiting.
+        return _give_up(session_factory, "AI is not set up on this server")
     with session_factory() as session:
         row = _next(session, now)
         if row is None:
@@ -236,9 +255,13 @@ def run_next(
     else:
         try:
             index = (categorizer or ClaudeCategorizer(settings)).choose(request)
+            if index is not None and not 0 <= index < len(choice_ids):
+                raise CategorizerError("answer outside the category list")
             chosen = choice_ids[index] if index is not None else None
         except CategorizerError as exc:
             failure = str(exc)
+        except Exception as exc:
+            failure = f"unexpected {type(exc).__name__}"
     with session_factory() as session:
         row = session.get(StudioAsset, source_id, with_for_update=True)
         if row is None or row.category_ai_state != CategoryAiState.PENDING:

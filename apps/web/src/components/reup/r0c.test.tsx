@@ -300,6 +300,33 @@ describe("final upload from a project", () => {
     expect(choice.value).toBe("p2"); // still a choice the editor can change
   });
 
+  it("a tie between the sources' categories offers nothing", async () => {
+    window.localStorage.clear(); // nothing remembered from an earlier upload either
+    serve(() => ({
+      ...options,
+      product_categories: [
+        { id: "p", slug: "m", name: "Men" },
+        { id: "p2", slug: "f", name: "Fitness" },
+      ],
+    }));
+    const split = [
+      { ...sources[0], category: { id: "p", name: "Men" } },
+      { ...sources[1], category: { id: "p2", name: "Fitness" } },
+    ];
+    const Wrapper = wrap();
+    render(
+      <Wrapper>
+        <Dialog open>
+          <DialogContent>
+            <FinalUploadDialog sources={split as ReupSource[]} onStart={vi.fn()} />
+          </DialogContent>
+        </Dialog>
+      </Wrapper>,
+    );
+    const choice = (await screen.findByLabelText("Product category")) as HTMLSelectElement;
+    expect(choice.value).toBe("");
+  });
+
   it("starts at the project and continues as an ordinary upload", async () => {
     serve((url) =>
       url.includes("/finals")

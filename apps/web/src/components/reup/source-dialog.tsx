@@ -152,6 +152,13 @@ export function SourceDialog({ source }: { source: ReupSource }) {
 const count = (value: number | null | undefined) =>
   value === null || value === undefined ? null : new Intl.NumberFormat("en").format(value);
 
+/** The posting day as people on the platform saw it (China time), whatever the viewer's zone. */
+function postedDay(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso.slice(0, 10);
+  return new Date(at.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
 /** What the platform's page said when the video was imported. Shown only when something is known. */
 function SourceFacts({ source }: { source: ReupSource }) {
   const d = source.details;
@@ -165,7 +172,7 @@ function SourceFacts({ source }: { source: ReupSource }) {
     .filter(([, value]) => value !== null && value !== undefined)
     .map(([label, value]) => `${count(value as number)} ${label}`);
   const rows: [string, string][] = [];
-  if (d.posted_at) rows.push(["Posted", d.posted_at.slice(0, 10)]);
+  if (d.posted_at) rows.push(["Posted", postedDay(d.posted_at)]);
   if (d.collection)
     rows.push([
       "Collection",

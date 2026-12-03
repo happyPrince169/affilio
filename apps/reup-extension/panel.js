@@ -161,8 +161,7 @@
     const reader = globalThis.__affilioReupDetails;
     if (!reader) return { creatorId: null, details: null };
     try {
-      const within = slide ?? document;
-      const slideText = (slide ?? document.body)?.innerText?.slice(0, 6000) ?? "";
+      const slideText = slide?.innerText?.slice(0, 6000) ?? "";
       const node = pageNode(id);
       if (node) {
         const facts = reader.fromPageData(node);
@@ -170,14 +169,28 @@
           facts.details.ai_generated = true;
         return facts;
       }
+      // Without the slide on screen there is no telling whose date, link or counters the page
+      // shows (comments and suggestions carry them too): then nothing is read.
+      if (!slide) return { creatorId: null, details: null };
       const counts = {};
       for (const [name, selector] of Object.entries(COUNTERS))
-        counts[name] = within.querySelector(selector)?.textContent?.trim() ?? null;
+        counts[name] = slide.querySelector(selector)?.textContent?.trim() ?? null;
+      // The creator's link and the posting date are taken next to the creator's name only.
+      const name = CREATOR.map((s) => slide.querySelector(s)).find(Boolean);
+      // The line around the name ("@name · 5月3日"): a few steps up, never past a short line.
+      let byline = "";
+      for (let node = name, up = 0; node?.parentElement && up < 3; up += 1) {
+        node = node.parentElement;
+        const line = node === slide ? "" : (node.innerText ?? "");
+        if (!line || line.length > 120) break;
+        byline = line;
+      }
       return reader.fromScreen({
         description,
         slideText,
+        byline,
         counts,
-        authorHref: within.querySelector("a[href*='/user/MS4w']")?.getAttribute("href"),
+        authorHref: name?.closest("a[href*='/user/']")?.getAttribute("href"),
       });
     } catch {
       return { creatorId: null, details: null }; // never in the way of the video itself

@@ -82,7 +82,9 @@ test("what is written on screen in a feed", () => {
   const facts = details.fromScreen(
     {
       description: "第91集：那些帮助你身体素质变强的动作 #运动表现 #田径",
-      slideText: "@练就有用 · 5月3日\n合集 · 训练 | 更新至第92集\n作者声明：内容由AI生成",
+      slideText:
+        "@练就有用 · 5月3日\n合集 · 训练 | 更新至第92集\n作者声明：内容由AI生成\n评论 1月1日",
+      byline: "@练就有用 · 5月3日",
       counts: { likes: "13.9万", comments: "613", favorites: null, shares: "分享" },
       authorHref: "//www.douyin.com/user/MS4wLjABAAAAxyz_0123456789",
     },
@@ -99,4 +101,17 @@ test("what is written on screen in a feed", () => {
     read_from: "screen",
   });
   assert.deepEqual(details.fromScreen({}, NOW), { creatorId: null, details: null });
+});
+
+test("a date somewhere else in the slide (a comment, the description) is not the posting date", () => {
+  const facts = details.fromScreen(
+    {
+      description: "12月1日发售 #新品",
+      slideText: "12月1日发售 #新品\n评论 11月30日",
+      byline: "@x",
+    },
+    NOW,
+  );
+  assert.equal(facts.details.posted_at, undefined);
+  assert.deepEqual(facts.details.hashtags, ["新品"]);
 });
