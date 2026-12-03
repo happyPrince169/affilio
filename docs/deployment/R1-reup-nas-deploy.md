@@ -8,7 +8,7 @@ Prepared 2026-12-02 from read-only checks.
 | | |
 |--|--|
 | NAS now | `95037fd` (synced and deployed 2026-12-01), schema head `0027_ai_captions_horizon` |
-| Local `main` | `cacb2df` (fast-forward of `reup-r1`, local only), plus `nas-r1-prep` (`1a5747d` + this plan) to merge after approval |
+| Local `main` | `nas-r1-prep` merged 2026-12-03 (fast-forward, local only, not pushed): `cacb2df` + `1a5747d` + this plan |
 | Verified on `cacb2df` | backend 1021 passed (0 skipped); web 104; extension 13; lint, typecheck clean; production build 2/2; deploy-script tests 26 passed on `nas-r1-prep` |
 | New migrations | `0028`–`0033`, all additive (section 6) |
 | New services | none. The existing `worker` places Reup sources and makes their thumbnails; previews are served by `api` from the original file |
@@ -69,25 +69,61 @@ Also `.env.example`.
 
 ### 3.2 NAS storage (operator, sudo)
 
+Run block by block. Each block names what must be seen before going on. Nothing here is
+recursive, and nothing touches an existing folder.
+
+**Block 1, read-only: the starting state.**
 ```
-S=/volume1/ContentFactory/affilio/sources
-sudo /usr/syno/bin/synoacltool -get /volume1/ContentFactory > /tmp/cf-acl-before.txt
-sudo mkdir /volume1/ContentFactory/affilio "$S" "$S/staging"       # three new folders, nothing else
-sudo chown 1026:100 /volume1/ContentFactory/affilio "$S" "$S/staging"   # explicit paths, never -R
-sudo chmod 750 /volume1/ContentFactory/affilio "$S" "$S/staging"        # explicit paths, never -R
-# Gate (read-only): 1026:100, 750, Linux mode for all three; share ACL unchanged.
-stat -c '%n %U:%G %a' /volume1/ContentFactory/affilio "$S" "$S/staging"
-for d in /volume1/ContentFactory/affilio "$S" "$S/staging"; do /usr/syno/bin/synoacltool -get "$d" 2>&1 | head -1; done
-diff /tmp/cf-acl-before.txt <(sudo /usr/syno/bin/synoacltool -get /volume1/ContentFactory) && echo "share ACL unchanged"
+P=/volume1/ContentFactory/affilio
+S=$P/sources
+ls -ld /volume1/ContentFactory "$P" 2>&1
+id hoangtuhanhphuc
+sudo /usr/syno/bin/synoacltool -get /volume1/ContentFactory > /tmp/cf-acl-before.txt; wc -l /tmp/cf-acl-before.txt
+df -h /volume1 | tail -1
+```
+Go on only if all of these hold. Otherwise **stop** and report the output:
+- `/volume1/ContentFactory` is listed, and `$P` is "No such file or directory";
+- `id` shows `uid=1026` and `gid=100(users)`;
+- `/tmp/cf-acl-before.txt` is not empty.
+
+**Block 2: three new folders.** `mkdir` has no `-p` on purpose: it fails if a folder is already
+there. If any line prints an error, **stop**; do not continue with the next line.
+```
+sudo mkdir "$P" && sudo mkdir "$S" && sudo mkdir "$S/staging" && echo "created 3"
+sudo chown 1026:100 "$P" "$S" "$S/staging" && echo "owner set"
+sudo chmod 750 "$P" "$S" "$S/staging" && echo "mode set"
 ```
 
-If a folder still reports an ACL instead of "It's Linux mode", **stop**: the containers could not
-write. Do not add ACL entries.
+**Block 3, read-only: the gate.**
+```
+stat -c '%n %u:%g %a' "$P" "$S" "$S/staging"
+for d in "$P" "$S" "$S/staging"; do echo "$d: $(sudo /usr/syno/bin/synoacltool -get "$d" 2>&1 | head -1)"; done
+ls -ld "$P" "$S" "$S/staging"
+sudo -u '#1026' -g '#100' test -w "$S" && sudo -u '#1026' -g '#100' test -w "$S/staging" && echo "1026:100 can write"
+sudo /usr/syno/bin/synoacltool -get /volume1/ContentFactory | diff /tmp/cf-acl-before.txt - && echo "share ACL unchanged"
+sudo find "$P" -mindepth 1 | sort
+```
+Pass means all of:
+- `stat`: three lines ending `1026:100 750`;
+- `synoacltool`: "It's Linux mode" for all three;
+- `ls -ld`: `drwxr-x---` with **no** trailing `+`;
+- "1026:100 can write" and "share ACL unchanged" are printed;
+- `find` lists exactly `$S` and `$S/staging`.
 
-- Fallback location: `/volume1/docker/affilio/sources`, same recipe. The empty folders above
-  are then removed with `rmdir` under the same approval.
-- Optional: exclude the folder from DSM indexing (Synology Photos / Universal Search) so it does
-  not index source videos.
+**Stop conditions.** On any of these, stop, change nothing more, and report the output:
+- a folder shows an ACL (`+` in `ls`, or `synoacltool` prints entries): the containers could not
+  write there. Do not add ACL entries, and do not run `chmod -R`, `chown -R` or
+  `synoacltool -del` on your own;
+- owner or mode differs from `1026:100 750`;
+- the share ACL diff prints any line;
+- `find` lists anything else.
+
+The folders are empty at this point, so leaving them in place is harmless. Removing them
+(`rmdir`, deepest first) or using the fallback location `/volume1/docker/affilio/sources` (same
+blocks with `P=/volume1/docker/affilio`) each needs the owner's approval first.
+
+Optional: exclude the folder from DSM indexing (Synology Photos / Universal Search) so it does
+not index source videos.
 
 ### 3.3 NAS `.env` (operator; mode 600, never synced)
 
@@ -118,7 +154,7 @@ to it by hand.
 | 3 | operator | 3.3 `.env` |
 | 4 | Claude | `pnpm nas:sync`. Sends source only; the working tree carries the owner's local `README.md` and `docs/deployment/R1-autopilot-deploy.md` edits, as before |
 | 5 | Claude | `NAS_SSH_TTY=0 pnpm nas:deploy check` (preflight, no sudo, changes nothing) |
-| 6 | operator | `pnpm nas:deploy deploy` (sudo once): pre-deploy dump, build, api runs `alembic upgrade head` (0028 → 0033), health checks |
+| 6 | operator | pin the running images (6.1), then `pnpm nas:deploy deploy` (sudo once): pre-deploy dump, build, api runs `alembic upgrade head` (0028 → 0033), health checks |
 | 7 | both | section 5 checks |
 
 ## 5. Checks after deployment
@@ -148,53 +184,134 @@ to it by hand.
 
 ## 6. Rollback
 
-### Migrations, and what a downgrade loses (files on disk are never touched)
+Revised 2026-12-03. Rules that hold for every path:
 
-| Downgrade | Removes | Data loss |
-|-----------|---------|-----------|
-| 0033 → 0032 | Reup project lists, project ↔ final links, `studio_projects.kind` | project lists only; lineage, uploads, finals stay |
-| 0032 → 0031 | source-import upload records; a final stored in two scopes keeps one, the others become duplicates | import history only; sources stay |
-| 0031 → 0030 | source rows, lineage, usage confirmations, source metadata; **finals with lineage go back to `pending_review`** | all Reup records (files stay in the sources folder) |
-| 0030 → 0029 | Studio worker machines | approvals only |
-| 0029 → 0028 | ingest runs, lane columns | measurements only |
-| 0028 → 0027 | all Studio tables and workspaces; client footage loses its workspace and shows in the library | all Studio records |
+- **A schema downgrade is not a rollback once Studio or Reup has been used.** Downgrades
+  `0033` → `0028` delete rows, and three of them also rewrite rows that existed before:
+  `0031` sets finals with lineage back to `pending_review`, `0032` marks uploads as `duplicate`,
+  `0028` removes the workspace link from client footage. The test-suite runs the downgrades on
+  an empty schema only (`test_downgrade_then_upgrade_roundtrip`); none was run against used data.
+- Old images (`95037fd`, head `0027`) cannot run on the new schema, and `nas:deploy rollback`
+  refuses until the schema equals the old image's head. It never downgrades or restores itself.
+- So once data exists, the schema stays at `0033` and problems are contained or fixed forward.
+- Files on disk (sources, uploads, thumbnails) are never touched by any path here.
+- Nothing is deleted without the owner's approval at that moment.
 
-**Without loss:** any downgrade before anyone uses Studio or Reup (no rows yet). Once the system
-is in use, 0033 → 0032 → 0031 cost project lists and import history. 0031 and 0028 cost Reup
-and Studio records.
+### 6.1 Before the deploy (operator, part of step 6)
 
-### A. Something fails right after deploy (before real use): lossless
+`nas:deploy deploy` re-tags `:latest` as `:previous` on every run. If a deploy fails after the
+build and is started again, `:previous` becomes the new image and the old one loses its tag.
+Pin the running images under a name the script never touches:
+```
+sudo docker tag affilio-api:latest affilio-api:pre-reup
+sudo docker tag affilio-web:latest affilio-web:pre-reup
+sudo docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | grep -E '^affilio-(api|web):'
+```
+`:latest` and `:pre-reup` must show the same ID per image.
 
-1. Operator: take a fresh dump:
+If a deploy stops with an error: read the message, run `pnpm nas:status`, and report. Do not
+start `deploy` a second time before the cause is known.
+
+### 6.2 Which path: count what exists (operator, read-only)
+
+```
+sudo docker exec affilio-postgres psql -U affilio -d affilio -Atc "
+select 'workspaces', count(*) from workspaces
+union all select 'studio_projects', count(*) from studio_projects
+union all select 'studio_assets', count(*) from studio_assets
+union all select 'studio_workers', count(*) from studio_workers
+union all select 'studio_ingest_runs', count(*) from studio_ingest_runs
+union all select 'source_or_import_assets', count(*) from media_assets where asset_kind in ('source','import')
+union all select 'assets_in_a_workspace', count(*) from media_assets where workspace_id is not null
+union all select 'final_sources', count(*) from media_final_sources
+union all select 'usage_confirmations', count(*) from media_usage_confirmations
+union all select 'source_uploads', count(*) from media_uploads where purpose = 'source'
+union all select 'project_sources', count(*) from studio_project_sources
+union all select 'project_uploads', count(*) from studio_project_uploads"
+```
+
+- **Every count 0** → path A is allowed.
+- **Any count above 0** → path A is closed. Use path B.
+- The query fails → treat as "data exists" and use path B.
+
+### A. Nothing has been created yet: back to the old images
+
+Order matters: `rollback` runs the preflight of the source tree on the NAS, which is the new
+one. Keep `AFFILIO_SOURCES_HOST_PATH` in `.env` and the three folders in place until the end.
+
+1. Run 6.2 again right before starting; every count must be 0.
+2. Fresh dump:
    ```
    sudo docker exec affilio-postgres pg_dump -U affilio -d affilio --format=custom --compress=6 > /volume1/docker/affilio/backups/before-downgrade-$(date +%Y%m%d-%H%M%S).dump
    ```
-2. Bring the schema back with the **current** image:
+3. Schema back, with the **current** image:
    ```
    cd /volume1/docker/affilio
    sudo docker compose -p affilio -f infrastructure/docker/synology/docker-compose.yml --env-file infrastructure/docker/synology/.env run --rm --no-deps api alembic downgrade 0027_ai_captions_horizon
+   sudo docker exec affilio-postgres psql -U affilio -d affilio -Atc 'select version_num from alembic_version'
    ```
-   Confirm `alembic_version` = `0027_ai_captions_horizon`.
-3. `pnpm nas:deploy rollback`. It switches to the previous images (`95037fd`) and refuses unless
-   the schema matches their head, which it now does.
-4. `.env` may keep both new lines: the old images ignore them. To restore it exactly:
-   `sudo cp -p "$E.before-reup" "$E"`. The sources folder stays (empty), or is removed with
-   `rmdir` under the same approval.
+   The last line must print `0027_ai_captions_horizon`. If the downgrade prints an error, stop:
+   it runs in a transaction, so check `alembic_version` and report before anything else.
+4. Make sure `:previous` is the old image, then roll back:
+   ```
+   sudo docker tag affilio-api:pre-reup affilio-api:previous
+   sudo docker tag affilio-web:pre-reup affilio-web:previous
+   ```
+   `pnpm nas:deploy rollback` (it checks the schema against the image before switching).
+5. `.env`: leave both new lines. The old images ignore them, and the compose file on the NAS
+   needs `AFFILIO_SOURCES_HOST_PATH`. Removing the extension's origin from `CORS_ORIGINS` is
+   optional. The empty folders stay unless the owner approves `rmdir`.
 
-### B. Problems found after real use
+### B. Studio or Reup data exists: keep the schema, keep the data
 
-- Prefer fixing forward.
-- If a rollback is needed, downgrade only as far as needed using the table above (e.g. 0033 → 0032
-  keeps everything but project lists), then deploy an image whose head matches.
-- Restoring `pre-deploy-*.dump` (`scripts/db-restore.sh`, after stopping api, worker and publisher)
-  brings back the exact pre-deploy state but **loses every write since the deploy**, ordinary
-  publishing work included. Last resort only.
+No downgrade and no restore. In order of preference:
 
-### C. Old images on the new schema
+**B1. Contain (no code change, everything kept).**
+- Extension only: remove `,chrome-extension://kdpklcfnaljiakddjnmkeijldjfadcib` from
+  `CORS_ORIGINS` in `.env`, then recreate the api alone:
+  ```
+  cd /volume1/docker/affilio
+  sudo docker compose -p affilio -f infrastructure/docker/synology/docker-compose.yml --env-file infrastructure/docker/synology/.env up -d --no-build --no-deps api
+  ```
+  The extension then gets `csrf_rejected` on every send. Imports from the web page still work.
+  Putting the origin back the same way undoes it.
+- One service misbehaves: stop that container only (`sudo docker stop affilio-worker` or
+  `affilio-publisher`). Rows and files stay; uploads and imports wait in staging, schedules are
+  held (`PUBLISHER_OVERDUE_POLICY=review`). `sudo docker start <name>` resumes.
+- Reup itself cannot be switched off by `.env` (`MEDIA_SOURCES_PATH` is set in the compose
+  file). Until a fix is deployed, the team simply does not import.
 
-They cannot run on it. Code at `95037fd` does not know the `source` asset kind and fails on
-reading such rows, and `nas:deploy rollback` refuses on purpose until the schema matches. Always
-use A or B.
+**B2. Fix forward.** Patch locally, run the full checks, `pnpm nas:sync`, `pnpm nas:deploy deploy`.
+The deploy takes its own `pre-deploy-*.dump` first, and migrations only move forward.
+
+**B3. The release breaks ordinary work and no fix is close.** There is still no old image to
+return to. Stop the failing service (B1), keep the rest running, and fix forward. Live
+publishing is off, so a stopped publisher delays nothing that is live today.
+
+**B4. Downgrade with data: owner's explicit decision only, and it loses data.** Listed so that
+nobody improvises it:
+1. Stop the writers: `sudo docker stop affilio-api affilio-worker affilio-publisher`.
+2. Take the dump from A.2 and check its size is not 0. From here it is the only copy of the
+   Studio and Reup rows.
+3. Downgrade only as far as the table below requires, then deploy an image whose head equals
+   that revision (it must be built; only `95037fd` = `0027` exists today).
+4. What cannot be undone afterwards: the removed rows are not merged back by any script.
+   Restoring the dump later replaces the whole database and drops every write made since.
+   Source files stay in the sources folder but no row points to them.
+
+Restoring `pre-deploy-*.dump` (`scripts/db-restore.sh`) is the same kind of decision: it brings
+back the exact pre-deploy state and loses every write since, ordinary publishing work included.
+
+### What each downgrade removes or rewrites
+
+| Downgrade | Removes | Rewrites in older tables |
+|-----------|---------|--------------------------|
+| 0033 → 0032 | Reup project lists, project ↔ final links, `studio_projects.kind` | nothing |
+| 0032 → 0031 | source-import upload records | a final stored in two scopes keeps one; the others become `duplicate` |
+| 0031 → 0030 | source rows, lineage, usage confirmations, source metadata | finals with lineage go back to `pending_review` |
+| 0030 → 0029 | Studio worker machines | nothing |
+| 0029 → 0028 | ingest runs, lane columns | nothing |
+| 0028 → 0027 | all Studio tables and workspaces, imported assets | client footage loses its workspace and shows in the library |
 
 ## 7. Operator-only steps (sudo)
 
@@ -202,7 +319,8 @@ use A or B.
 - 3.3: `.env` lines.
 - Step 6: `pnpm nas:deploy deploy`.
 - Section 5: checks 2, 4 and 9.
-- Any rollback: A.1–A.3, or a restore.
+- Step 6: the image pin (6.1).
+- Any rollback: the count in 6.2, then path A or B.
 
 Claude runs locally:
 - the merge;
