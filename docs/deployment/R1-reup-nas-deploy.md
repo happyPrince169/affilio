@@ -13,7 +13,7 @@ Prepared 2026-12-02 from read-only checks.
 | New migrations | `0028`–`0033`, all additive (section 6) |
 | New services | none. The existing `worker` places Reup sources and makes their thumbnails; previews are served by `api` from the original file |
 | Not deployed | Studio worker (CFR working copies, shot analysis). By design it runs on a dedicated PC (`studio-pc-worker.md`), which is not set up. Without it, sources stay "Waiting" in the library, and "Sources ready" on the Overview stays 0. Import, preview, projects, finals, confirmation and the Douyin extension work. `MEDIA_STUDIO_PATH` stays unset. |
-| Unchanged | publisher, exporter, web, postgres; Meta live publishing stays off |
+| Unchanged | publisher, exporter, web, postgres. The live-publishing cap in `.env` is `true` (found 2026-12-03); the switch in Settings → Automation is off and no upload was in flight (`0,0`). This deployment changes neither |
 
 ## 1. Read-only findings
 
@@ -133,8 +133,9 @@ E=/volume1/docker/affilio/infrastructure/docker/synology/.env
 sudo grep -nE '^(CORS_ORIGINS|AFFILIO_SOURCES_HOST_PATH|MEDIA_STUDIO_PATH|META_LIVE_PUBLISHING_ENABLED)=' "$E"
 ```
 
-Expected: `CORS_ORIGINS=https://app.aaffilio.online`, the other two absent, and
-`META_LIVE_PUBLISHING_ENABLED=false`. Then:
+Expected: `CORS_ORIGINS=https://app.aaffilio.online` and the other two absent.
+`META_LIVE_PUBLISHING_ENABLED` is `true` on the NAS (the server cap, R1.7) and is left as it is.
+Then:
 ```
 sudo cp -p "$E" "$E.before-reup"
 echo 'AFFILIO_SOURCES_HOST_PATH=/volume1/ContentFactory/affilio/sources' | sudo tee -a "$E" >/dev/null
@@ -154,7 +155,7 @@ to it by hand.
 | 3 | operator | 3.3 `.env` |
 | 4 | Claude | `pnpm nas:sync`. Sends source only; the working tree carries the owner's local `README.md` and `docs/deployment/R1-autopilot-deploy.md` edits, as before |
 | 5 | Claude | `NAS_SSH_TTY=0 pnpm nas:deploy check` (preflight, no sudo, changes nothing) |
-| 6 | operator | pin the running images (6.1), then `pnpm nas:deploy deploy` (sudo once): pre-deploy dump, build, api runs `alembic upgrade head` (0028 → 0033), health checks |
+| 6 | operator | confirm live publishing is still off in Settings and nothing is uploading (the preflight refuses otherwise, because the cap is `true`); pin the running images (6.1), then `pnpm nas:deploy deploy` (sudo once): pre-deploy dump, build, api runs `alembic upgrade head` (0028 → 0033), health checks |
 | 7 | both | section 5 checks |
 
 ## 5. Checks after deployment
@@ -179,7 +180,7 @@ to it by hand.
 8. Regression:
    - an ordinary editor upload (Upload videos) completes;
    - Today and the publishing queue load;
-   - no live publishing (it is off).
+   - live publishing is as before: off in Settings unless the owner switched it on.
 9. `sudo docker logs --since 30m affilio-worker | grep -iE 'error|traceback'` shows nothing new.
 
 ## 6. Rollback
@@ -285,8 +286,9 @@ No downgrade and no restore. In order of preference:
 The deploy takes its own `pre-deploy-*.dump` first, and migrations only move forward.
 
 **B3. The release breaks ordinary work and no fix is close.** There is still no old image to
-return to. Stop the failing service (B1), keep the rest running, and fix forward. Live
-publishing is off, so a stopped publisher delays nothing that is live today.
+return to. Stop the failing service (B1), keep the rest running, and fix forward. The cap
+in `.env` is `true`: if live publishing is on in Settings at that time, a stopped publisher
+holds real posts until it is started again, so check Settings before stopping it.
 
 **B4. Downgrade with data: owner's explicit decision only, and it loses data.** Listed so that
 nobody improvises it:
