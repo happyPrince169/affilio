@@ -1,6 +1,7 @@
 /**
- * The AFFI mark: a red fish on a white tile. One drawing shared by AFFILIO, AffiScout and the
- * Reup extension (each repository keeps its own copy; see `apps/web/src/app/icon.svg`).
+ * The AFFI mark: a red fish on a white tile. The family shares the fish; each product has its
+ * own sign on the body: AFFILIO a plain gill line, AffiScout a magnifying glass, the Reup
+ * extension a play triangle. Each repository keeps its own copy of its drawing.
  */
 export function FishMark({ className }: { className?: string }) {
   return (
@@ -19,8 +20,8 @@ export function FishMark({ className }: { className?: string }) {
           strokeLinecap="round"
           d="M40 22.5c-3.2 6-3.2 13 0 19"
         />
-        <circle cx="49" cy="28.5" r="3.4" fill="#fff" />
-        <circle cx="49.8" cy="28.5" r="1.5" fill="#7f0d18" />
+        <circle cx="50.5" cy="28" r="3.2" fill="#fff" />
+        <circle cx="51.2" cy="28" r="1.4" fill="#7f0d18" />
       </g>
     </svg>
   );
