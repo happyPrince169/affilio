@@ -32,7 +32,7 @@ amendment 0.5.
 |------|------|
 | Migration `0034_source_categories` | four nullable columns on `studio_assets` (`database.md`) |
 | `studio/reup.py` | validates the category (an active product-category value of the organization), stores it with its origin, stores the details, filters the library, lets an operator change it or ask AI |
-| `studio/categorize.py` | AI categorising. The worker takes one waiting source after its thumbnail exists (or after 5 minutes without one), asks Claude to pick a number from the organization's list or "none", and files the source. Nothing is held open during the call; if a person chose meanwhile, their choice stands. A failure of any kind (API error, timeout after 45 s and one retry, an answer outside the list, the key removed) is shown as "AI could not choose" and never retried on its own |
+| `studio/categorize.py` | AI categorising. The worker takes one waiting source after its thumbnail exists (or after 5 minutes without one), asks Claude to pick a number from the organization's list or "none", and files the source. Nothing is held open during the call; if a person chose meanwhile, their choice stands. A failure of any kind (API error, timeout after 30 s and one retry, an answer outside the list, the key removed) is shown as "AI could not choose" and never retried on its own |
 | `GET /studio/reup/categories` | the choices and whether AI is available (an `ANTHROPIC_API_KEY` is set) |
 | Import item (`ManifestItem`) | `category_id` or `category_ai` (never both), and `details` |
 | Extension `details.js` | reads the page (below) |
@@ -64,7 +64,7 @@ missing the detail is left out, and the video is imported all the same.
 
 | Kind | What | Result |
 |------|------|--------|
-| Backend (pytest, PostgreSQL) | 18 new: choices, category and details at import, invalid categories, validation, AI not set up, AI files and marks, AI "none", AI failure, a person's choice wins a race, model answers never guessed, category in use not deletable. Full suite 1040 | PASS |
+| Backend (pytest, PostgreSQL) | 19 new: choices, category and details at import, invalid categories, validation, AI not set up, AI files and marks, AI "none", AI failure, a person's choice wins a race, model answers never guessed, category in use not deletable. Full suite 1041 | PASS |
 | Web (vitest) | 5 new: badge and filter, card details and saving, asking AI, final-upload prefill, a tie. Full suite 109 | PASS |
 | Extension unit (Node) | 9 new: page-data and screen readings, counters, dates, category choice in the queue, choices no longer offered, an AFFILIO from before categories, a date elsewhere in the slide. Total 41 | PASS |
 | Local browser (Chromium 151, stand-ins for Douyin and AFFILIO) | 16 steps, one new: category chosen on the panel, shown in the popup, sent with the screen details | PASS (mocked Douyin, mocked AFFILIO) |

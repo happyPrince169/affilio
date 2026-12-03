@@ -71,6 +71,17 @@ sudo docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | grep -E '^affil
 ```
 `:latest` and `:pre-r1d` must show the same ID per image (`e0b98a80c1e3`, `a4ac7cb8af7f`).
 
+Then prove the pinned api image starts and which schema it needs. This runs a throwaway
+container with no network and no database, and changes nothing:
+```
+sudo docker run --rm --network none --entrypoint python affilio-api:pre-r1d -c 'from alembic.config import Config; from alembic.script import ScriptDirectory; print(ScriptDirectory.from_config(Config("alembic.ini")).get_heads())'
+```
+It must print `('0033_reup_projects',)`. If it prints anything else or fails, **stop**: the
+rollback target is not what this plan assumes.
+
+A tag is a second name for an image already on the NAS: it copies nothing, and the image cannot
+be removed while a tag points to it. Nothing in the deploy script removes or prunes images.
+
 ### 3.3 Deploy (operator)
 
 `pnpm nas:deploy check`, then `pnpm nas:deploy deploy`. The cap `META_LIVE_PUBLISHING_ENABLED`
@@ -79,6 +90,36 @@ uploading. An export running at that moment may be interrupted by the exporter r
 
 If the deploy stops with an error: read the message, `pnpm nas:status`, report. Do not start it a
 second time before the cause is known.
+
+### 3.4 Order and compatibility
+
+- The deploy applies `0034` while the old containers are still running, then replaces them.
+  The old code works on the new schema in that window: the columns are nullable and it never
+  names them.
+- An import begun under the old release and finished by the new worker is read with the new
+  fields empty.
+- The reverse does not hold (section 6, Limits): an import begun under the new release cannot be
+  finished by the old one.
+- The extension and AFFILIO can be updated in either order.
+- Rehearsed locally on a copy of a demo database at `0033` (71 sources, 72 uploads, 6
+  categories): upgrade, downgrade and upgrade again; row counts and a checksum of the existing
+  `studio_assets` columns were identical each time, and no new column was filled.
+- `ALTER TABLE … ADD COLUMN` (nullable, no default) rewrites nothing. The foreign key and index
+  are built on `studio_assets`, which has a handful of rows on the NAS.
+
+### 3.5 What AI categorising does to the worker
+
+- The worker does one thing at a time. Order in each pass: library scans, editor uploads,
+  deletions, source imports, thumbnails, and only when none of those had work, **one** AI request.
+- While Claude is asked, the worker does nothing else. The call is cut at 30 seconds with one
+  retry, so an import or thumbnail that arrives meanwhile waits about a minute at worst, then
+  goes first.
+- A backlog of AI requests does not starve anything: after each request the higher steps are
+  looked at again.
+- Not affected at all: previews and the Library (api), publishing (publisher), exports
+  (exporter). They are other containers.
+- The worker's health check allows 120 seconds between passes; one AI request stays inside it.
+- No AI request is made unless someone chose "AI chooses" for a video.
 
 ## 4. Smoke tests after the deploy
 
@@ -160,6 +201,9 @@ about cost beyond the number of calls.
 `0034` only adds columns. What they hold after use: the category of each source, who chose it,
 and the page details collected at import. Sources, files, lineage, usage confirmations, projects,
 finals and the category tree are in other tables and are not touched by either direction.
+
+Irreversible, whatever is done afterwards: Claude calls already made (and paid for), and writes
+lost by restoring a dump. Everything else below is reversible or says what it loses.
 
 Old images (`:pre-r1d`, head `0033`) cannot run on schema `0034`, and `nas:deploy rollback`
 refuses until the schema equals the old image's head.

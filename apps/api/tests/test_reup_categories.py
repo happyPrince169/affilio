@@ -317,6 +317,56 @@ def test_ai_that_breaks_or_disappears_never_leaves_a_source_waiting(
     assert again is False
 
 
+def test_ai_is_the_last_thing_the_worker_does(desk: Desk, monkeypatch) -> None:
+    """One AI request per pass, and only in a pass that found no import, deletion or thumbnail
+    to work on: core processing is never queued behind categorising."""
+    from affilio.worker import runner
+
+    calls: list[str] = []
+    pending = {"imports": 1, "thumbnails": 1}
+
+    class Importer:
+        @classmethod
+        def build(cls, *_, **__):
+            return cls()
+
+        def run_next(self):
+            calls.append("import")
+            if pending["imports"]:
+                pending["imports"] -= 1
+                return object()
+            return None
+
+    class Thumbnails:
+        def __init__(self, *_):
+            pass
+
+        def process_pending(self, _factory) -> int:
+            calls.append("thumbnail")
+            done, pending["thumbnails"] = pending["thumbnails"], 0
+            return done
+
+    def categorise(*_, **__) -> bool:
+        calls.append("ai")
+        return True
+
+    monkeypatch.setattr(runner, "SourceImporter", Importer)
+    monkeypatch.setattr(runner, "ThumbnailGenerator", Thumbnails)
+    monkeypatch.setattr(runner.categorize, "run_next", categorise)
+    settings = desk.settings()
+    registry = MediaRootRegistry.from_settings(settings)
+    assert runner.run_once(settings=settings, registry=registry) is True  # the import
+    assert runner.run_once(settings=settings, registry=registry) is True  # its thumbnail
+    assert "ai" not in calls
+    assert runner.run_once(settings=settings, registry=registry) is True  # nothing else: AI
+    assert calls == ["import", "import", "thumbnail", "import", "thumbnail", "ai"]
+    # One request per pass: a new import is looked for before the next one.
+    pending["imports"] = 1
+    assert runner.run_once(settings=settings, registry=registry) is True
+    assert calls[-1] == "import"
+    assert categorize.CALL_TIMEOUT_SECONDS <= 30
+
+
 def test_the_model_s_answer_is_never_guessed() -> None:
     assert categorize.parse_choice('{"category": "2"}', 3) == 1
     assert categorize.parse_choice('{"category": "none"}', 3) is None

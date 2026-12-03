@@ -41,6 +41,7 @@ from affilio.modules.studio.models import StudioAsset
 log = structlog.get_logger("affilio.studio.categorize")
 
 MAX_IMAGE_BYTES = 2_000_000
+CALL_TIMEOUT_SECONDS = 30.0
 # A source whose thumbnail never arrives is categorised from its text after this long.
 THUMBNAIL_WAIT = timedelta(minutes=5)
 NONE = "none"
@@ -123,9 +124,13 @@ class ClaudeCategorizer:
 
         if settings.anthropic_api_key is None:
             raise CategorizerError("ANTHROPIC_API_KEY is not set")
-        # The worker does one thing at a time: a slow answer must not hold up imports for long.
+        # The worker does one thing at a time, and categorising is the last thing it does. While
+        # Claude is asked, an import that arrives waits: at most about a minute (30 s, one
+        # retry), which also stays inside the worker's 120 s heartbeat.
         self._client = anthropic.Anthropic(
-            api_key=settings.anthropic_api_key.get_secret_value(), timeout=45.0, max_retries=1
+            api_key=settings.anthropic_api_key.get_secret_value(),
+            timeout=CALL_TIMEOUT_SECONDS,
+            max_retries=1,
         )
         self._model = settings.ai_caption_model
 
