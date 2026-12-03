@@ -10,6 +10,8 @@ import {
   videoState,
   workspaceOf,
 } from "./importer.js";
+import { createQueue } from "./queue.js";
+import { idbStore } from "./queue-store.js";
 
 // The toolbar popup and the panel on Douyin video pages talk to this worker; everything starts
 // with a click. AFFILIO is never opened by the extension: files go straight to its import.
@@ -120,6 +122,72 @@ async function download(url, media) {
   return { state: "downloading" };
 }
 
+// ------------------------------------------------------------------------- the queue (0.4)
+// Entries and files are in IndexedDB, so the queue outlives this worker. Chrome stops an idle
+// worker after about 30 seconds: while a run is on, a light extension call keeps it awake, and
+// an alarm starts it again (and the run with it) if Chrome stopped it anyway.
+const ALARM = "reup-queue";
+const queue = createQueue({
+  store: idbStore(),
+  connect: connection,
+  storage: async () => {
+    try {
+      const { quota, usage } = await navigator.storage.estimate();
+      return Number.isFinite(quota) && Number.isFinite(usage) ? { quota, usage } : null;
+    } catch {
+      return null;
+    }
+  },
+  notify: () => void chrome.runtime.sendMessage({ type: "queue:changed" }).catch(() => undefined),
+});
+
+let awake = null;
+async function work() {
+  await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
+  awake ??= setInterval(() => void chrome.runtime.getPlatformInfo(), 20000);
+  try {
+    const run = await queue.pump();
+    if (!run.active) await chrome.alarms.clear(ALARM);
+    return run;
+  } finally {
+    clearInterval(awake);
+    awake = null;
+  }
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === ALARM) void work();
+});
+// Every start of the worker: after Chrome stopped it, after a browser restart, after an update.
+void queue.resume().then((run) => (run.active ? work() : undefined));
+
+const QUEUE_ACTIONS = {
+  "queue:get": () => undefined,
+  "queue:send": async () => {
+    await queue.sendAll();
+    void work();
+  },
+  "queue:stop": () => queue.stop(),
+  "queue:retry": async (m) => {
+    await queue.retry(m.id);
+    void work();
+  },
+  "queue:cancel": (m) => queue.cancel(m.id),
+  "queue:remove": (m) => queue.remove(m.id),
+  "queue:clear": () => queue.clearFinished(),
+  "queue:describe": (m) => queue.describe(m.id, m),
+};
+// Only this extension's own pages (the popup) manage the queue.
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  const action = QUEUE_ACTIONS[message?.type];
+  if (!action || sender.id !== chrome.runtime.id) return false;
+  if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
+  Promise.resolve(action(message))
+    .then(() => queue.state())
+    .then(respond, () => respond(null));
+  return true;
+});
+
 function failure(error) {
   return error instanceof StepError
     ? { error: error.kind, message: error.message }
@@ -141,7 +209,18 @@ chrome.runtime.onConnect.addListener((port) => {
       if (message.type === "status") reply({ type: "status", ...(await status(url)) });
       else if (message.type === "download")
         reply({ type: "done", ...(await download(url, message.media)) });
-      else if (message.type === "send") {
+      else if (message.type === "queue") {
+        // Answers carry the video id: the operator may be on the next video by then.
+        const id = message.id;
+        try {
+          const result = await queue.add(url, message.media, (p) =>
+            reply({ type: "queue", id, event: "progress", ...p }),
+          );
+          reply({ type: "queue", id, event: "done", ...result });
+        } catch (error) {
+          reply({ type: "queue", id, event: "failed", ...failure(error) });
+        }
+      } else if (message.type === "send") {
         if (running >= PARALLEL)
           throw new StepError("busy", "Two imports are running; try again in a moment.");
         running += 1;

@@ -266,6 +266,9 @@
         <button id="download" title="Save the video file on this computer">Download</button>
         <button id="retry" hidden>Retry</button>
       </div>
+      <div class="row">
+        <button id="queue" title="Keep this video and send it later with the others">Add to queue</button>
+      </div>
     </div>
     <div class="box mini" id="mini" hidden>AFFILIO Reup</div>`;
   const $ = (id) => root.getElementById(id);
@@ -301,6 +304,7 @@
     $("retry").hidden = !retry;
     $("send").disabled = busy || !send;
     $("download").disabled = busy || !save;
+    $("queue").disabled = busy || !send;
     $("bar").hidden = bar === null;
     if (bar !== null) $("fill").style.width = `${bar}%`;
     // The toolbar popup shows the same state.
@@ -315,7 +319,7 @@
     if (message.type === "reup:get") respond({ state });
     else if (
       message.type === "reup:run" &&
-      ["send", "download", "retry"].includes(message.action)
+      ["send", "download", "retry", "queue"].includes(message.action)
     ) {
       if (message.action === "retry") run(lastAction === "status" ? "status" : lastAction);
       else run(message.action);
@@ -323,7 +327,47 @@
     }
   });
 
+  // Adding to the queue does not hold the panel: the operator moves on while the file is
+  // fetched. An answer is shown only while its video is still the one on screen.
+  function onQueue(m) {
+    if (Number.isInteger(m.count)) $("queue").textContent = `Add to queue (${m.count})`;
+    if (m.id !== pageVideoId()) return;
+    if (m.event === "progress") {
+      const pct = m.total ? Math.round((m.done / m.total) * 100) : 5;
+      return show("", "Adding", `Getting the video… ${(m.done / 1048576).toFixed(1)} MB`, {
+        bar: pct,
+      });
+    }
+    if (m.event === "failed") {
+      const person = needsPerson();
+      if (m.error === "douyin_verify" || person)
+        return show(
+          "warn",
+          "Verify",
+          person === "login"
+            ? "Douyin asks you to log in. Do it on this page, then press Retry."
+            : m.message,
+          { retry: true },
+        );
+      return show("warn", "Not added", m.message, { retry: true });
+    }
+    if (m.state === "in_library")
+      return show("ok", "Already imported", "It is in the Source Library.", {
+        send: false,
+        save: true,
+      });
+    return show(
+      "ok",
+      "Queued",
+      m.state === "already_queued"
+        ? "Already in the queue."
+        : "In the queue. Keep browsing; send them all from the extension button.",
+      { send: false, save: true },
+    );
+  }
+
   function onMessage(m) {
+    if (m.type === "queue") return onQueue(m);
     if (m.type === "progress") {
       const pct = m.total ? Math.round((m.done / m.total) * 100) : null;
       const mb = (m.done / 1048576).toFixed(1);
@@ -378,6 +422,11 @@
 
   function run(type) {
     lastAction = type;
+    if (type === "queue") {
+      show("", "Adding", "Getting the video for the queue…", { bar: 0 });
+      connect().postMessage({ type, id: pageVideoId(), media: findMedia() });
+      return;
+    }
     // No guessing beforehand: the download itself says whether Douyin refuses.
     if (type !== "status") {
       busy = true;
@@ -388,6 +437,7 @@
 
   $("send").addEventListener("click", () => run("send"));
   $("download").addEventListener("click", () => run("download"));
+  $("queue").addEventListener("click", () => run("queue"));
   $("retry").addEventListener("click", () => run(lastAction === "status" ? "status" : lastAction));
   $("hide").addEventListener("click", () => {
     box.hidden = true;

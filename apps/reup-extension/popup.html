@@ -9,7 +9,7 @@
           13px/1.4 system-ui,
           sans-serif;
         margin: 0;
-        width: 280px;
+        width: 340px;
         color: #f5f5f4;
         background: #1c1917;
       }
@@ -94,6 +94,63 @@
         color: #fdba74;
         cursor: pointer;
       }
+      .queue {
+        border-top: 1px solid #44403c;
+        margin-top: 10px;
+        padding-top: 10px;
+      }
+      .note {
+        margin: 6px 0 0;
+        font-size: 12px;
+        color: #fdba74;
+      }
+      .list {
+        list-style: none;
+        margin: 8px 0 0;
+        padding: 0;
+        max-height: 300px;
+        overflow-y: auto;
+      }
+      .item {
+        display: flex;
+        gap: 8px;
+        padding: 6px 0;
+        border-top: 1px solid #292524;
+      }
+      .thumb {
+        width: 40px;
+        height: 56px;
+        flex: none;
+        border-radius: 6px;
+        background: #292524;
+        object-fit: cover;
+      }
+      .info {
+        flex: 1;
+        min-width: 0;
+      }
+      .title {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .sub {
+        font-size: 11px;
+        color: #a8a29e;
+      }
+      .err {
+        font-size: 11px;
+        color: #fca5a5;
+        margin-top: 2px;
+      }
+      .item button {
+        padding: 2px 7px;
+        font-size: 11px;
+        margin: 4px 4px 0 0;
+      }
+      .item .bar {
+        margin-top: 4px;
+      }
     </style>
   </head>
   <body>
@@ -105,6 +162,30 @@
         <button class="main" id="send">Send to AFFILIO</button>
         <button id="download">Download</button>
         <button id="retry" hidden>Retry</button>
+      </div>
+      <div class="row" id="queue-row" hidden>
+        <button id="queue">Add to queue</button>
+      </div>
+      <div class="queue">
+        <div class="head">
+          <span id="q-title">Queue</span><em class="badge" id="q-badge" hidden></em>
+        </div>
+        <p class="msg" id="q-empty">
+          Empty. On a Douyin video, press Add to queue; send them all from here.
+        </p>
+        <div class="row" id="q-actions" hidden>
+          <button class="main" id="q-send">Send all to AFFILIO</button>
+          <button id="q-stop" hidden>Stop</button>
+          <button id="q-save" title="Save every queued file to Downloads/AFFILIO Reup">
+            Download all
+          </button>
+        </div>
+        <p class="note" id="q-note" hidden></p>
+        <ul class="list" id="q-list"></ul>
+        <div class="row" id="q-foot" hidden>
+          <button id="q-clear">Clear finished</button>
+          <span class="sub" id="q-usage" style="align-self: center"></span>
+        </div>
       </div>
       <p class="foot">The work continues if this popup closes. <a id="options">Settings</a></p>
     </div>

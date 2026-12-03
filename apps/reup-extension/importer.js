@@ -156,7 +156,7 @@ export async function upload(api, job, { onProgress, onSession, sleep = wait } =
           workspace_id: job.workspaceId,
           filename: job.filename,
           size: job.blob.size,
-          batch_id: crypto.randomUUID(),
+          batch_id: job.batchId ?? crypto.randomUUID(),
           sha256: job.sha256,
           item: job.item,
         },

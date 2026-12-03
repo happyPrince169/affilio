@@ -74,3 +74,25 @@ Supersedes decision 2 and the R1 restriction on reading the page's media element
      pass the existing CSRF check with the operator's session cookie, sent by Chrome. The
      extension never reads, stores or sends credentials itself.
 
+
+## Amendment 0.4: batch queue (product owner brief, 2026-12-03)
+
+Extends amendment R1B. Nothing in it is withdrawn.
+
+1. **One click per video stays.** Add to queue acts on the video the operator is watching, as
+   Send to AFFILIO does, and fetches its file at that moment with the same mechanism. The
+   extension does not open pages, move the browser, list a creator's videos or call Douyin's
+   web API. A code test keeps those calls out.
+2. **Files wait in the browser.** A queued file is kept in the extension's own IndexedDB until
+   the operator removes its entry. Douyin's file addresses expire, so the address is not what is
+   kept. Nothing is deleted automatically.
+3. **"No background work" now reads:** no work the operator did not start. Send all continues
+   after the popup closes and after Chrome stops the service worker, because the operator
+   pressed it. An alarm exists only while such a run is on.
+4. **Two more fixed permissions,** neither shown as a warning and neither reaching a site:
+   `alarms` (continue an interrupted run) and `unlimitedStorage` (the browser may not evict
+   queued files).
+5. **AFFILIO is unchanged.** The queue uses the R0B import as it is. Duplicates are still
+   decided by AFFILIO (video id before upload, content at registration).
+6. **Still excluded:** profile crawling, opening links in sequence, Douyin API calls, CAPTCHA
+   or anti-bot bypass, Douyin cookies. Each would need its own decision.

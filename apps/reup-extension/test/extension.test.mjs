@@ -68,10 +68,19 @@ test("the AFFILIO address", () => {
   }
 });
 
-test("permissions stay as decided (R1B)", () => {
+test("permissions stay as decided (R1B, and 0.4 for the queue)", () => {
   const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url)));
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual(manifest.permissions, ["activeTab", "storage", "downloads"]);
+  // 0.4 adds two, neither shown to the user as a warning and neither reaching any site:
+  // `alarms` restarts an interrupted queue run, `unlimitedStorage` keeps queued files from being
+  // evicted by the browser before they are sent.
+  assert.deepEqual(manifest.permissions, [
+    "activeTab",
+    "storage",
+    "downloads",
+    "alarms",
+    "unlimitedStorage",
+  ]);
   assert.deepEqual(manifest.host_permissions, [
     "https://www.douyin.com/*",
     "https://*.douyinvod.com/*",
@@ -93,7 +102,16 @@ test("permissions stay as decided (R1B)", () => {
     assert.equal(manifest[key], undefined, key);
   }
   assert.match(manifest.key, /^MII[A-Za-z0-9+/=]+$/); // a fixed id, so AFFILIO can trust it
-  const code = ["background.js", "douyin.js", "importer.js", "options.js", "panel.js", "popup.js"]
+  const code = [
+    "background.js",
+    "douyin.js",
+    "importer.js",
+    "options.js",
+    "panel.js",
+    "popup.js",
+    "queue.js",
+    "queue-store.js",
+  ]
     .map((f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8"))
     .join("\n");
   for (const forbidden of [
@@ -106,6 +124,12 @@ test("permissions stay as decided (R1B)", () => {
     "localStorage",
     "webRequest",
     "declarativeNetRequest",
+    // The queue never moves the browser or asks Douyin for lists (ADR 0019, amendment 0.4).
+    "tabs.update",
+    "tabs.create",
+    "location.assign",
+    "location.href = ",
+    "/aweme/v1/web",
   ]) {
     assert.ok(!code.includes(forbidden), forbidden);
   }
@@ -123,6 +147,6 @@ test("the toolbar opens the popup; nothing opens AFFILIO", () => {
   // The popup only presses the panel's own buttons.
   assert.match(popup, /reup:run/);
   const panel = readFileSync(new URL("../panel.js", import.meta.url), "utf8");
-  assert.match(panel, /\["send", "download", "retry"\]\.includes\(message\.action\)/);
+  assert.match(panel, /\["send", "download", "retry", "queue"\]\.includes\(message\.action\)/);
   assert.match(panel, /sender\.id !== chrome\.runtime\.id/);
 });
