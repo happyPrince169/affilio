@@ -37,7 +37,7 @@ export function ReupView() {
   const [dragging, setDragging] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const importer = useSourceImport();
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>("library");
   const [project, setProject] = useState<string | null>(null);
   const [unclassifiedFirst, setUnclassifiedFirst] = useState(false);
   const [douyin, setDouyin] = useState<string | null>(null);
@@ -220,8 +220,8 @@ export function ReupView() {
       </Dialog>
       <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
         <TabsList>
-          <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="library">Library</TabsTrigger>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="projects">Projects</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="pt-2">

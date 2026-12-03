@@ -44,19 +44,21 @@ export function SourceDialog({ source }: { source: ReupSource }) {
     ["creator_name", "Creator"],
   ] as const;
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <DialogHeader>
-        <DialogTitle className="truncate pr-6">{source.title}</DialogTitle>
+        <DialogTitle className="line-clamp-2 pr-8 text-left leading-snug break-words">
+          {source.title}
+        </DialogTitle>
       </DialogHeader>
       <video
-        className="max-h-[50vh] w-full rounded-lg bg-black"
+        className="mx-auto max-h-[45dvh] w-full rounded-lg bg-black object-contain"
         src={absoluteApiUrl(source.preview_url) ?? undefined}
         poster={absoluteApiUrl(source.thumbnail_url) ?? undefined}
         controls
         playsInline
         preload="metadata"
       />
-      <p className="text-sm text-muted-foreground">
+      <p className="text-sm break-words text-muted-foreground">
         {[
           source.width && source.height ? `${source.width}×${source.height}` : "",
           source.duration_seconds ? formatDuration(source.duration_seconds) : "",
@@ -88,12 +90,16 @@ export function SourceDialog({ source }: { source: ReupSource }) {
         ))}
       </div>
       {can("edit") ? (
-        <Button
-          disabled={save.isPending || !form.title.trim()}
-          onClick={() => save.mutate(undefined)}
-        >
-          Save
-        </Button>
+        // On a phone the button stays in reach while the fields scroll.
+        <div className="sticky bottom-0 -mx-4 -mb-4 border-t bg-popover p-3 sm:static sm:m-0 sm:border-0 sm:p-0">
+          <Button
+            className="w-full sm:w-auto"
+            disabled={save.isPending || !form.title.trim()}
+            onClick={() => save.mutate(undefined)}
+          >
+            Save
+          </Button>
+        </div>
       ) : null}
     </div>
   );

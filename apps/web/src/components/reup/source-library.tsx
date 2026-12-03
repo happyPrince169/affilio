@@ -263,7 +263,7 @@ export function SourceLibrary(props: {
         </>
       )}
       <Dialog open={opened !== undefined} onOpenChange={(v) => (v ? null : setOpen(null))}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[92dvh] grid-cols-[minmax(0,1fr)] overflow-x-hidden overflow-y-auto sm:max-w-2xl">
           {opened ? <SourceDialog key={opened.id} source={opened} /> : null}
         </DialogContent>
       </Dialog>
