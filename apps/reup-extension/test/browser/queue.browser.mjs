@@ -37,6 +37,7 @@ const fileOf = (id) => {
   return Buffer.concat([SAMPLE, tail]);
 };
 
+const slowFiles = { on: false, release: null, closed: 0 };
 // ------------------------------------------------------------------ Douyin stand-in (HTTPS)
 const douyin = https.createServer(
   { cert: readFileSync(need("CERT")), key: readFileSync(need("KEY")) },
@@ -46,6 +47,13 @@ const douyin = https.createServer(
     if (file) {
       const bytes = fileOf(file[1]);
       response.writeHead(200, { "content-type": "video/mp4", "content-length": bytes.length });
+      if (slowFiles.on) {
+        // A long video: the first part comes, the rest only when the test lets it.
+        response.write(bytes.subarray(0, 2000));
+        slowFiles.release = () => response.end(bytes.subarray(2000));
+        request.on("close", () => (slowFiles.closed += 1));
+        return undefined;
+      }
       return response.end(bytes);
     }
     // A feed as Douyin builds it: neighbouring videos stay loaded, the one on screen is marked,
@@ -632,6 +640,46 @@ await step("18. a closed video's slide left in the page is not taken for a video
   assert.equal(await page.locator("#send").isDisabled(), true);
   assert.equal(await page.locator("#queue").isDisabled(), true);
 });
+
+await step(
+  "19. Cancel stops a long file: while adding (panel and popup) and during a send",
+  async () => {
+    await page.bringToFront();
+    await open(71, "video");
+    slowFiles.on = true; // from here on the file comes slowly, as a long video does
+    const creates = server.creates;
+    // 1. Adding, cancelled on the panel.
+    await page.locator("#queue").click();
+    await page.locator("#msg").filter({ hasText: "Getting the video" }).waitFor();
+    assert.equal(await page.locator("#cancel").isVisible(), true);
+    await page.locator("#cancel").click();
+    await page.locator("#badge").filter({ hasText: "Cancelled" }).waitFor();
+    assert.match(await message(), /Nothing was added/);
+    assert.equal(await page.locator("#cancel").isVisible(), false);
+    await until("the download was dropped", () => slowFiles.closed >= 1);
+    // 2. Adding, cancelled in the Queue Manager.
+    await page.locator("#queue").click();
+    await page.locator("#msg").filter({ hasText: "Getting the video" }).waitFor();
+    await popup.bringToFront();
+    const row = rows().filter({ hasText: "Getting the file" });
+    await row.getByRole("button", { name: "Cancel" }).click();
+    await until("entry gone", async () => (await row.count()) === 0);
+    // 3. Send to AFFILIO, cancelled while the file comes; Retry finishes it.
+    await page.bringToFront();
+    await page.locator("#badge").filter({ hasText: "Cancelled" }).waitFor();
+    await page.locator("#send").click();
+    await page.locator("#badge").filter({ hasText: "Downloading" }).waitFor();
+    await page.locator("#cancel").click();
+    await page.locator("#badge").filter({ hasText: "Cancelled" }).waitFor();
+    assert.match(await message(), /Press Retry to continue/);
+    assert.equal(server.creates, creates, "nothing reached AFFILIO");
+    assert.equal(server.library.has(vid(71)), false);
+    slowFiles.on = false;
+    await page.locator("#retry").click();
+    await page.locator("#badge").filter({ hasText: "Imported" }).waitFor({ timeout: 60000 });
+    assert.equal(server.creates, creates + 1);
+  },
+);
 
 if (LARGE_MB) {
   await step(

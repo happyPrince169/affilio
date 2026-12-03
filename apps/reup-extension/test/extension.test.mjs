@@ -152,6 +152,9 @@ test("the toolbar opens the popup; nothing opens AFFILIO", () => {
   // The popup only presses the panel's own buttons.
   assert.match(popup, /reup:run/);
   const panel = readFileSync(new URL("../panel.js", import.meta.url), "utf8");
-  assert.match(panel, /\["send", "download", "retry", "queue"\]\.includes\(message\.action\)/);
+  assert.match(
+    panel,
+    /\["send", "download", "retry", "queue", "cancel"\]\.includes\(message\.action\)/,
+  );
   assert.match(panel, /sender\.id !== chrome\.runtime\.id/);
 });

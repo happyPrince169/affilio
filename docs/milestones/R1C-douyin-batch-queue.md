@@ -87,6 +87,19 @@ Changed, for the queue and for Send to AFFILIO, Download and the status alike:
 
 Not verified on real Douyin: the fix rests on one page reading and the local stand-in.
 
+## 0.5.3: stopping a long file (operator request, 2026-12-03)
+
+- **Cancel** while a file is being fetched from Douyin: on the panel, in the popup, and on the
+  entry in the Queue Manager ("Getting the file… 12.3 of 38.5 MB"). Nothing is kept and the
+  entry disappears; the video can be added again.
+- **Cancel** during **Send to AFFILIO**: at once while the file is fetched, between chunks while
+  it is uploaded. **Retry** continues; chunks already in AFFILIO are not sent again.
+- A download that receives nothing for 60 seconds is given up with "Douyin stopped sending the
+  file after … MB", instead of waiting for ever.
+- Pause: for a queued upload, **Cancel** then **Retry** continues from where AFFILIO has it, and
+  **Stop** ends the run after the video in hand. A download from Douyin cannot be paused, only
+  cancelled and started again.
+
 ## Tests
 
 | Kind | What | Result |

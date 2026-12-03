@@ -50,7 +50,7 @@ export function createQueue({
   sleep,
   settleLimit = 15,
 }) {
-  const acquiring = new Set();
+  const acquiring = new Map(); // video id → AbortController of the file being fetched
   const cancelled = new Set();
   let current = null;
   let pumping = null;
@@ -110,7 +110,9 @@ export function createQueue({
     if (acquiring.size >= MAX_ACQUIRING) {
       throw new StepError("busy", "Three videos are being added; try again in a moment.");
     }
-    acquiring.add(id);
+    let shown = 0;
+    const fetching = new AbortController();
+    acquiring.set(id, fetching);
     await store.put({
       id,
       url: canonicalUrl(id),
@@ -164,7 +166,15 @@ export function createQueue({
       const blob = await fetchMediaImpl(media.urls, {
         maxBytes,
         expectedSize: Number(media.size) || 0,
-        onProgress: (done, total) => report({ phase: "download", done, total }),
+        onProgress: (done, total) => {
+          report({ phase: "download", done, total });
+          // For the Queue Manager, about once a second.
+          if (now() - shown >= 1000) {
+            shown = now();
+            void patch(id, { done, total });
+          }
+        },
+        signal: fetching.signal,
       });
       const room = await storage();
       if (room && room.quota - room.usage < blob.size + STORAGE_RESERVE) {
@@ -188,6 +198,12 @@ export function createQueue({
       await patch(id, { phase: null, hasFile: true, size: blob.size, sha256 });
       return { state: "queued", count: (await store.list()).length };
     } catch (error) {
+      if (fetching.signal.aborted) {
+        // The operator stopped it: there is no file and nothing to retry, so no entry either.
+        await store.remove(id);
+        notify();
+        throw new StepError("cancelled", "Cancelled. Nothing was added.");
+      }
       const message =
         error instanceof StepError ? error.message : "The video file could not be kept.";
       // Stays in the queue as failed, so a video the operator has scrolled past is not lost
@@ -382,12 +398,19 @@ export function createQueue({
   }
 
   async function cancel(id) {
+    if (acquiring.has(id)) return void acquiring.get(id).abort();
     const entry = await store.get(id);
     if (!entry) return;
     if (current === id) cancelled.add(id);
     else if (entry.status === STATUS.TRANSFERRING || ready(entry)) {
       await patch(id, { status: STATUS.CANCELLED, phase: null });
     }
+  }
+
+  /** Stops a file that is still being fetched for the queue; touches nothing else. */
+  function cancelAdd(id) {
+    acquiring.get(id)?.abort();
+    return acquiring.has(id);
   }
 
   /** The operator removes one entry and its file. Not while it is being sent: cancel first. */
@@ -435,6 +458,7 @@ export function createQueue({
   return {
     add,
     cancel,
+    cancelAdd,
     clearFinished,
     describe,
     has,

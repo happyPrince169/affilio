@@ -15,6 +15,7 @@ function render(state) {
   $("send").disabled = !state.send;
   $("download").disabled = !state.save;
   $("retry").hidden = !state.retry;
+  $("cancel").hidden = !state.cancel;
   // Only ever Douyin's own address for the video, as the panel worked it out.
   const own = /^https:\/\/www\.douyin\.com\/jingxuan\?modal_id=\d{15,21}$/.test(state.open ?? "");
   $("own").hidden = !own;
@@ -54,7 +55,7 @@ async function main() {
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (message.type === "reup:state" && sender.tab?.id === tab.id) render(message.state);
   });
-  for (const action of ["send", "download", "retry", "queue"]) {
+  for (const action of ["send", "download", "retry", "queue", "cancel"]) {
     $(action).addEventListener("click", async () =>
       render((await ask({ type: "reup:run", action }))?.state),
     );
@@ -159,7 +160,7 @@ function row(entry, run) {
   const adding = entry.phase === "acquiring";
   const [label] = LABEL[entry.status];
   const state = adding
-    ? "Getting the file…"
+    ? `Getting the file…${entry.done ? ` ${(entry.done / 1048576).toFixed(1)}${entry.total ? ` of ${(entry.total / 1048576).toFixed(1)}` : ""} MB` : ""}`
     : entry.status === "TRANSFERRING" && entry.phase === "processing"
       ? "AFFILIO is checking it…"
       : entry.status === "QUEUED" && run.active
@@ -169,7 +170,7 @@ function row(entry, run) {
     entry.title ? entry.creator : null,
     entry.categoryName,
     clock(entry.duration),
-    size(entry.size),
+    adding ? null : size(entry.size),
   ];
   if (entry.savedAt) facts.push("saved");
   info.append(element("div", "sub", [state, ...facts].filter(Boolean).join(" · ")));
@@ -181,7 +182,7 @@ function row(entry, run) {
     info.append(bar);
   }
   if (entry.error) info.append(element("div", "err", entry.error));
-  for (const [text, type] of adding ? [] : ACTIONS[entry.status]) {
+  for (const [text, type] of adding ? [["Cancel", "queue:cancel"]] : ACTIONS[entry.status]) {
     if (type === "queue:retry" && !entry.hasFile) {
       const open = element("a", "sub", "Open the video");
       open.href = entry.url;

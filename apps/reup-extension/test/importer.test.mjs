@@ -234,3 +234,55 @@ test("categories: asked from AFFILIO; an older AFFILIO simply has none", async (
   assert.deepEqual(importItem(video, { choice: "c1", options }).details, { a: 1 });
   assert.equal(importItem(video, { choice: "c1", options: null }).details, undefined);
 });
+
+test("a download can be stopped: before it starts, and in the middle of the file", async () => {
+  const before = new AbortController();
+  before.abort();
+  let asked = 0;
+  await assert.rejects(
+    fetchMedia(["https://a.douyinvod.com/1"], {
+      signal: before.signal,
+      fetchImpl: async () => ((asked += 1), file(MP4)),
+    }),
+    (e) => e.kind === "cancelled",
+  );
+  assert.equal(asked, 0);
+
+  const during = new AbortController();
+  const slow = new ReadableStream({
+    start(controller) {
+      controller.enqueue(MP4.slice(0, 100));
+      during.signal.addEventListener("abort", () =>
+        controller.error(new DOMException("aborted", "AbortError")),
+      );
+    },
+  });
+  const seen = [];
+  const download = fetchMedia(["https://a.douyinvod.com/1", "https://b.douyinvod.com/2"], {
+    signal: during.signal,
+    fetchImpl: async (url, init) => {
+      seen.push(url);
+      assert.equal(init.signal, during.signal);
+      return new Response(slow, { headers: { "content-length": String(MP4.length) } });
+    },
+    onProgress: () => during.abort(),
+  });
+  await assert.rejects(download, (e) => e.kind === "cancelled");
+  assert.equal(seen.length, 1, "the other address is not tried after a cancel");
+});
+
+test("a file that stops coming is given up, with what had arrived", async () => {
+  const stuck = new ReadableStream({
+    start(controller) {
+      controller.enqueue(MP4.slice(0, 100)); // and then nothing, for ever
+    },
+  });
+  await assert.rejects(
+    fetchMedia(["https://a.douyinvod.com/1"], {
+      stallMs: 30,
+      fetchImpl: async () =>
+        new Response(stuck, { headers: { "content-length": String(MP4.length) } }),
+    }),
+    (e) => e.kind === "network" && /stopped sending the file after 0\.0 MB/.test(e.message),
+  );
+});

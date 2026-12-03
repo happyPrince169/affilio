@@ -23,6 +23,7 @@ const HINTS = {
 };
 const PARALLEL = 2;
 const jobs = new Map(); // video id → { blob, sha256, importId } kept for Retry
+const sending = new Map(); // video id → AbortController of a Send to AFFILIO in progress
 let running = 0;
 
 async function connection() {
@@ -60,6 +61,19 @@ async function status(url) {
 async function importVideo(url, media, report) {
   const page = readPage(url);
   if (page.kind !== "video") throw new StepError("unsupported", HINTS.not_video);
+  const stop = new AbortController();
+  sending.set(page.id, stop);
+  try {
+    return await importSteps(page, media, report, stop.signal);
+  } finally {
+    sending.delete(page.id);
+  }
+}
+
+async function importSteps(page, media, report, signal) {
+  const halt = () => {
+    if (signal.aborted) throw new StepError("cancelled", "Cancelled. Press Retry to continue.");
+  };
   if (!media?.urls?.length) {
     throw new StepError(
       "blocked_media",
@@ -68,6 +82,7 @@ async function importVideo(url, media, report) {
         : `No video file was found on this page (${media?.seen ?? "no video"}). Let the video play, then press Retry.`,
     );
   }
+  halt();
   const { api, base, workspace } = await connection();
   const link = await videoState(api, workspace.id, canonicalUrl(page.id));
   if (link.state === "in_library") return { state: "in_library" };
@@ -82,6 +97,7 @@ async function importVideo(url, media, report) {
       maxBytes: summary.max_file_bytes,
       expectedSize: Number(media.size) || 0,
       onProgress: (done, total) => report({ phase: "download", done, total }),
+      signal,
     });
     job.sha256 = await sha256Hex(job.blob);
     jobs.set(page.id, job);
@@ -105,7 +121,11 @@ async function importVideo(url, media, report) {
     },
     {
       onSession: (id) => (job.importId = id),
-      onProgress: (done, total) => report({ phase: "upload", done, total }),
+      // Between chunks: what has arrived stays in AFFILIO, and Retry sends only the rest.
+      onProgress: (done, total) => {
+        halt();
+        report({ phase: "upload", done, total });
+      },
     },
   );
   report({ phase: "processing" });
@@ -235,7 +255,12 @@ chrome.runtime.onConnect.addListener((port) => {
         : null;
     const url = named ?? tab;
     try {
-      if (message.type === "categories")
+      if (message.type === "cancel") {
+        // Stops what this video is doing: a file being fetched for the queue, or a send.
+        const id = named ? message.id : readPage(tab).id;
+        sending.get(id)?.abort();
+        queue.cancelAdd(id);
+      } else if (message.type === "categories")
         reply({ type: "categories", ...(await categoryChoices()) });
       else if (message.type === "status") reply({ type: "status", ...(await status(url)) });
       else if (message.type === "download")

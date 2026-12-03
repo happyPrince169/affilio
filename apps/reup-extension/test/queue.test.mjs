@@ -565,3 +565,42 @@ test("an AFFILIO from before categories is sent nothing it would refuse", async 
     "source_video_id",
   ]);
 });
+
+test("a file still being fetched can be cancelled: nothing is kept, and it can be added again", async () => {
+  const store = memoryStore();
+  let release;
+  const queue = createQueue({
+    store,
+    connect: async () => {
+      throw new StepError("network", "offline");
+    },
+    // A long video: the fetch only ends when it is aborted (or released).
+    fetchMediaImpl: (urls, { signal }) =>
+      new Promise((resolve, reject) => {
+        release = () => resolve(mp4(1));
+        signal.addEventListener("abort", () => reject(new StepError("cancelled", "Cancelled.")));
+      }),
+    sleep: nowait,
+  });
+  const adding = queue.add(page(1), media(1));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  let [entry] = (await queue.state()).entries;
+  assert.equal(entry.phase, "acquiring");
+  assert.equal(await queue.remove(id(1)), false, "not removable while it is fetched: cancel it");
+  assert.equal(queue.cancelAdd(id(2)), false, "another video is not touched");
+  await queue.cancel(id(1));
+  await assert.rejects(
+    adding,
+    (e) => e.kind === "cancelled" && /Nothing was added/.test(e.message),
+  );
+  assert.deepEqual((await queue.state()).entries, []);
+  assert.equal(await store.getFile(id(1)), null);
+
+  const again = queue.add(page(1), media(1));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  release();
+  assert.equal((await again).state, "queued");
+  [entry] = (await queue.state()).entries;
+  assert.equal(entry.status, STATUS.QUEUED);
+  assert.equal(entry.hasFile, true);
+});

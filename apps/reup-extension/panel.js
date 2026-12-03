@@ -371,6 +371,7 @@
         <button class="main" id="send">Send to AFFILIO</button>
         <button id="download" title="Save the video file on this computer">Download</button>
         <button id="retry" hidden>Retry</button>
+        <button id="cancel" hidden>Cancel</button>
       </div>
       <a class="own" id="own" target="_blank" rel="noreferrer" hidden>Open this video on its own page ↗</a>
       <div class="row">
@@ -406,8 +407,9 @@
     tone,
     badge,
     message,
-    { retry = false, send = true, save = send, bar = null, own = false } = {},
+    { retry = false, send = true, save = send, bar = null, own = false, cancel = false } = {},
   ) {
+    $("cancel").hidden = !cancel;
     // `own`: offer the video's own page, where Douyin usually gives a whole file.
     const id = own ? pageVideoId() : null;
     const there = location.pathname === "/jingxuan" && addressVideoId() === id;
@@ -424,7 +426,17 @@
     $("bar").hidden = bar === null;
     if (bar !== null) $("fill").style.width = `${bar}%`;
     // The toolbar popup shows the same state.
-    state = { tone, badge, message, retry, send: !busy && send, save: !busy && save, bar, open };
+    state = {
+      tone,
+      badge,
+      message,
+      retry,
+      cancel,
+      send: !busy && send,
+      save: !busy && save,
+      bar,
+      open,
+    };
     chrome.runtime.sendMessage({ type: "reup:state", state }).catch(() => undefined);
   }
 
@@ -435,9 +447,10 @@
     if (message.type === "reup:get") respond({ state });
     else if (
       message.type === "reup:run" &&
-      ["send", "download", "retry", "queue"].includes(message.action)
+      ["send", "download", "retry", "queue", "cancel"].includes(message.action)
     ) {
-      if (message.action === "retry") run(lastAction === "status" ? "status" : lastAction);
+      if (message.action === "cancel") stopIt();
+      else if (message.action === "retry") run(lastAction === "status" ? "status" : lastAction);
       else run(message.action);
       respond({ state });
     }
@@ -452,9 +465,11 @@
       const pct = m.total ? Math.round((m.done / m.total) * 100) : 5;
       return show("", "Adding", `Getting the video… ${(m.done / 1048576).toFixed(1)} MB`, {
         bar: pct,
+        cancel: true,
       });
     }
     if (m.event === "failed") {
+      if (m.error === "cancelled") return show("", "Cancelled", m.message);
       const person = needsPerson();
       if (m.error === "douyin_verify" || person)
         return show(
@@ -526,14 +541,16 @@
       const pct = m.total ? Math.round((m.done / m.total) * 100) : null;
       const mb = (m.done / 1048576).toFixed(1);
       if (m.phase === "download")
-        show("", "Downloading", `Getting the video… ${mb} MB`, { bar: pct ?? 5 });
+        show("", "Downloading", `Getting the video… ${mb} MB`, { bar: pct ?? 5, cancel: true });
       else if (m.phase === "upload")
-        show("", "Uploading", `Sending to AFFILIO… ${pct ?? 0}%`, { bar: pct ?? 0 });
+        show("", "Uploading", `Sending to AFFILIO… ${pct ?? 0}%`, { bar: pct ?? 0, cancel: true });
       else show("", "Processing", "AFFILIO is checking the file…", { bar: 100 });
       return;
     }
     busy = false;
     if (m.type === "failed") {
+      if (m.error === "cancelled")
+        return show("", "Cancelled", "Stopped. Press Retry to continue.", { retry: true });
       const person = needsPerson();
       if (m.error === "affilio_login") return show("warn", "Sign in", m.message, { retry: true });
       if (m.error === "douyin_verify" || person)
@@ -578,10 +595,16 @@
     }
   }
 
+  function stopIt() {
+    $("cancel").disabled = true;
+    connect().postMessage({ type: "cancel", id: pageVideoId() });
+    setTimeout(() => ($("cancel").disabled = false), 1500);
+  }
+
   function run(type) {
     lastAction = type;
     if (type === "queue") {
-      show("", "Adding", "Getting the video for the queue…", { bar: 0 });
+      show("", "Adding", "Getting the video for the queue…", { bar: 0, cancel: true });
       connect().postMessage({ type, id: pageVideoId(), media: findMedia() });
       return;
     }
@@ -600,6 +623,7 @@
   $("send").addEventListener("click", () => run("send"));
   $("download").addEventListener("click", () => run("download"));
   $("queue").addEventListener("click", () => run("queue"));
+  $("cancel").addEventListener("click", stopIt);
   $("retry").addEventListener("click", () => run(lastAction === "status" ? "status" : lastAction));
   $("hide").addEventListener("click", () => {
     box.hidden = true;

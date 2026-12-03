@@ -118,17 +118,31 @@ export async function looksLikeVideo(blob) {
   return ftyp || ebml;
 }
 
+/** No byte for this long means the download is stuck. */
+export const STALL_MS = 60000;
+class Stalled extends Error {}
+
 /** The first of the page's media addresses that gives a whole video file. */
 export async function fetchMedia(
   urls,
-  { fetchImpl = fetch, maxBytes = 0, expectedSize = 0, onProgress } = {},
+  {
+    fetchImpl = fetch,
+    maxBytes = 0,
+    expectedSize = 0,
+    onProgress,
+    signal,
+    stallMs = STALL_MS,
+  } = {},
 ) {
   let last = null;
+  const stopped = () => new StepError("cancelled", "Cancelled.");
   for (const url of urls) {
+    if (signal?.aborted) throw stopped();
     let response;
     try {
-      response = await fetchImpl(url, { credentials: "omit" });
+      response = await fetchImpl(url, { credentials: "omit", signal });
     } catch {
+      if (signal?.aborted) throw stopped();
       last = new StepError("network", "The video file could not be downloaded (network).");
       continue;
     }
@@ -151,7 +165,30 @@ export async function fetchMedia(
     const parts = [];
     let received = 0;
     for (;;) {
-      const { done, value } = await reader.read();
+      let step;
+      let watch;
+      try {
+        // A file that stops coming is given up after a while, instead of waiting for ever.
+        step = await Promise.race([
+          reader.read(),
+          new Promise((_, reject) => {
+            watch = setTimeout(() => reject(new Stalled()), stallMs);
+          }),
+        ]);
+      } catch (error) {
+        if (signal?.aborted) throw stopped();
+        if (error instanceof Stalled) {
+          await reader.cancel().catch(() => undefined);
+          throw new StepError(
+            "network",
+            `Douyin stopped sending the file after ${(received / 1048576).toFixed(1)} MB. Press Retry.`,
+          );
+        }
+        throw error;
+      } finally {
+        clearTimeout(watch);
+      }
+      const { done, value } = step;
       if (done) break;
       parts.push(value);
       received += value.length;
