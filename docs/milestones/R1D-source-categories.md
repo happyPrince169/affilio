@@ -60,6 +60,19 @@ Verified means: the field names were seen in the page data of one public video o
 login (3 page loads, read only). Everything read from the screen is best effort: when a marker is
 missing the detail is left out, and the video is imported all the same.
 
+## 0.5.1: found in the first real use (2026-12-03)
+
+- **A feed gives no whole file for some videos** (streamed in separate video and audio pieces),
+  and F5 on a search page closes the video instead of reloading it. When no file is found, the
+  panel and the popup now show **Open this video on its own page**: a link to
+  `douyin.com/video/<id>` that the operator clicks; the video is added from there. Whether that
+  page always carries a whole file is **not verified**; it did in most earlier observations.
+- **The creator's name carried the label of the verified badge** ("认证徽章"). It is left out.
+- **Back on the search results, the panel still offered the video just closed.** A slide counts as
+  on screen only when the address names a video or the slide lies in the middle of the screen.
+
+Local browser test: 18 steps (17 without the optional large file), three new.
+
 ## Tests
 
 | Kind | What | Result |

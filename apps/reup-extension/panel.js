@@ -4,6 +4,7 @@
   if (window.__affilioReup) return;
   window.__affilioReup = true;
 
+  const OWN_PAGE = "https://www.douyin.com/video/";
   const CHALLENGE = [
     "#captcha_container",
     "#captcha-verify-image",
@@ -42,7 +43,14 @@
   // on screen with its id. That mark says which video the operator is looking at; the address
   // is used when there is no mark.
   const VIDEO_ID = /^\d{15,21}$/;
+  const addressVideoId = () =>
+    location.pathname.match(/\/video\/(\d{15,21})/)?.[1] ??
+    new URLSearchParams(location.search).get("modal_id");
   function activeSlide() {
+    // After a video is closed Douyin may keep its slide in the page, out of sight. When the
+    // address names no video, a slide counts only if it is what lies in the middle of the screen.
+    const named = Boolean(addressVideoId());
+    const middle = named ? [] : document.elementsFromPoint(innerWidth / 2, innerHeight / 2);
     return (
       [...document.querySelectorAll("[data-e2e='feed-active-video'][data-e2e-vid]")].find(
         (element) => {
@@ -52,16 +60,14 @@
             box.width > 120 &&
             box.height > 120 &&
             box.bottom > 0 &&
-            box.top < innerHeight
+            box.top < innerHeight &&
+            (named || middle.some((top) => element.contains(top)))
           );
         },
       ) ?? null
     );
   }
-  const pageVideoId = () =>
-    activeSlide()?.getAttribute("data-e2e-vid") ??
-    location.pathname.match(/\/video\/(\d{15,21})/)?.[1] ??
-    new URLSearchParams(location.search).get("modal_id");
+  const pageVideoId = () => activeSlide()?.getAttribute("data-e2e-vid") ?? addressVideoId();
 
   /**
    * A streamed player loads one MP4 file in ranges; the page's own network records name it. Only an
@@ -197,6 +203,15 @@
     }
   }
 
+  /** The creator's name as written, without the label of a badge beside it ("认证徽章"). */
+  function nameOf(element) {
+    if (!element) return null;
+    const copy = element.cloneNode(true);
+    for (const extra of copy.querySelectorAll("svg, img, [aria-hidden='true']")) extra.remove();
+    const name = (copy.textContent ?? "").replace(/\s*认证徽章\s*/gu, " ").trim();
+    return name || null;
+  }
+
   const sourcesOf = (video) => [
     ...new Set(
       [video.currentSrc, video.src, ...[...video.querySelectorAll("source")].map((s) => s.src)]
@@ -239,7 +254,7 @@
     const video = candidates.find((v) => sourcesOf(v).length) ?? null;
     const unique = video ? sourcesOf(video) : [];
     const within = slide ?? document;
-    const creator = CREATOR.map((s) => within.querySelector(s)?.textContent?.trim()).find(Boolean);
+    const creator = CREATOR.map((s) => nameOf(within.querySelector(s))).find(Boolean);
     const onScreen = slide?.querySelector("[data-e2e='video-desc']")?.textContent?.trim();
     const pageTitle = (onScreen || document.title).slice(0, 300);
     const all = [...document.querySelectorAll("video")];
@@ -334,6 +349,8 @@
         cursor: pointer; background: #44403c; color: inherit; }
       button.main { background: #f97316; color: #1c1917; font-weight: 600; flex: 1; }
       button:disabled { opacity: .5; cursor: default; }
+      .own { display: block; margin-top: 8px; font-size: 12px; color: #fdba74; }
+      .own[hidden], .pick[hidden] { display: none; }
       .pick { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 11px;
         color: #a8a29e; }
       select { flex: 1; min-width: 0; font: inherit; font-size: 12px; color: #f5f5f4;
@@ -353,6 +370,7 @@
         <button id="download" title="Save the video file on this computer">Download</button>
         <button id="retry" hidden>Retry</button>
       </div>
+      <a class="own" id="own" target="_blank" rel="noreferrer" hidden>Open this video on its own page ↗</a>
       <div class="row">
         <button id="queue" title="Keep this video and send it later with the others">Add to queue</button>
       </div>
@@ -386,8 +404,13 @@
     tone,
     badge,
     message,
-    { retry = false, send = true, save = send, bar = null } = {},
+    { retry = false, send = true, save = send, bar = null, own = false } = {},
   ) {
+    // `own`: offer the video's own page, where Douyin usually gives a whole file.
+    const id = own ? pageVideoId() : null;
+    const open = id && !/\/video\/\d/.test(location.pathname) ? OWN_PAGE + id : null;
+    $("own").hidden = !open;
+    if (open) $("own").href = open;
     $("badge").className = `badge ${tone}`;
     $("badge").textContent = badge;
     $("msg").textContent = message;
@@ -398,7 +421,7 @@
     $("bar").hidden = bar === null;
     if (bar !== null) $("fill").style.width = `${bar}%`;
     // The toolbar popup shows the same state.
-    state = { tone, badge, message, retry, send: !busy && send, save: !busy && save, bar };
+    state = { tone, badge, message, retry, send: !busy && send, save: !busy && save, bar, open };
     chrome.runtime.sendMessage({ type: "reup:state", state }).catch(() => undefined);
   }
 
@@ -439,7 +462,10 @@
             : m.message,
           { retry: true },
         );
-      return show("warn", "Not added", m.message, { retry: true });
+      return show("warn", "Not added", m.message, {
+        retry: true,
+        own: m.error === "blocked_media",
+      });
     }
     if (m.state === "in_library")
       return show("ok", "Already imported", "It is in the Source Library.", {
@@ -519,7 +545,7 @@
       if (m.error === "duplicate")
         return show("ok", "Already imported", m.message, { send: false, save: true });
       if (m.error === "unsupported") return show("", "Unsupported", m.message, { send: false });
-      return show("warn", "Failed", m.message, { retry: true });
+      return show("warn", "Failed", m.message, { retry: true, own: m.error === "blocked_media" });
     }
     if (m.type === "status") {
       // An answer about a video the operator has already left says nothing about this one.

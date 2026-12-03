@@ -15,6 +15,10 @@ function render(state) {
   $("send").disabled = !state.send;
   $("download").disabled = !state.save;
   $("retry").hidden = !state.retry;
+  // Only ever Douyin's own address for the video, as the panel worked it out.
+  const own = /^https:\/\/www\.douyin\.com\/video\/\d{15,21}$/.test(state.open ?? "");
+  $("own").hidden = !own;
+  if (own) $("own").href = state.open;
   $("queue-row").hidden = false;
   $("queue").disabled = !state.send;
   $("bar").hidden = state.bar === null || state.bar === undefined;

@@ -103,7 +103,7 @@ export function createQueue({
       throw new StepError(
         "blocked_media",
         media?.streamed
-          ? `This video is streamed and its file address was not found (${media.seen}). Reload the page (F5) and try again; otherwise use Douyin's own download and choose the file in AFFILIO.`
+          ? `This video is streamed and its file address was not found (${media.seen}). Open it on its own page (the link below) and press the button there; otherwise use Douyin's own download and choose the file in AFFILIO.`
           : `No video file was found on this page (${media?.seen ?? "no video"}). Let the video play, then try again.`,
       );
     }

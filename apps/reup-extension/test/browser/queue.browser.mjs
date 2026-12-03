@@ -57,7 +57,8 @@ const douyin = https.createServer(
         .map((n) => vid(Number(n)));
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       return response.end(`<!doctype html><title>发现更多精彩视频 - 抖音搜索</title>
-        <style>body{margin:0}.slide{height:100vh}</style>
+        <style>body{margin:0}.slide{height:100vh}
+          ${url.searchParams.has("closed") ? ".slide{position:absolute;left:-5000px;width:400px}" : ""}</style>
         ${ids
           .map(
             (
@@ -66,7 +67,7 @@ const douyin = https.createServer(
             ) => `<div class="slide" data-e2e-vid="${id}"${i ? "" : ' data-e2e="feed-active-video"'}>
               <div>
                 <a href="//www.douyin.com/user/MS4wLjABAAAAfeed${id.slice(-5)}_0123456789">
-                  <span data-e2e="video-author-title">@feedcreator${Number(id.slice(-5))}</span>
+                  <span data-e2e="video-author-title">@feedcreator${Number(id.slice(-5))}<span>认证徽章</span></span>
                 </a>
                 <span>· 5月3日</span>
               </div>
@@ -75,7 +76,9 @@ const douyin = https.createServer(
               <span data-e2e="feed-comment-icon">613</span>
               <span>合集 · 训练 | 更新至第92集</span>
               <div data-e2e="video-desc">Feed video ${Number(id.slice(-5))} #tag</div>
-              <video muted width="360" height="480" src="https://v.douyinvod.com/file/${id}.mp4"></video>
+              <video muted width="360" height="480" ${
+                url.searchParams.has("nofile") ? "" : `src="https://v.douyinvod.com/file/${id}.mp4"`
+              }></video>
             </div>`,
           )
           .join("")}
@@ -599,6 +602,33 @@ await step(
     assert.equal(sent(42).creator_id, "MS4wLjABAAAAfeed00042_0123456789");
   },
 );
+
+await step("17. no whole file in a feed: the video's own page is offered, and works", async () => {
+  await page.bringToFront();
+  await page.goto(`https://www.douyin.com/search/abc?feed=51,52&nofile=1&modal_id=${vid(51)}`);
+  await page.locator("#badge").filter({ hasText: "New" }).waitFor();
+  assert.equal(await page.locator("#own").isVisible(), false);
+  await page.locator("#queue").click();
+  await page.locator("#badge").filter({ hasText: "Not added" }).waitFor();
+  assert.match(await message(), /No video file was found on this page|its own page/);
+  const own = page.locator("#own");
+  assert.equal(await own.getAttribute("href"), `https://www.douyin.com/video/${vid(51)}`);
+  assert.equal(await own.getAttribute("target"), "_blank");
+  const [opened] = await Promise.all([context.waitForEvent("page"), own.click()]);
+  await opened.locator("#badge").filter({ hasText: "New" }).waitFor();
+  await opened.locator("#queue").click();
+  await opened.locator("#badge").filter({ hasText: "Queued" }).waitFor();
+  assert.equal(await opened.locator("#own").isVisible(), false, "already on its own page");
+  await opened.close();
+});
+
+await step("18. a closed video's slide left in the page is not taken for a video", async () => {
+  await page.bringToFront();
+  await page.goto("https://www.douyin.com/search/abc?feed=61,62&closed=1");
+  await page.locator("#badge").filter({ hasText: "Unsupported" }).waitFor();
+  assert.equal(await page.locator("#send").isDisabled(), true);
+  assert.equal(await page.locator("#queue").isDisabled(), true);
+});
 
 if (LARGE_MB) {
   await step(

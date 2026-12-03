@@ -94,6 +94,16 @@
         color: #fdba74;
         cursor: pointer;
       }
+      .own {
+        display: block;
+        margin-top: 8px;
+        font-size: 12px;
+        color: #fdba74;
+      }
+      .own[hidden],
+      .pick[hidden] {
+        display: none;
+      }
       .pick {
         display: flex;
         align-items: center;
@@ -182,6 +192,9 @@
         <button id="download">Download</button>
         <button id="retry" hidden>Retry</button>
       </div>
+      <a class="own" id="own" target="_blank" rel="noreferrer" hidden
+        >Open this video on its own page ↗</a
+      >
       <div class="row" id="queue-row" hidden>
         <button id="queue">Add to queue</button>
       </div>
