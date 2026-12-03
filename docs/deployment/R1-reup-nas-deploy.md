@@ -154,7 +154,7 @@ to it by hand.
 | 2 | operator | 3.2 storage, with its gate |
 | 3 | operator | 3.3 `.env` |
 | 4 | Claude | `pnpm nas:sync`. Sends source only; the working tree carries the owner's local `README.md` and `docs/deployment/R1-autopilot-deploy.md` edits, as before |
-| 5 | Claude | `NAS_SSH_TTY=0 pnpm nas:deploy check` (preflight, no sudo, changes nothing) |
+| 5 | operator | `pnpm nas:deploy check` (preflight, changes nothing). It needs sudo while the live-publishing cap is `true`: the check reads Settings from the database through Docker. Without sudo it refuses with "the database could not be checked" |
 | 6 | operator | confirm live publishing is still off in Settings and nothing is uploading (the preflight refuses otherwise, because the cap is `true`); pin the running images (6.1), then `pnpm nas:deploy deploy` (sudo once): pre-deploy dump, build, api runs `alembic upgrade head` (0028 → 0033), health checks |
 | 7 | both | section 5 checks |
 
@@ -326,5 +326,5 @@ back the exact pre-deploy state and loses every write since, ordinary publishing
 
 Claude runs locally:
 - the merge;
-- `nas:dry-run`, `nas:sync`, `nas:deploy check` and `nas:status`. These need no sudo, and
-  `nas:sync` only after approval.
+- `nas:dry-run`, `nas:sync` and `nas:status`. These need no sudo, and `nas:sync` only after
+  approval. `nas:deploy check` is the operator's while the cap is `true` (step 5).
