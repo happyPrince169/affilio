@@ -1,5 +1,6 @@
 import { cn } from "cn";
 
+import { FishMark } from "@/components/brand/fish-mark";
 import { siteConfig } from "@/config/site";
 
 interface BrandLogoProps {
@@ -10,12 +11,7 @@ interface BrandLogoProps {
 export function BrandLogo({ className, showWordmark = true }: BrandLogoProps) {
   return (
     <div className={cn("flex items-center gap-2.5", className)}>
-      <span
-        aria-hidden
-        className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand text-sm font-bold tracking-tight text-brand-foreground shadow-sm"
-      >
-        A
-      </span>
+      <FishMark className="size-8 shrink-0 rounded-lg shadow-sm ring-1 ring-foreground/10" />
       {showWordmark ? (
         <span className="flex flex-col leading-none">
           <span className="text-sm font-semibold tracking-[0.18em]">{siteConfig.name}</span>

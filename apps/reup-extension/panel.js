@@ -340,6 +340,7 @@
         box-shadow: 0 8px 24px #0006; }
       .head { display: flex; align-items: center; gap: 6px; font-weight: 600; }
       .head span { flex: 1; }
+      .mark { width: 20px; height: 20px; flex: none; }
       .badge { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
         background: #44403c; }
       .badge.new { background: #f97316; color: #1c1917; }
@@ -363,7 +364,7 @@
       .mini { cursor: pointer; }
     </style>
     <div class="box" part="box">
-      <div class="head"><span>AFFILIO Reup</span><em class="badge" id="badge">…</em>
+      <div class="head"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path fill="#e11d2e" d="M60 32C52 16 31 12 19 25L5 14c2.6 6.4 3.6 12 3.6 18S7.6 43.6 5 50l14-11c12 13 33 9 41-7Z"/><path fill="#e11d2e" d="M27 19c3-7.5 11-9.5 17-6.5l-4 6.5Z"/><path fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" d="M40 22.5c-3.2 6-3.2 13 0 19"/><circle cx="49" cy="28.5" r="3.4" fill="#fff"/><circle cx="49.8" cy="28.5" r="1.5" fill="#7f0d18"/></svg><span>AFFILIO Reup</span><em class="badge" id="badge">…</em>
         <button class="x" id="hide" title="Hide">–</button></div>
       <p class="msg" id="msg">Checking…</p>
       <div class="bar" id="bar" hidden><div id="fill"></div></div>
@@ -381,7 +382,7 @@
         <select id="category" title="Filed under this category in AFFILIO when sent or queued"></select>
       </label>
     </div>
-    <div class="box mini" id="mini" hidden>AFFILIO Reup</div>`;
+    <div class="box mini" id="mini" hidden><svg class="mark" style="vertical-align:-4px;margin-right:6px" viewBox="0 0 64 64" aria-hidden="true"><path fill="#e11d2e" d="M60 32C52 16 31 12 19 25L5 14c2.6 6.4 3.6 12 3.6 18S7.6 43.6 5 50l14-11c12 13 33 9 41-7Z"/><path fill="#e11d2e" d="M27 19c3-7.5 11-9.5 17-6.5l-4 6.5Z"/><path fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" d="M40 22.5c-3.2 6-3.2 13 0 19"/><circle cx="49" cy="28.5" r="3.4" fill="#fff"/><circle cx="49.8" cy="28.5" r="1.5" fill="#7f0d18"/></svg>AFFILIO Reup</div>`;
   const $ = (id) => root.getElementById(id);
   const box = root.querySelector(".box");
   document.documentElement.appendChild(host);
