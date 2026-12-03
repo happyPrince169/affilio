@@ -1,7 +1,8 @@
 # R1D: categories and page details for Reup sources (AFFILIO + extension 0.5)
 
-Status: **implemented locally on `reup-extension-batch-04`; not merged, not deployed. Needs
-migration `0034` on the NAS and extension 0.5 in the operator's Chrome.** Decision: ADR 0019,
+Status: **AFFILIO part deployed on the NAS 2026-12-03 09:51 UTC (`44ac305`, migration `0034`);
+server checks passed. Extension 0.5.2 runs from the operator's computer. Still open: sending
+with a category and with "AI chooses" confirmed by the operator, and the 20-video validation.** Decision: ADR 0019,
 amendment 0.5.
 
 ## What changes for the operator
@@ -80,6 +81,17 @@ one: "2 streamed, 0 for this video"). The link now opens `douyin.com/jingxuan?mo
 instead. Checked on the real page for that exact video, read only and without login: its page
 data names two MP4 addresses, each serving the whole file (60,785,073 bytes, equal to the page's
 `dataSize`) without cookies. One video was checked, not all kinds.
+
+### Considered and declined by the owner (2026-12-03)
+
+Reading the record Douyin's own page keeps for each slide would let every swiped video be added
+without the extra tab. Seen on real pages (read only): the slide on screen carries the video's
+record with two whole-file addresses, the creator's id and exact counters. It needs a script
+running inside the page itself, which ADR 0019 does not allow. The owner chose to **keep the
+link** ("Open this video on its own page"). Do not build it without a new decision.
+
+Also tried and ruled out: fetching the video's page in the background without cookies. Douyin
+answers with a challenge page and no video data.
 
 ## Tests
 

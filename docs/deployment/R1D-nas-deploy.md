@@ -1,7 +1,10 @@
 # NAS deployment plan: R1D source categories, AI categorising, extension 0.4–0.5
 
-Status: **prepared 2026-12-03, awaiting the owner's approval. Nothing below has been run on the
-NAS.** Covers the local branch `reup-extension-batch-04`: R1C (extension queue), the Reup
+Status: **deployed 2026-12-03 09:51 UTC at `44ac3051ca11`.** Steps 1–5 done; section 4: the
+read-only checks passed (five services restarted and healthy, postgres untouched, schema
+`0034_source_categories`, four columns, no row filled by the migration, logs clean); the app
+checks and section 5 (validation) are still open. Rollback images: `:pre-r1d`
+(`e0b98a80c1e3`, `a4ac7cb8af7f`, schema head `0033`, verified before the deploy). Covers the local branch `reup-extension-batch-04`: R1C (extension queue), the Reup
 Library and phone fixes, and R1D (migration `0034`).
 
 ## 1. State found (read-only, 2026-12-03)
