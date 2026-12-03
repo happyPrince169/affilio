@@ -612,7 +612,10 @@ await step("17. no whole file in a feed: the video's own page is offered, and wo
   await page.locator("#badge").filter({ hasText: "Not added" }).waitFor();
   assert.match(await message(), /No video file was found on this page|its own page/);
   const own = page.locator("#own");
-  assert.equal(await own.getAttribute("href"), `https://www.douyin.com/video/${vid(51)}`);
+  assert.equal(
+    await own.getAttribute("href"),
+    `https://www.douyin.com/jingxuan?modal_id=${vid(51)}`,
+  );
   assert.equal(await own.getAttribute("target"), "_blank");
   const [opened] = await Promise.all([context.waitForEvent("page"), own.click()]);
   await opened.locator("#badge").filter({ hasText: "New" }).waitFor();

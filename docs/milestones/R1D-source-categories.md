@@ -73,6 +73,14 @@ missing the detail is left out, and the video is imported all the same.
 
 Local browser test: 18 steps (17 without the optional large file), three new.
 
+### 0.5.2 (the same day)
+
+The operator's test showed that `douyin.com/video/<id>` streamed the same video too (a 4-minute
+one: "2 streamed, 0 for this video"). The link now opens `douyin.com/jingxuan?modal_id=<id>`
+instead. Checked on the real page for that exact video, read only and without login: its page
+data names two MP4 addresses, each serving the whole file (60,785,073 bytes, equal to the page's
+`dataSize`) without cookies. One video was checked, not all kinds.
+
 ## Tests
 
 | Kind | What | Result |

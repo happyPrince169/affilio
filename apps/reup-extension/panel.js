@@ -4,7 +4,9 @@
   if (window.__affilioReup) return;
   window.__affilioReup = true;
 
-  const OWN_PAGE = "https://www.douyin.com/video/";
+  // Opened like this, Douyin's page data describes the video and names whole MP4 files for it
+  // (seen on real pages, also for a video that its /video/ page and the feed only streamed).
+  const OWN_PAGE = "https://www.douyin.com/jingxuan?modal_id=";
   const CHALLENGE = [
     "#captcha_container",
     "#captcha-verify-image",
@@ -408,7 +410,8 @@
   ) {
     // `own`: offer the video's own page, where Douyin usually gives a whole file.
     const id = own ? pageVideoId() : null;
-    const open = id && !/\/video\/\d/.test(location.pathname) ? OWN_PAGE + id : null;
+    const there = location.pathname === "/jingxuan" && addressVideoId() === id;
+    const open = id && !there ? OWN_PAGE + id : null;
     $("own").hidden = !open;
     if (open) $("own").href = open;
     $("badge").className = `badge ${tone}`;
