@@ -1,0 +1,493 @@
+"""Studio edit recipes, ASS subtitles and the render command (S1.0, no database, no network)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+from affilio.modules.media.probe import FFprobe, ProbeResult
+from affilio.modules.studio import recipes, render, subtitles
+from affilio.modules.studio.recipes import RecipeError, load_recipe, load_track, recipe_id
+from tests.media_helpers import FFMPEG, FFPROBE, build_settings, make_dirs, requires_ffmpeg
+
+GOLDEN = Path(__file__).parent / "golden" / "studio_recipes"
+BASE = {"schema_version": 1, "engine": "translate-reel@1"}
+SOURCE = render.SourceInfo(width=1920, height=1080, duration_ms=30_000, audio=True)
+
+
+def golden(name: str, actual: str) -> None:
+    """Compare with the stored file. `UPDATE_GOLDEN=1 uv run pytest …` rewrites it: read the
+    diff before committing, because that file is the engine's promised behaviour."""
+    path = GOLDEN / name
+    if os.environ.get("UPDATE_GOLDEN") == "1":
+        path.write_text(actual, encoding="utf-8")
+    assert actual == path.read_text(encoding="utf-8"), f"{name} changed"
+
+
+def recipe(**parts: object) -> recipes.Recipe:
+    return load_recipe({**BASE, **parts})
+
+
+def track() -> recipes.SubtitleTrack:
+    return load_track((GOLDEN / "track_vi.json").read_bytes())
+
+
+@pytest.fixture
+def settings(tmp_path: Path):
+    return build_settings(make_dirs(tmp_path), media_ffmpeg_path="ffmpeg", studio_threads=2)
+
+
+def plan(settings, rec: recipes.Recipe, source: render.SourceInfo = SOURCE, **kwargs: object):
+    values: dict = {
+        "settings": settings,
+        "source_path": Path("/media/sources/ws/clip.mp4"),
+        "target_path": Path("/media/studio/ab/out.mp4"),
+    }
+    return render.plan(rec, source, **{**values, **kwargs})
+
+
+def args_text(made: render.RenderPlan) -> str:
+    return json.dumps(made.describe(), indent=2, ensure_ascii=False) + "\n"
+
+
+# ----------------------------------------------------------------------------------- recipe
+
+
+def test_default_recipe_is_written_out_in_full() -> None:
+    made = recipe()
+    golden("recipe_default.json", recipes.canonical_json(made) + "\n")
+    assert recipe_id(made) == hashlib.sha256(recipes.canonical_json(made).encode()).hexdigest()
+
+
+def test_identity_ignores_spelling_and_follows_meaning() -> None:
+    plain = recipe()
+    spelled = load_recipe(
+        '{"engine":"translate-reel@1","subtitles":{"size_pct":3.6,"safe_area":{}},'
+        '"audio":{"original":"keep"},"schema_version":1}'
+    )
+    assert recipe_id(spelled) == recipe_id(plain)
+    assert recipe_id(recipe(audio={"original": "mute"})) != recipe_id(plain)
+    # Reloading what was stored gives the same recipe.
+    assert load_recipe(recipes.canonical_json(plain)) == plain
+
+
+def test_a_recipe_cannot_be_changed_after_loading() -> None:
+    made = recipe()
+    with pytest.raises(Exception, match="frozen"):
+        made.subtitles.size_pct = 7.0  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("data", "code"),
+    [
+        ({**BASE, "schema_version": 2}, "unsupported_version"),
+        ({**BASE, "schema_version": 0}, "unsupported_version"),
+        ({**BASE, "schema_version": True}, "recipe_invalid"),
+        ({**BASE, "schema_version": "1"}, "recipe_invalid"),
+        ({"engine": "translate-reel@1"}, "recipe_invalid"),
+        ({**BASE, "engine": "translate-reel@2"}, "unsupported_engine"),
+        ({**BASE, "engine": "ffmpeg -i x"}, "unsupported_engine"),
+        ([BASE], "recipe_invalid"),
+        ("{not json", "recipe_invalid"),
+        ('{"schema_version":1,"engine":"translate-reel@1","subtitles":{"size_pct":NaN}}', None),
+        (json.dumps({**BASE, "x": "y" * recipes.MAX_RECIPE_BYTES}), "recipe_too_large"),
+    ],
+)
+def test_wrong_documents_are_named(data: object, code: str | None) -> None:
+    with pytest.raises(RecipeError) as caught:
+        load_recipe(data)
+    assert code is None or caught.value.code == code
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        {"filter": "drawbox"},  # unknown field
+        {"ffmpeg_args": ["-vf", "delogo"]},
+        {"output": "reels-1080x1920-h264-v1,delogo=x=1"},
+        {"output": "4k"},
+        {"crop": {"mode": "blur"}},
+        {"crop": {"mode": "rect"}},  # no rectangle
+        {"crop": {"mode": "fill", "rect": {"x": 0, "y": 0, "width": 1, "height": 1}}},
+        {"crop": {"mode": "rect", "rect": {"x": 0.6, "y": 0, "width": 0.5, "height": 1}}},
+        {"crop": {"mode": "rect", "rect": {"x": 0, "y": 0, "width": 0.05, "height": 1}}},
+        {"crop": {"mode": "rect", "rect": {"x": "0", "y": 0, "width": 1, "height": 1}}},
+        {"trim": {"start_ms": 5000, "end_ms": 5500}},
+        {"trim": {"start_ms": -1}},
+        {"trim": {"start_ms": 1.5}},
+        {"subtitles": {"font": "Comic Sans"}},
+        {"subtitles": {"font": "DejaVu Sans:fontsdir=/etc"}},
+        {"subtitles": {"colour": "red"}},
+        {"subtitles": {"colour": "#FFFFFF&H00"}},
+        {"subtitles": {"size_pct": 12}},
+        {"subtitles": {"size_pct": "4"}},
+        {"subtitles": {"enabled": 1}},
+        {"subtitles": {"max_lines": 6}},
+        {"subtitles": {"safe_area": {"bottom_pct": 2}}},  # under the Reels buttons
+        {"subtitles": {"safe_area": {"top_pct": 0}}},
+        {"subtitles": {"size_pct": 7, "max_chars_per_line": 42}},  # cannot fit the width
+        {"subtitles": {"style_override": "{\\pos(0,0)}"}},
+        {"audio": {"original": "replace"}},
+        {"audio": {"loudness_lufs": 0}},
+        {"audio": {"filter": "volume=10"}},
+    ],
+)
+def test_out_of_bounds_parameters_are_refused(parts: dict) -> None:
+    with pytest.raises(RecipeError) as caught:
+        recipe(**parts)
+    assert caught.value.code == "recipe_invalid" and caught.value.problems
+
+
+def test_every_problem_is_reported_with_its_place() -> None:
+    with pytest.raises(RecipeError) as caught:
+        recipe(subtitles={"size_pct": 99, "max_lines": 0}, audio={"original": "x"})
+    places = " ".join(caught.value.problems)
+    assert "subtitles.size_pct" in places and "subtitles.max_lines" in places
+    assert "audio.original" in places and len(caught.value.problems) == 3
+
+
+# -------------------------------------------------------------------------------- the track
+
+
+@pytest.mark.parametrize(
+    "cues",
+    [
+        [
+            {"start_ms": 0, "end_ms": 2000, "text": "a"},
+            {"start_ms": 1500, "end_ms": 3000, "text": "b"},
+        ],
+        [
+            {"start_ms": 2000, "end_ms": 3000, "text": "a"},
+            {"start_ms": 0, "end_ms": 1000, "text": "b"},
+        ],
+        [{"start_ms": 1000, "end_ms": 1000, "text": "a"}],
+        [{"start_ms": 0, "end_ms": 50, "text": "a"}],
+        [{"start_ms": 0, "end_ms": 2000, "text": ""}],
+        [{"start_ms": 0, "end_ms": 2000, "text": "   "}],
+        [{"start_ms": 0, "end_ms": 2000, "text": "a\x00b"}],
+        [{"start_ms": 0, "end_ms": 2000, "text": "a\x1b[0m"}],
+        [{"start_ms": 0, "end_ms": 2000, "text": "a‮b"}],  # right-to-left override
+        [{"start_ms": 0, "end_ms": 2000, "text": "x" * 201}],
+        [{"start_ms": "0", "end_ms": 2000, "text": "a"}],
+        [{"start_ms": 0, "end_ms": 2000, "text": "a", "style": "Big"}],
+    ],
+)
+def test_bad_tracks_are_refused(cues: list) -> None:
+    with pytest.raises(RecipeError):
+        load_track({"language": "vi", "cues": cues})
+
+
+def test_track_language_and_size_are_checked() -> None:
+    with pytest.raises(RecipeError):
+        load_track({"language": "Vietnamese!", "cues": []})
+    with pytest.raises(RecipeError) as caught:
+        load_track(b" " * (recipes.MAX_TRACK_BYTES + 1))
+    assert caught.value.code == "recipe_too_large"
+
+
+def test_vietnamese_is_composed_before_anything_counts_it() -> None:
+    typed = unicodedata.normalize("NFD", "Tiếng Việt  đủ dấu")  # base letters + marks
+    assert len(typed) > len("Tiếng Việt  đủ dấu")
+    loaded = load_track({"language": "vi", "cues": [{"start_ms": 0, "end_ms": 900, "text": typed}]})
+    assert loaded.cues[0].text == "Tiếng Việt đủ dấu"
+    assert unicodedata.is_normalized("NFC", loaded.cues[0].text)
+
+
+# ------------------------------------------------------------------------------ subtitles
+
+
+def test_ass_default_style() -> None:
+    made = recipe()
+    golden("subtitles_default.ass", subtitles.build_ass(track(), made.subtitles, made.profile))
+
+
+def test_ass_box_on_top_and_preview_size() -> None:
+    made = recipe(
+        subtitles={
+            "font": "Noto Sans",
+            "position": "top",
+            "background": "box",
+            "bold": False,
+            "colour": "#FFE600",
+            "outline_colour": "#102030",
+            "size_pct": 3.0,
+            "max_chars_per_line": 26,
+            "max_lines": 3,
+            "safe_area": {"top_pct": 16, "bottom_pct": 24, "side_pct": 8},
+        }
+    )
+    golden("subtitles_box_top.ass", subtitles.build_ass(track(), made.subtitles, made.profile))
+    golden(
+        "subtitles_box_top_preview.ass",
+        subtitles.build_ass(track(), made.subtitles, recipes.PREVIEW),
+    )
+
+
+def test_subtitle_text_cannot_carry_ass_codes() -> None:
+    hostile = "{\\pos(0,0)\\fs300}to\\N{\\an8}p\\h} {=0}"
+    loaded = load_track(
+        {"language": "vi", "cues": [{"start_ms": 0, "end_ms": 900, "text": hostile}]}
+    )
+    made = recipe(subtitles={"max_chars_per_line": 35, "size_pct": 2.5})
+    line = subtitles.build_ass(loaded, made.subtitles, made.profile).splitlines()[-1]
+    text = line.split(",", 9)[9]
+    # Every brace is escaped, and every backslash is defused by the joiner that follows it.
+    # The one \N left is the engine's own line break.
+    assert text.count("\\N") == 1
+    plain = text.replace("\\N", "").replace("\\{", "").replace("\\}", "")
+    assert "{" not in plain and "}" not in plain
+    assert plain.count("\\") == plain.count("\\\u2060") == 5
+    # A line break in the text cannot add a second Dialogue line or a section.
+    broken = load_track(
+        {"language": "vi", "cues": [{"start_ms": 0, "end_ms": 900, "text": "a\n[Events]\nb"}]}
+    )
+    lines = subtitles.build_ass(broken, recipe(subtitles={"max_lines": 3}).subtitles, made.profile)
+    assert lines.count("[Events]") == 2 and lines.count("\n[Events]\n") == 1
+    assert lines.count("Dialogue:") == 1
+
+
+def test_wrapping_is_greedy_and_keeps_the_writers_lines() -> None:
+    assert subtitles.wrap("Sáng đó mình dậy trễ hai mươi phút", 22) == [
+        "Sáng đó mình dậy trễ",
+        "hai mươi phút",
+    ]
+    assert subtitles.wrap("một\nhai ba", 22) == ["một", "hai ba"]
+    assert subtitles.wrap("  nhiều    khoảng   trắng ", 22) == ["nhiều khoảng trắng"]
+
+
+def test_cues_that_do_not_fit_are_refused_before_rendering() -> None:
+    long = {"start_ms": 0, "end_ms": 3000, "text": "chữ " * 30}
+    word = {"start_ms": 4000, "end_ms": 6000, "text": "x" * 40}
+    loaded = load_track({"language": "vi", "cues": [long, word]})
+    made = recipe()
+    with pytest.raises(subtitles.SubtitleLayoutError) as caught:
+        subtitles.build_ass(loaded, made.subtitles, made.profile)
+    assert caught.value.code == "subtitles_do_not_fit"
+    assert [p.split(":")[0] for p in caught.value.problems] == ["cue 1", "cue 2"]
+
+
+def test_timestamps_never_round_up() -> None:
+    assert subtitles.timestamp(0) == "0:00:00.00"
+    assert subtitles.timestamp(1999) == "0:00:01.99"
+    assert subtitles.timestamp(59_999) == "0:00:59.99"
+    assert subtitles.timestamp(3_661_230) == "1:01:01.23"
+
+
+# --------------------------------------------------------------------------------- render
+
+
+def test_render_fill_with_subtitles(settings) -> None:
+    made = plan(
+        settings,
+        recipe(),
+        subtitles_path=Path("/media/studio/ab/out.ass"),
+        fonts_dir=Path("/app/fonts"),
+        track=track().model_copy(update={"cues": track().cues[:4]}),
+    )
+    golden("render_fill_subtitles.json", args_text(made))
+
+
+def test_render_rect_trim_mute(settings) -> None:
+    rec = recipe(
+        crop={"mode": "rect", "rect": {"x": 0.25, "y": 0.1, "width": 0.4, "height": 0.9}},
+        trim={"start_ms": 1500, "end_ms": 21_750},
+        audio={"original": "mute"},
+        subtitles={"enabled": False},
+    )
+    made = plan(settings, rec, subtitles_path=Path("/media/studio/ab/out.ass"))
+    golden("render_rect_trim_mute.json", args_text(made))
+    assert "-an" in made.args and "ass=" not in made.video_filter
+
+
+def test_render_fit_preview_without_normalising(settings) -> None:
+    rec = recipe(crop={"mode": "fit"}, audio={"loudness_lufs": None})
+    golden("render_fit_preview.json", args_text(plan(settings, rec, preview=True)))
+
+
+def test_the_same_recipe_and_source_give_the_same_command(settings) -> None:
+    first, second = plan(settings, recipe()), plan(settings, load_recipe(json.dumps(BASE)))
+    assert first == second and first.recipe_id == recipe_id(recipe())
+
+
+def test_rotated_and_silent_sources() -> None:
+    probe = ProbeResult(duration_seconds=12.5, width=1920, height=1080, rotation=-90)
+    info = render.SourceInfo.from_probe(probe)
+    assert (info.width, info.height, info.duration_ms, info.audio) == (1080, 1920, 12_500, False)
+    with pytest.raises(render.RenderError):
+        render.SourceInfo.from_probe(ProbeResult(width=1920, height=1080))
+
+
+def test_crop_stays_inside_an_odd_sized_picture() -> None:
+    rec = recipe(crop={"mode": "rect", "rect": {"x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5}})
+    source = render.SourceInfo(width=853, height=481, duration_ms=5000, audio=False)
+    first = render.video_filter(rec, source, rec.profile).split(",")[0]
+    cw, ch, cx, cy = (int(n) for n in first.removeprefix("crop=").split(":"))
+    assert cw % 2 == 0 and ch % 2 == 0 and cx + cw <= 853 and cy + ch <= 481
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "code"),
+    [
+        ({"source_path": Path("clip.mp4")}, "path_refused"),
+        ({"source_path": Path("-i")}, "path_refused"),
+        ({"source_path": Path("/media/sources/../../etc/passwd")}, "path_refused"),
+        ({"target_path": Path("out.mp4")}, "path_refused"),
+        ({"target_path": Path("/media/studio/out.mkv")}, "path_refused"),
+        ({"subtitles_path": Path("out.ass")}, "path_refused"),
+        ({"subtitles_path": Path("/media/studio/a,delogo=x=1.ass")}, "path_refused"),
+        ({"subtitles_path": Path("/media/studio/a:fontsdir=x.ass")}, "path_refused"),
+        ({"subtitles_path": Path("/media/studio/it's.ass")}, "path_refused"),
+        ({"subtitles_path": Path("/media/studio/a b.ass")}, "path_refused"),
+        ({"subtitles_path": Path("/media/studio/a[0].ass")}, "path_refused"),
+        (
+            {"subtitles_path": Path("/media/studio/a.ass"), "fonts_dir": Path("/app/f;x")},
+            "path_refused",
+        ),
+    ],
+)
+def test_paths_that_could_be_read_as_something_else_are_refused(settings, kwargs, code) -> None:
+    with pytest.raises(render.RenderError) as caught:
+        plan(settings, recipe(), **kwargs)
+    assert caught.value.code == code
+
+
+def test_plans_that_cannot_be_rendered_are_refused(settings) -> None:
+    with pytest.raises(render.RenderError) as caught:
+        plan(settings, recipe(trim={"start_ms": 29_500}))
+    assert caught.value.code == "trim_outside_source"
+    with pytest.raises(render.RenderError) as caught:
+        plan(settings, recipe(), render.SourceInfo(160, 120, 30_000, True))
+    assert caught.value.code == "source_too_small"
+    with pytest.raises(render.RenderError) as caught:  # the last golden cue starts at nine minutes
+        plan(settings, recipe(), subtitles_path=Path("/media/studio/a.ass"), track=track())
+    assert caught.value.code == "cue_after_end"
+    # A trim past the end is cut at the end.
+    assert plan(settings, recipe(trim={"end_ms": 600_000})).duration_ms == 30_000
+
+
+def test_nothing_in_a_command_comes_from_free_text(settings) -> None:
+    """Whatever the recipe says, each argument is a known option, a number, a name the engine
+    owns, or one of the three paths."""
+    rec = recipe(
+        crop={"mode": "rect", "rect": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.5}},
+        subtitles={"font": "DejaVu Sans", "colour": "#12ABef"},
+    )
+    made = plan(settings, rec, subtitles_path=Path("/media/studio/ab/out.ass"))
+    assert not any(c in made.video_filter for c in "';[]\\\"")
+    for arg in made.args:
+        assert "\n" not in arg and "\x00" not in arg and "$" not in arg and "`" not in arg
+
+
+# ---------------------------------------------------------------------- real ffmpeg, small
+
+
+def _render(
+    settings, tmp: Path, rec: recipes.Recipe, name: str, cues: recipes.SubtitleTrack | None
+):
+    source = tmp / "black.mp4"
+    if not source.exists():
+        subprocess.run(  # noqa: S603
+            [
+                FFMPEG,
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:s=640x360:r=30:d=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+                str(source),
+            ],
+            check=True,
+        )
+    info = render.SourceInfo.from_probe(FFprobe(FFPROBE).probe(source))
+    ass = None
+    if cues is not None:
+        ass = tmp / f"{name}.ass"
+        ass.write_text(subtitles.build_ass(cues, rec.subtitles, recipes.PREVIEW), encoding="utf-8")
+    target = tmp / f"{name}.mp4"
+    made = render.plan(
+        rec,
+        info,
+        settings=settings,
+        source_path=source,
+        target_path=target,
+        subtitles_path=ass,
+        track=cues,
+        preview=True,
+    )
+    subprocess.run(list(made.args), check=True, stdin=subprocess.DEVNULL)  # noqa: S603
+    return target
+
+
+def _brightness(path: Path) -> tuple[float, float]:
+    """Mean grey of the safe band where bottom subtitles sit, and of the margin under it."""
+    raw = subprocess.run(  # noqa: S603
+        [
+            FFMPEG,
+            "-loglevel",
+            "error",
+            "-ss",
+            "1",
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-vf",
+            "format=gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    width, height = recipes.PREVIEW.width, recipes.PREVIEW.height
+    assert len(raw) == width * height
+    rows = [raw[y * width : (y + 1) * width] for y in range(height)]
+    edge = int(height * 0.80)  # the default bottom margin is 20 %
+
+    def mean(part: list[bytes]) -> float:
+        return sum(sum(row) for row in part) / (len(part) * width)
+
+    return mean(rows[int(height * 0.6) : edge]), mean(rows[edge + 4 :])
+
+
+@requires_ffmpeg
+def test_a_real_render_shows_the_text_inside_the_safe_area(settings, tmp_path: Path) -> None:
+    settings = settings.model_copy(update={"media_ffmpeg_path": FFMPEG})
+    rec = recipe(subtitles={"font": "DejaVu Sans"})
+    cues = load_track(
+        {"language": "vi", "cues": [{"start_ms": 0, "end_ms": 1900, "text": "Phụ đề tiếng Việt"}]}
+    )
+    plain = _render(settings, tmp_path, rec, "plain", None)
+    titled = _render(settings, tmp_path, rec, "titled", cues)
+    probe = FFprobe(FFPROBE).probe(titled)
+    assert (probe.width, probe.height, probe.pixel_format) == (540, 960, "yuv420p")
+    assert probe.video_codec == "h264" and probe.audio_codec == "aac"
+    assert probe.frame_rate == 30 and abs(probe.duration_seconds - 2.0) < 0.1
+    band, margin = _brightness(titled)
+    assert band > _brightness(plain)[0] + 1.0  # the text is there
+    assert margin < 1.0  # and nothing is drawn under the safe line
+    # The same plan again gives the same bytes (one ffmpeg build, same thread count).
+    again = _render(settings, tmp_path, rec, "again", cues)
+    assert again.read_bytes() == titled.read_bytes()

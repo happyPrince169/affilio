@@ -1,0 +1,10 @@
+{
+  "language": "vi",
+  "cues": [
+    {"start_ms": 0, "end_ms": 1990, "text": "Sáng đó mình dậy trễ hai mươi phút"},
+    {"start_ms": 2000, "end_ms": 4505, "text": "Áo sơ mi nhăn như giấy vo"},
+    {"start_ms": 4600, "end_ms": 7000, "text": "Dòng một\nDòng hai, giữ nguyên"},
+    {"start_ms": 7100, "end_ms": 9999, "text": "Giá 100% thật: {\\b1}đậm{\\b0} và a\\Nb"},
+    {"start_ms": 540000, "end_ms": 599990, "text": "Từ đó mình chỉ mặc polo"}
+  ]
+}

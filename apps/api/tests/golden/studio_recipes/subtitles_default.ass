@@ -1,0 +1,20 @@
+[Script Info]
+; AFFILIO Studio, translate-reel@1
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,Be Vietnam Pro,69,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4.1,0,2,65,65,384,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.99,Sub,,0,0,0,,Sáng đó mình dậy trễ\Nhai mươi phút
+Dialogue: 0,0:00:02.00,0:00:04.50,Sub,,0,0,0,,Áo sơ mi nhăn như giấy\Nvo
+Dialogue: 0,0:00:04.60,0:00:07.00,Sub,,0,0,0,,Dòng một\NDòng hai, giữ nguyên
+Dialogue: 0,0:00:07.10,0:00:09.99,Sub,,0,0,0,,Giá 100% thật:\N\{\⁠b1\}đậm\{\⁠b0\} và a\⁠Nb
+Dialogue: 0,0:09:00.00,0:09:59.99,Sub,,0,0,0,,Từ đó mình chỉ mặc\Npolo

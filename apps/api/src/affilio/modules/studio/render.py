@@ -1,0 +1,234 @@
+"""The ffmpeg command of one Studio edit, built from a recipe (ADR 0020). Nothing is run here.
+
+Everything a recipe can influence reaches ffmpeg as a number or a name this module chose. The
+only free text in the command is three paths, and they are argv entries of their own or, for
+the subtitle file, checked against a narrow alphabet before they enter the filter text.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from affilio.core.config import Settings
+from affilio.modules.media.export_profile import has_audio
+from affilio.modules.media.probe import ProbeResult
+from affilio.modules.studio.recipes import (
+    ENGINE,
+    PREVIEW,
+    OutputProfile,
+    Recipe,
+    RecipeError,
+    SubtitleTrack,
+    recipe_id,
+)
+
+# Loudness: the target comes from the recipe; peak and range are the engine's.
+TRUE_PEAK_DB = -1.5
+LOUDNESS_RANGE = 11
+MIN_SOURCE_EDGE = 240
+# A path that needs no escaping inside a filter description. Studio names these files itself.
+_FILTER_SAFE = re.compile(r"^/[A-Za-z0-9_./-]+$")
+
+
+class RenderError(RecipeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class SourceInfo:
+    """What the plan needs to know about the source, as it is shown (rotation applied)."""
+
+    width: int
+    height: int
+    duration_ms: int
+    audio: bool
+
+    @classmethod
+    def from_probe(cls, probe: ProbeResult) -> SourceInfo:
+        if not probe.width or not probe.height or not probe.duration_seconds:
+            raise RenderError("source_unreadable", "the source has no picture size or duration")
+        width, height = probe.width, probe.height
+        if (probe.rotation or 0) % 180 == 90:
+            width, height = height, width
+        return cls(width, height, int(probe.duration_seconds * 1000), has_audio(probe))
+
+
+@dataclass(frozen=True, slots=True)
+class RenderPlan:
+    recipe_id: str
+    profile: OutputProfile
+    duration_ms: int
+    audio: bool
+    video_filter: str
+    args: tuple[str, ...]
+
+    def describe(self) -> dict[str, object]:
+        """What is recorded with a render. Paths are shown as placeholders."""
+        return {
+            "engine": ENGINE,
+            "recipe_id": self.recipe_id,
+            "profile": self.profile.key,
+            "duration_ms": self.duration_ms,
+            "audio": self.audio,
+            "args": list(self.args[1:]),
+        }
+
+
+def _even(value: float) -> int:
+    return max(2, int(value) // 2 * 2)
+
+
+def _seconds(ms: int) -> str:
+    return f"{ms // 1000}.{ms % 1000:03d}"
+
+
+def _path(path: Path, what: str) -> str:
+    # Absolute, so it can never be read as an option; no `..`, so it is the file it names.
+    if not path.is_absolute() or ".." in path.parts:
+        raise RenderError("path_refused", f"the {what} path must be absolute and plain")
+    return str(path)
+
+
+def _filter_path(path: Path, what: str) -> str:
+    text = _path(path, what)
+    if not _FILTER_SAFE.match(text):
+        raise RenderError(
+            "path_refused", f"the {what} path may hold letters, digits and . _ - / only"
+        )
+    return text
+
+
+def video_filter(
+    recipe: Recipe,
+    source: SourceInfo,
+    profile: OutputProfile,
+    *,
+    subtitles: Path | None = None,
+    fonts_dir: Path | None = None,
+) -> str:
+    w, h = profile.width, profile.height
+    steps: list[str] = []
+    if recipe.crop.mode == "rect":
+        rect = recipe.crop.rect
+        assert rect is not None  # noqa: S101 - the schema guarantees it
+        cw, ch = _even(source.width * rect.width), _even(source.height * rect.height)
+        cx = min(int(source.width * rect.x), source.width - cw)
+        cy = min(int(source.height * rect.y), source.height - ch)
+        steps.append(f"crop={cw}:{ch}:{cx}:{cy}")
+    if recipe.crop.mode == "fit":
+        steps += [
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos",
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black",
+        ]
+    else:
+        steps += [
+            f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos",
+            f"crop={w}:{h}",
+        ]
+    steps += ["setsar=1", f"fps={profile.fps}"]
+    if subtitles is not None:
+        # After scaling: the .ass file is laid out in output pixels.
+        ass = f"ass=filename={_filter_path(subtitles, 'subtitle')}"
+        if fonts_dir is not None:
+            ass += f":fontsdir={_filter_path(fonts_dir, 'fonts')}"
+        steps.append(ass)
+    steps.append("format=yuv420p")
+    return ",".join(steps)
+
+
+def plan(
+    recipe: Recipe,
+    source: SourceInfo,
+    *,
+    settings: Settings,
+    source_path: Path,
+    target_path: Path,
+    subtitles_path: Path | None = None,
+    track: SubtitleTrack | None = None,
+    fonts_dir: Path | None = None,
+    preview: bool = False,
+) -> RenderPlan:
+    """The exact command for this recipe and source. Raises `RenderError` when it cannot be."""
+    profile = PREVIEW if preview else recipe.profile
+    if min(source.width, source.height) < MIN_SOURCE_EDGE:
+        raise RenderError("source_too_small", "the source picture is too small to edit")
+    start = recipe.trim.start_ms
+    end = min(recipe.trim.end_ms or source.duration_ms, source.duration_ms)
+    if end - start < 1000:
+        raise RenderError("trim_outside_source", "the trim leaves less than one second")
+    duration = end - start
+    if target_path.suffix != ".mp4":
+        raise RenderError("path_refused", "the output is an .mp4 file")
+    with_subtitles = recipe.subtitles.enabled and subtitles_path is not None
+    if with_subtitles and track is not None and track.cues and track.cues[-1].start_ms >= duration:
+        raise RenderError("cue_after_end", "a subtitle starts after the video ends")
+    audio = source.audio and recipe.audio.original == "keep"
+    vf = video_filter(
+        recipe,
+        source,
+        profile,
+        subtitles=subtitles_path if with_subtitles else None,
+        fonts_dir=fonts_dir if with_subtitles else None,
+    )
+    gop = 2 * profile.fps
+    threads = str(settings.studio_threads)
+    args = [
+        settings.media_ffmpeg_path,
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-threads",
+        threads,
+        "-ss",
+        _seconds(start),
+        "-t",
+        _seconds(duration),
+        "-i",
+        _path(source_path, "source"),
+        "-map",
+        "0:v:0",
+        *(["-map", "0:a:0"] if audio else ["-an"]),
+        "-sn",
+        "-dn",
+        "-vf",
+        vf,
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-level",
+        "4.1",
+        "-preset",
+        profile.preset,
+        "-crf",
+        str(profile.crf),
+        "-maxrate",
+        f"{profile.max_bitrate_kbps}k",
+        "-bufsize",
+        f"{2 * profile.max_bitrate_kbps}k",
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        str(gop),
+        "-keyint_min",
+        str(gop),
+        "-sc_threshold",
+        "0",
+        "-threads",
+        threads,
+    ]
+    if audio:
+        if recipe.audio.loudness_lufs is not None:
+            target = f"{recipe.audio.loudness_lufs:.1f}"
+            args += ["-af", f"loudnorm=I={target}:TP={TRUE_PEAK_DB}:LRA={LOUDNESS_RANGE}"]
+        args += ["-c:a", "aac", "-b:a", f"{profile.audio_bitrate_kbps}k", "-ar", "48000"]
+        args += ["-ac", "2"]
+    # bitexact: no encoder version or date in the file, so equal inputs give equal bytes with
+    # one ffmpeg build. The source's own tags are left as ffmpeg carries them.
+    args += ["-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"]
+    args += ["-movflags", "+faststart", "-f", "mp4", _path(target_path, "output")]
+    return RenderPlan(recipe_id(recipe), profile, duration, audio, vf, tuple(args))

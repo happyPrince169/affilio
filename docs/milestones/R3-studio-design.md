@@ -14,6 +14,9 @@
   viện của chủ dự án**. Nguồn chuyện: **Serper (chủ đề và câu hỏi từ Google) → AI tự viết chuyện
   mới** là nguồn chính từ R3.3 ([ADR 0016](../decisions/0016-serper-topic-discovery.md)); Threads và
   Reddit qua API chính thức khi được duyệt.
+- **Ghi chú 2026-12-07:** lựa chọn "không giọng đọc" ở trên được giữ nguyên như đã viết cho video
+  chuyện R3. Với Studio V1 (dựng lại từ nguồn Reup bằng recipe), chủ dự án đã cho phép giọng đọc AI
+  tiếng Việt: xem [ADR 0020](../decisions/0020-studio-edit-recipes.md).
 
 ---
 
