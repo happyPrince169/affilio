@@ -35,6 +35,12 @@ version waiting for review, with nobody pressing Edit, choosing a recipe or an A
    performance claim that is not in the source; prices and currencies are not converted. A video
    without usable speech is not narrated in the first version: it is reframed and sent to
    "needs attention".
+9. **Vietnamese subtitles are on by default together with the voice**, because many viewers
+   watch without sound. The policy can turn them off.
+
+Decisions 4 (Chinese text is a note on the result, never a reason to hold it back), 8 (no
+narration for videos without speech) and 9 were proposed in the design and confirmed by the
+owner on 2026-12-09.
 
 ## How (design)
 
