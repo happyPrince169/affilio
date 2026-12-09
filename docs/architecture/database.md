@@ -667,3 +667,32 @@ studio_assets  + category_id → content_categories (a product-category value; R
 A source's category lives on the source, not in `media_content_categories`: sources are never
 routed or published, so they stay out of the classification that distribution reads. The
 downgrade drops the four columns; sources, files, lineage and the category tree stay.
+
+## Studio edits (migration `0035_studio_edits`)
+
+Renders made from a recipe (ADR 0020, S1.1). Nothing here is written by the API except a request.
+
+```
+studio_recipes       organization_id, recipe_id (SHA-256 of body) UNIQUE per organization,
+                     schema_version, engine, body JSONB. Never updated.
+studio_tracks        workspace_id, kind (subtitle), language, content_hash UNIQUE per
+                     (workspace, kind), body JSONB. Never updated.
+studio_edits         workspace_id, source_asset_id → studio_assets, recipe_row_id, subtitle_track_id,
+                     origin (manual|auto), request_key UNIQUE per organization, requested_by_user_id,
+                     status (queued|running|succeeded|failed|cancelled),
+                     stage (queued|planned|rendered|checked|registered), progress 0–100,
+                     cancel_requested, attempt, max_attempts, next_attempt_at, queued_at,
+                     worker_id, worker_host, heartbeat_at, started_at, finished_at,
+                     error_code, error, stats JSONB, final_asset_id → media_assets
+studio_edit_runs     one row per attempt, append-only: outcome, error_code, run_seconds, stats
+studio_artifacts     workspace_id, kind (subtitles|render), input_key UNIQUE per (workspace, kind),
+                     relative_path (Studio root), file_size, content_hash, meta
+```
+
+- The edit is its own queue row (as `media_export_jobs`): lease by `heartbeat_at`, every write
+  fenced by (status, worker, attempt).
+- `media_assets.ingest_source` accepts `studio`; `media_final_sources.method` accepts `render`,
+  recorded by Studio and, like `content_match`, never removable by an operator.
+- A render is a `final` asset whose `final` variant lies in the Studio root under
+  `renders/<aa>/<edit id>/<profile>-<digest>.mp4`.
+- The downgrade refuses while a `studio` final or a `render` lineage row exists.

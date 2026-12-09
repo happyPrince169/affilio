@@ -32,7 +32,7 @@ identity → accounts → media → products → procurement → production → 
 | `products`   | product catalog, research lifecycle, product↔media mapping  | identity, media                   | **M2 ✓** |
 | `procurement`| purchase requests, orders, items, receiving                 | identity, products                | **M2B ✓** |
 | `production` | filming/editing jobs, optional product + media associations | identity, media, products, procurement | **M2B ✓** |
-| `studio`     | raw footage library: projects, shoots, looks, ingest, takes, shots, rights; Reup sources, imports, projects, source categories and AI categorising; edit recipes, subtitle files and render commands (S1.0, pure code, ADR 0020) | identity, taxonomy, media, products, production | **F0, R0A-1–R0C ✓ (deployed 2026-12-03); R1D local; S1.0 local** |
+| `studio`     | raw footage library: projects, shoots, looks, ingest, takes, shots, rights; Reup sources, imports, projects, source categories and AI categorising; edit recipes, subtitle files and render commands (S1.0, ADR 0020); edits rendered by the Studio worker into finals awaiting review (S1.1) | identity, taxonomy, media, products, production | **F0, R0A-1–R0C ✓ (deployed 2026-12-03); R1D local; S1.0, S1.1 local** |
 | `content`    | platform-agnostic content items, variants, calendar states  | identity, accounts, media, products, production | M3 |
 | `publishing` | official platform clients, publish jobs, manual checklists  | identity, accounts, content       | M3        |
 | `analytics`  | performance imports, attribution, commission reporting      | identity, accounts, content, products | M4    |

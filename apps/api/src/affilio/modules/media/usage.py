@@ -263,7 +263,8 @@ def set_sources(
         )
     }
     wanted = {s.id for s in sources}
-    kept = {i for i, row in existing.items() if row.method == LineageMethod.CONTENT_MATCH}
+    # Recorded by the system (equal bytes, a Studio render): not an operator's to take away.
+    kept = {i for i, row in existing.items() if row.method != LineageMethod.DECLARED}
     everything = check_sources(session, final.organization_id, wanted | kept)
     if final.workspace_id is not None and not everything:
         raise LineageInvalidError("A client's video keeps at least one source")
@@ -376,6 +377,42 @@ def _record_match(session: Session, final: MediaAsset, source: MediaAsset) -> No
         entity_id=final.id,
         data={"source_asset_id": str(source.id)},
     )
+
+
+def record_render(session: Session, final: MediaAsset, source: MediaAsset) -> None:
+    """Studio rendered `final` from `source` (S1.1): lineage the system knows, so nobody has to
+    declare it and nobody can take it away. A client's source makes it the client's video."""
+    foreign = source.organization_id != final.organization_id
+    if source.asset_kind != MediaAssetKind.SOURCE or foreign:
+        raise LineageInvalidError("A render's source is a source of the same organization")
+    if session.scalar(
+        select(MediaFinalSource.id).where(
+            MediaFinalSource.final_asset_id == final.id,
+            MediaFinalSource.source_asset_id == source.id,
+        )
+    ):
+        return
+    scope = client_scope(session, [str(source.id)])
+    if scope is not None:
+        final.workspace_id = scope
+    session.add(
+        MediaFinalSource(
+            organization_id=final.organization_id,
+            final_asset_id=final.id,
+            source_asset_id=source.id,
+            method=LineageMethod.RENDER,
+        )
+    )
+    record_audit(
+        session,
+        organization_id=final.organization_id,
+        identity=None,
+        action="reup.lineage_rendered",
+        entity_type="media_asset",
+        entity_id=final.id,
+        data={"source_asset_id": str(source.id)},
+    )
+    session.flush()
 
 
 def link_matching_sources(

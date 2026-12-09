@@ -51,6 +51,7 @@ from sqlalchemy.orm import Session, selectinload
 from affilio.core.enums import (
     CategoryFacet,
     HandoffStatus,
+    IngestSource,
     MediaAssetKind,
     MediaAssetStatus,
     MediaRootKind,
@@ -649,6 +650,74 @@ def record_working_copy(
     apply_probe(variant, probe, now)
     session.flush()
     return variant
+
+
+def register_render(
+    session: Session,
+    root: MediaRoot,
+    *,
+    organization_id: uuid.UUID,
+    relative_path: str,
+    path: Path,
+    content_hash: str,
+    probe: ProbeResult,
+    title: str,
+    recipe_key: str,
+    now: datetime,
+) -> tuple[MediaAsset, bool]:
+    """Register a video Studio rendered into its own root as a final awaiting review (S1.1).
+    Returns (asset, created): the same path again returns the same asset. No scan finds this
+    file and nothing is inferred from its bytes: Studio records where it came from. Flushes,
+    never commits."""
+    if root.kind != MediaRootKind.WORKING:
+        raise IngestFileError("Renders are registered under the Studio root only")
+    relative = PurePosixPath(normalize_relative_path(relative_path))
+    existing = session.scalar(
+        select(MediaFileVariant)
+        .options(selectinload(MediaFileVariant.asset))
+        .where(
+            MediaFileVariant.media_root_id == root.id,
+            MediaFileVariant.relative_path == relative.as_posix(),
+        )
+    )
+    if existing is not None:
+        return existing.asset, False
+    info = path.stat()
+    asset = MediaAsset(
+        id=uuid.uuid4(),
+        organization_id=organization_id,
+        title=title[:255],
+        status=MediaAssetStatus.ACTIVE,
+        asset_kind=MediaAssetKind.FINAL,
+        handoff_status=HandoffStatus.PENDING_REVIEW,
+        ingest_source=IngestSource.STUDIO,
+        thumbnail_status=ThumbnailStatus.PENDING,
+        first_seen_at=now,
+        last_seen_at=now,
+        production_period=facets.production_period_for(now),
+    )
+    variant = MediaFileVariant(
+        asset=asset,
+        media_root_id=root.id,
+        kind=MediaVariantKind.FINAL,
+        status=MediaVariantStatus.PRESENT,
+        file_size=info.st_size,
+        modified_at=mtime_from_ns(info.st_mtime_ns),
+        fingerprint=quick_fingerprint(path, info.st_size),
+        content_hash=content_hash,
+        recipe_key=recipe_key,
+        last_seen_at=now,
+        relative_path=relative.as_posix(),
+        file_name=relative.name,
+        extension=relative.suffix.lower(),
+    )
+    session.add(asset)
+    apply_probe(variant, probe, now)
+    for key, value in probe.columns().items():
+        if hasattr(asset, key):
+            setattr(asset, key, value)
+    session.flush()
+    return asset, True
 
 
 def _apply_asset_fields(asset: MediaAsset, fields: Mapping[str, Any] | None) -> None:

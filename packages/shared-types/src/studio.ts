@@ -471,7 +471,7 @@ export interface ReupFinalUsage {
     media_asset_id: string;
     title: string;
     source_class: SourceClass | null;
-    method: "declared" | "content_match";
+    method: "declared" | "content_match" | "render";
   }[];
   confirmation_required: boolean;
   confirmation: {
@@ -569,4 +569,39 @@ export interface DouyinLink {
   video_id: string | null;
   url: string | null;
   message: string | null;
+}
+
+// ---------------------------------------------------------------------- edits (S1.1)
+
+export type StudioEditStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type StudioEditStage = "queued" | "planned" | "rendered" | "checked" | "registered";
+
+/** POST /studio/edits. `recipe` and `subtitles` are validated by the API (ADR 0020). */
+export interface StudioEditCreate {
+  source_id: string;
+  recipe: Record<string, unknown>;
+  subtitles?: Record<string, unknown> | null;
+  request_key?: string | null;
+}
+
+export interface StudioEdit {
+  id: string;
+  workspace_id: string;
+  source_id: string;
+  recipe_id: string;
+  has_subtitles: boolean;
+  origin: "manual" | "auto";
+  request_key: string;
+  status: StudioEditStatus;
+  stage: StudioEditStage;
+  progress: number;
+  cancel_requested: boolean;
+  attempt: number;
+  max_attempts: number;
+  error_code: string | null;
+  error: string | null;
+  final_asset_id: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
 }

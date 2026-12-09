@@ -1044,3 +1044,38 @@ class DouyinLink(BaseModel):
     video_id: str | None
     url: str | None
     message: str | None
+
+
+# ------------------------------------------------------------------------------ edits (S1.1)
+
+
+class EditCreate(Body):
+    """A render request. `recipe` and `subtitles` are checked by `studio.recipes`; their shape
+    is that module's, not repeated here."""
+
+    source_id: uuid.UUID
+    recipe: dict[str, Any]
+    subtitles: dict[str, Any] | None = None
+    request_key: Annotated[str | None, StringConstraints(min_length=8, max_length=128)] = None
+
+
+class EditResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    source_id: uuid.UUID
+    recipe_id: str
+    has_subtitles: bool
+    origin: Literal["manual", "auto"]
+    request_key: str
+    status: Literal["queued", "running", "succeeded", "failed", "cancelled"]
+    stage: Literal["queued", "planned", "rendered", "checked", "registered"]
+    progress: int
+    cancel_requested: bool
+    attempt: int
+    max_attempts: int
+    error_code: str | None
+    error: str | None
+    final_asset_id: uuid.UUID | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None

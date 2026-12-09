@@ -36,6 +36,10 @@ from affilio.core.enums import (
     CategoryAiState,
     CategoryOrigin,
     ClassificationOrigin,
+    StudioArtifactKind,
+    StudioEditOrigin,
+    StudioEditStage,
+    StudioEditStatus,
     StudioIdentification,
     StudioIngestJobStatus,
     StudioIngestStage,
@@ -48,6 +52,7 @@ from affilio.core.enums import (
     StudioRightsSubject,
     StudioShotOrigin,
     StudioSourceType,
+    StudioTrackKind,
 )
 from affilio.db.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from affilio.db.types import str_enum
@@ -505,3 +510,135 @@ class StudioBaseline(WorkspaceScoped, Base):
 
 
 taxonomy_service.register_reference("studio_assets", "category_id")
+
+
+# ------------------------------------------------------------------ edits (S1.1, ADR 0020)
+
+
+class StudioRecipe(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """A validated recipe as it was stored. Never updated: a change is another row."""
+
+    __tablename__ = "studio_recipes"
+    __table_args__ = (UniqueConstraint("organization_id", "recipe_id"),)
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id", ondelete="CASCADE")
+    recipe_id: Mapped[str] = mapped_column(String(64), nullable=False)  # SHA-256 of `body`
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    engine: Mapped[str] = mapped_column(String(64), nullable=False)
+    body: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
+class StudioTrack(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """The words of an edit (a subtitle track). Never updated; named by its content."""
+
+    __tablename__ = "studio_tracks"
+    __table_args__ = (UniqueConstraint("workspace_id", "kind", "content_hash"),)
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id", ondelete="CASCADE")
+    workspace_id: Mapped[uuid.UUID] = _fk("workspaces.id")
+    kind: Mapped[StudioTrackKind] = mapped_column(
+        str_enum(StudioTrackKind, "track_kind"), nullable=False
+    )
+    language: Mapped[str] = mapped_column(String(35), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    body: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
+class StudioEdit(WorkspaceScoped, Base):
+    """One render of one source with one recipe, and its place in the queue. The same
+    `request_key` always names the same edit, so asking twice never renders twice."""
+
+    __tablename__ = "studio_edits"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "request_key"),
+        Index("ix_studio_edits_status_next_attempt_at", "status", "next_attempt_at"),
+        Index("ix_studio_edits_workspace_created", "workspace_id", "created_at"),
+        CheckConstraint("progress >= 0 AND progress <= 100", name="progress_is_percent"),
+    )
+
+    source_asset_id: Mapped[uuid.UUID] = _fk("studio_assets.id", index=True)
+    recipe_row_id: Mapped[uuid.UUID] = _fk("studio_recipes.id")
+    subtitle_track_id: Mapped[uuid.UUID | None] = _fk("studio_tracks.id", nullable=True)
+    origin: Mapped[StudioEditOrigin] = mapped_column(
+        str_enum(StudioEditOrigin, "edit_origin"), nullable=False
+    )
+    request_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    requested_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id", nullable=True)
+    status: Mapped[StudioEditStatus] = mapped_column(
+        str_enum(StudioEditStatus, "edit_status"),
+        nullable=False,
+        default=StudioEditStatus.QUEUED,
+    )
+    stage: Mapped[StudioEditStage] = mapped_column(
+        str_enum(StudioEditStage, "edit_stage"), nullable=False, default=StudioEditStage.QUEUED
+    )
+    progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    cancel_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    queued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    worker_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    worker_host: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # What was rendered and checked: plan, timings, the published file. Paths are relative.
+    stats: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )
+    final_asset_id: Mapped[uuid.UUID | None] = _fk("media_assets.id", nullable=True, index=True)
+
+    source: Mapped[StudioAsset] = relationship()
+    recipe: Mapped[StudioRecipe] = relationship()
+    subtitle_track: Mapped[StudioTrack | None] = relationship()
+
+
+class StudioEditRun(UUIDPrimaryKeyMixin, Base):
+    """One attempt of one edit, append-only."""
+
+    __tablename__ = "studio_edit_runs"
+    __table_args__ = (
+        Index("ix_studio_edit_runs_organization_finished", "organization_id", "finished_at"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id", ondelete="CASCADE")
+    edit_id: Mapped[uuid.UUID] = _fk("studio_edits.id", ondelete="CASCADE", index=True)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False)
+    worker_host: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # succeeded | retried | failed | cancelled
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    run_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    stats: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )
+
+
+class StudioArtifact(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """A file a stage made, in the Studio root, named by what it was made from. A stage that
+    finds its artifact does not do the work again (S1.2: does not pay again)."""
+
+    __tablename__ = "studio_artifacts"
+    __table_args__ = (UniqueConstraint("workspace_id", "kind", "input_key"),)
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id", ondelete="CASCADE")
+    workspace_id: Mapped[uuid.UUID] = _fk("workspaces.id")
+    kind: Mapped[StudioArtifactKind] = mapped_column(
+        str_enum(StudioArtifactKind, "artifact_kind"), nullable=False
+    )
+    input_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    relative_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    meta: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )

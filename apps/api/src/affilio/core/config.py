@@ -114,6 +114,15 @@ class Settings(BaseSettings):
     # proxies read-only), the marker file in the Studio folder, and an admin's approval.
     studio_dedicated: bool = False
     studio_scratch_path: Path | None = None  # local SSD; empty = work in place
+    # Edits (S1.1): font files given to libass, so a render never depends on what a machine
+    # happens to have installed. Empty = the system's fonts (development only).
+    studio_fonts_path: Path | None = None
+    # Does this worker render edits? Unset: yes, except on a dedicated machine, whose restricted
+    # database account (worker-role.sql) may not read or write the edit tables yet.
+    studio_edits_enabled: bool | None = None
+    studio_edit_max_attempts: int = Field(default=3, ge=1, le=10)
+    studio_edit_timeout_factor: float = 30.0  # wall-clock budget: factor x output duration
+    studio_edit_timeout_min_seconds: int = 300
     studio_settle_seconds: int = Field(default=60, ge=0)
     studio_min_free_bytes: int = Field(default=5 * 1024**3, ge=0)
     studio_timeout_min_seconds: int = 600
@@ -409,6 +418,7 @@ class Settings(BaseSettings):
         "media_sources_path",
         "media_studio_path",
         "studio_scratch_path",
+        "studio_fonts_path",
         mode="before",
     )
     @classmethod

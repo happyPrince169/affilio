@@ -444,6 +444,7 @@ class IngestSource(StrEnum):
 
     SCAN = "scan"
     UPLOAD = "upload"
+    STUDIO = "studio"  # rendered by Studio from a recipe (S1.1)
 
 
 class ChannelMatchPolicy(StrEnum):
@@ -606,6 +607,7 @@ class CategoryAiState(StrEnum):
 class LineageMethod(StrEnum):
     DECLARED = "declared"  # chosen at upload or corrected by an operator
     CONTENT_MATCH = "content_match"  # the final has the same bytes as the source
+    RENDER = "render"  # Studio rendered the final from this source (S1.1); never removable
 
 
 class UsageContext(StrEnum):
@@ -618,3 +620,38 @@ class UsageContext(StrEnum):
 class UploadPurpose(StrEnum):
     FINAL = "final"  # a finished video (editor upload)
     SOURCE = "source"  # an external source video (Reup import)
+
+
+# ------------------------------------------------------------------ Studio edits (S1.1)
+
+
+class StudioEditStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class StudioEditStage(StrEnum):
+    """Last completed stage; a resumed render continues after it."""
+
+    QUEUED = "queued"
+    PLANNED = "planned"
+    RENDERED = "rendered"
+    CHECKED = "checked"
+    REGISTERED = "registered"
+
+
+class StudioEditOrigin(StrEnum):
+    MANUAL = "manual"  # asked for by a person
+    AUTO = "auto"  # asked for by AFFILIO itself (S1.2)
+
+
+class StudioTrackKind(StrEnum):
+    SUBTITLE = "subtitle"
+
+
+class StudioArtifactKind(StrEnum):
+    SUBTITLES = "subtitles"  # the .ass file of an edit
+    RENDER = "render"  # the rendered video before it is registered

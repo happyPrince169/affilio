@@ -32,7 +32,7 @@ from affilio.core.enums import StudioIngestJobStatus
 from affilio.core.logging import configure_logging
 from affilio.db.session import get_session_factory
 from affilio.modules.media.roots import MediaRootRegistry
-from affilio.modules.studio import scheduling, storage, workers
+from affilio.modules.studio import edits, scheduling, storage, workers
 from affilio.modules.studio.ingest import StudioIngestor, claim_next, recover_stale, release
 from affilio.modules.studio.models import StudioIngestJob
 
@@ -62,6 +62,12 @@ class StudioWorker:
             self.settings, self.registry, self.session_factory, worker_id=self.worker_id
         )
         self.ingestor.on_beat = lambda session: self._seen(session, "working")
+        self.renderer = edits.EditRenderer(
+            self.settings, self.registry, self.session_factory, worker_id=self.worker_id
+        )
+        self.renderer.on_beat = lambda session: self._seen(session, "working")
+        enabled = self.settings.studio_edits_enabled
+        self.renders_edits = (not self.settings.studio_dedicated) if enabled is None else enabled
 
     # ------------------------------------------------------------------ identity
     def acquire_slot(self) -> bool:
@@ -86,10 +92,14 @@ class StudioWorker:
             raise workers.RegistrationRefused(f"Slot {self.slot} is in use on this machine")
         with self.session_factory() as session:
             workers.register(session, self.settings, slot=self.slot, instance=self.instance)
-            left = release(session, workers.slot_prefix(self.settings, self.slot))
+            prefix = workers.slot_prefix(self.settings, self.slot)
+            left = release(session, prefix)
+            left_edits = edits.release(session, prefix) if self.renders_edits else []
             session.commit()
         for job in left:
             log.warning("studio.ingest.released", job_id=str(job.id))
+        for edit in left_edits:
+            log.warning("studio.edit.released", edit_id=str(edit.id))
         self.registered = True
         self._sweep_scratch()
 
@@ -137,6 +147,13 @@ class StudioWorker:
                 session, stale_after=timedelta(seconds=self.settings.studio_stale_after_seconds)
             ):
                 log.warning("studio.ingest.recovered", job_id=str(job.id), status=job.status.value)
+            stale = timedelta(seconds=self.settings.studio_stale_after_seconds)
+            if self.renders_edits:
+                edits.release(session, self.worker_id)
+            for edit in (
+                edits.recover_stale(session, stale_after=stale) if self.renders_edits else ()
+            ):
+                log.warning("studio.edit.recovered", edit_id=str(edit.id), status=edit.status.value)
             session.commit()
             busy = (
                 storage.problem(self.settings, self.registry)
@@ -163,8 +180,27 @@ class StudioWorker:
                 max_running=self.settings.studio_max_running,
                 max_running_per_host=own if me.max_running is None else min(own, me.max_running),
             )
-            if job is None:
+            if job is None and not self.renders_edits:
                 return False
+            if job is None:
+                # Footage first, then edits: an edit waits for no ingest of its own source.
+                limit = own if me.max_running is None else min(own, me.max_running)
+                edit = edits.claim_next(
+                    session,
+                    self.worker_id,
+                    host=workers.machine_id(self.settings),
+                    max_running=self.settings.studio_max_running,
+                    max_running_per_host=limit,
+                )
+                session.commit()
+                if edit is None:
+                    return False
+                edit_id = edit.id
+                log.info("studio.edit.start", edit_id=str(edit_id))
+                session.close()
+                self.renderer.run(edit_id)
+                log.info("studio.edit.end", edit_id=str(edit_id))
+                return True
             session.commit()
             job_id = job.id
         log.info("studio.ingest.start", job_id=str(job_id))

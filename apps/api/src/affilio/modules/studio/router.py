@@ -23,7 +23,17 @@ from affilio.core.audit import record_audit
 from affilio.core.enums import SourceClass, StudioProcessingStatus
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
-from affilio.modules.studio import douyin, imports, metrics, projects, reup, service, workers
+from affilio.modules.studio import (
+    douyin,
+    edits,
+    imports,
+    metrics,
+    projects,
+    recipes,
+    reup,
+    service,
+    workers,
+)
 from affilio.modules.studio import schemas as s
 
 router = APIRouter(prefix="/studio", tags=["studio"])
@@ -1005,3 +1015,76 @@ def check_douyin_links(
         )
         for x in links
     ]
+
+
+# ------------------------------------------------------------------------------ edits (S1.1)
+
+
+def _edit_error(exc: recipes.RecipeError) -> service.StudioError:
+    return service.StudioError(exc.message, details={"code": exc.code, "problems": exc.problems})
+
+
+@router.post("/edits", response_model=s.EditResponse, summary="Ask for a render")
+def create_edit(
+    body: s.EditCreate,
+    response: Response,
+    session: DbSession,
+    identity: RequireEditor,
+    settings: SettingsDep,
+):
+    """The same source, recipe and subtitles (or the same `request_key`) return the edit that
+    already exists, with 200 instead of 201."""
+    actor = actor_of(identity)
+    source = reup.get_source(session, actor, body.source_id)
+    try:
+        recipe = recipes.load_recipe(body.recipe)
+        track = recipes.load_track(body.subtitles) if body.subtitles is not None else None
+        edit, created = edits.request(
+            session,
+            settings,
+            source,
+            recipe,
+            track,
+            request_key=body.request_key,
+            user_id=identity.user_id,
+        )
+    except recipes.RecipeError as exc:
+        raise _edit_error(exc) from exc
+    if created:
+        _audit(session, identity, "edit_requested", "studio_edit", edit, source_id=source.id)
+    session.commit()
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return edits.response(edit)
+
+
+@router.get("/edits", response_model=list[s.EditResponse])
+def list_edits(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    source_id: uuid.UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+):
+    rows = edits.list_edits(session, actor, workspace_id, source_id=source_id, limit=limit)
+    return [edits.response(row) for row in rows]
+
+
+@router.get("/edits/{edit_id}", response_model=s.EditResponse)
+def read_edit(edit_id: uuid.UUID, session: DbSession, actor: CurrentActor):
+    return edits.response(edits.get_edit(session, actor, edit_id))
+
+
+@router.post("/edits/{edit_id}/cancel", response_model=s.EditResponse)
+def cancel_edit(edit_id: uuid.UUID, session: DbSession, identity: RequireEditor):
+    edit = edits.cancel(session, edits.get_edit(session, actor_of(identity), edit_id))
+    _audit(session, identity, "edit_cancelled", "studio_edit", edit)
+    session.commit()
+    return edits.response(edit)
+
+
+@router.post("/edits/{edit_id}/retry", response_model=s.EditResponse)
+def retry_edit(edit_id: uuid.UUID, session: DbSession, identity: RequireEditor):
+    edit = edits.retry(session, edits.get_edit(session, actor_of(identity), edit_id))
+    _audit(session, identity, "edit_retried", "studio_edit", edit)
+    session.commit()
+    return edits.response(edit)

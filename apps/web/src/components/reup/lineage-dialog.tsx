@@ -39,7 +39,7 @@ export function LineageDialog(props: {
   const current = new Map(data.sources.map((s) => [s.media_asset_id, s]));
   const picked = chosen ?? new Set(current.keys());
   const rows: (Candidate & { locked: boolean })[] = [
-    ...data.sources.map((s) => ({ ...s, locked: s.method === "content_match" })),
+    ...data.sources.map((s) => ({ ...s, locked: s.method !== "declared" })),
     ...props.candidates
       .filter((c) => !current.has(c.media_asset_id))
       .map((c) => ({ ...c, locked: false })),
