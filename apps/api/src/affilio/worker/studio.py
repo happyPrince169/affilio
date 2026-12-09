@@ -23,6 +23,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import structlog
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -62,12 +63,29 @@ class StudioWorker:
             self.settings, self.registry, self.session_factory, worker_id=self.worker_id
         )
         self.ingestor.on_beat = lambda session: self._seen(session, "working")
+        key = self.settings.studio_api_key
+        remote = bool(self.settings.studio_api_url and key)
+        registrar = None
+        if remote:
+            # Another machine: its database account may not create finals; the server does.
+            self._http = httpx.Client(timeout=120.0)
+            registrar = edits.ApiRegistrar(
+                self.settings.studio_api_url,
+                key.get_secret_value(),
+                self._http.post,
+                self.settings.api_v1_prefix,
+            )
         self.renderer = edits.EditRenderer(
-            self.settings, self.registry, self.session_factory, worker_id=self.worker_id
+            self.settings,
+            self.registry,
+            self.session_factory,
+            worker_id=self.worker_id,
+            registrar=registrar,
         )
         self.renderer.on_beat = lambda session: self._seen(session, "working")
         enabled = self.settings.studio_edits_enabled
-        self.renders_edits = (not self.settings.studio_dedicated) if enabled is None else enabled
+        can_register = remote or not self.settings.studio_dedicated
+        self.renders_edits = can_register if enabled is None else enabled
 
     # ------------------------------------------------------------------ identity
     def acquire_slot(self) -> bool:

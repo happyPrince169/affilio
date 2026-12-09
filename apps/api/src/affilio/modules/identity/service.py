@@ -42,8 +42,10 @@ SESSION_TOUCH_INTERVAL = timedelta(minutes=15)
 API_KEY_TOUCH_INTERVAL = timedelta(minutes=1)
 
 # Scopes an integration key may carry (ADR 0013). Adding one is a code change on purpose.
-INTEGRATION_SCOPES: frozenset[str] = frozenset({"products:ingest"})
 SCOPE_PRODUCTS_INGEST = "products:ingest"
+# A Studio worker on another machine: hand a rendered file over for registration (ADR 0022).
+SCOPE_STUDIO_REGISTER = "studio:register"
+INTEGRATION_SCOPES: frozenset[str] = frozenset({SCOPE_PRODUCTS_INGEST, SCOPE_STUDIO_REGISTER})
 MAX_API_KEYS_PER_ORGANIZATION = 50
 
 

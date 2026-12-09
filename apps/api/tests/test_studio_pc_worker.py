@@ -627,6 +627,10 @@ def test_restricted_account_reaches_nothing_else(restricted, schema, clip) -> No
         "studio_takes",
         "studio_shots",
         "studio_workers",
+        # S1.1: what to render and its own place in the queue (ADR 0022).
+        "studio_edits",
+        "studio_recipes",
+        "studio_tracks",
     }
     with schema.connect() as connection:
         tables = set(
@@ -649,6 +653,15 @@ def test_restricted_account_reaches_nothing_else(restricted, schema, clip) -> No
     denied("DELETE FROM media_assets")
     denied("DELETE FROM media_file_variants")
     denied("DELETE FROM studio_assets")
+    # Edits: the machine renders; it cannot hand itself a final or undo a cancellation.
+    denied("INSERT INTO media_assets (id) VALUES (gen_random_uuid())")
+    denied("INSERT INTO media_final_sources DEFAULT VALUES")
+    denied("UPDATE studio_edits SET final_asset_id = NULL")
+    denied("UPDATE studio_edits SET cancel_requested = false")
+    denied("UPDATE studio_edits SET source_asset_id = source_asset_id")
+    denied("INSERT INTO studio_edits DEFAULT VALUES")
+    denied("UPDATE studio_recipes SET body = '{}'")
+    denied("DELETE FROM studio_edit_runs")
     denied("CREATE TABLE x (i int)")
 
 
@@ -691,7 +704,12 @@ def test_deployment_files_expose_nothing() -> None:
         *worker["environment"],
         *(line.split("=")[0] for line in (PC / ".env.example").read_text().splitlines()),
     }
+    # The one credential it does hold is the key that may only ask the server to register a
+    # render (ADR 0022, scope `studio:register`); its value is never in these files.
+    names.discard("STUDIO_API_KEY")
     assert not [n for n in names if any(w in n for w in ("META_", "SECRET", "TOKEN", "API_KEY"))]
+    assert "STUDIO_API_KEY=\n" in (PC / ".env.example").read_text() + "\n"
+    assert worker["environment"]["STUDIO_API_KEY"] == "${STUDIO_API_KEY:-}"
 
 
 def test_network_database_settings() -> None:

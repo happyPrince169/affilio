@@ -31,6 +31,14 @@ GRANT UPDATE (status, stage, attempt, next_attempt_at, worker_id, worker_host, h
 GRANT INSERT ON studio_ingest_runs TO affilio_studio_worker;
 GRANT INSERT, UPDATE, DELETE ON studio_takes, studio_shots TO affilio_studio_worker;
 
+-- Edits (S1.1): read what to render, keep its place in the queue. Not final_asset_id, not
+-- cancel_requested, and no right to create a final: the server registers the render (ADR 0022).
+GRANT SELECT ON studio_edits, studio_recipes, studio_tracks TO affilio_studio_worker;
+GRANT UPDATE (status, stage, progress, attempt, next_attempt_at, worker_id, worker_host,
+    heartbeat_at, started_at, finished_at, error_code, error, stats, updated_at)
+    ON studio_edits TO affilio_studio_worker;
+GRANT INSERT ON studio_edit_runs TO affilio_studio_worker;
+
 -- Its own announcement. Not enabled, not max_running: those are an admin's.
 GRANT INSERT (id, machine_id, slot, instance_id, install_id, hostname, version, limits,
     capabilities, resources, state, started_at, last_seen_at, stopped_at, created_at, updated_at)

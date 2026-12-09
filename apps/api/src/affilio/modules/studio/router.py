@@ -18,9 +18,12 @@ from affilio.api.deps import (
     RequireAdmin,
     RequireEditor,
     SettingsDep,
+    require_scope,
 )
 from affilio.core.audit import record_audit
-from affilio.core.enums import SourceClass, StudioProcessingStatus
+from affilio.core.enums import MembershipRole, SourceClass, StudioProcessingStatus
+from affilio.core.errors import NotFoundError
+from affilio.modules.identity import service as identity_service
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
 from affilio.modules.studio import (
@@ -65,6 +68,12 @@ def _audit(session, identity: Identity, action: str, kind: str, row: Any, **data
         entity_id=row.id,
         data={k: str(v) if isinstance(v, uuid.UUID) else v for k, v in data.items()} or None,
     )
+
+
+RenderRegistrar = Annotated[
+    Identity,
+    Depends(require_scope(identity_service.SCOPE_STUDIO_REGISTER, user_role=MembershipRole.ADMIN)),
+]
 
 
 def _prefix(settings) -> str:
@@ -1086,5 +1095,42 @@ def cancel_edit(edit_id: uuid.UUID, session: DbSession, identity: RequireEditor)
 def retry_edit(edit_id: uuid.UUID, session: DbSession, identity: RequireEditor):
     edit = edits.retry(session, edits.get_edit(session, actor_of(identity), edit_id))
     _audit(session, identity, "edit_retried", "studio_edit", edit)
+    session.commit()
+    return edits.response(edit)
+
+
+@router.post(
+    "/edits/{edit_id}/render",
+    response_model=s.EditResponse,
+    summary="Register a rendered file (workers)",
+)
+def register_render(
+    edit_id: uuid.UUID,
+    body: s.RenderRegistration,
+    session: DbSession,
+    identity: RenderRegistrar,
+    settings: SettingsDep,
+    registry: MediaRegistry,
+):
+    """For a Studio worker's integration key (`studio:register`) or an admin. The server reads
+    and checks the file itself; the caller only says which file it means."""
+    try:
+        edit = edits.register_render(
+            session,
+            settings,
+            registry,
+            edit_id,
+            organization_id=identity.organization.id,
+            relative_path=body.relative_path,
+            digest=body.sha256,
+            worker_id=body.worker_id,
+            attempt=body.attempt,
+        )
+    except edits.RegistrationRefused as exc:
+        session.rollback()
+        if exc.code == "edit_not_found":
+            raise NotFoundError(exc.message) from exc
+        raise service.StudioConflictError(exc.message, details={"code": exc.code}) from exc
+    _audit(session, identity, "edit_registered", "studio_edit", edit, final_id=edit.final_asset_id)
     session.commit()
     return edits.response(edit)

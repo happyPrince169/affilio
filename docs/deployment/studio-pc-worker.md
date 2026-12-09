@@ -102,6 +102,30 @@ Update: pause, wait until idle, pull the new image, start. Rollback: stop the co
 | Publishing cut off | The final name never appears |
 | PC name used twice | The second machine is refused while the first is alive |
 
+## Edits (S1.1, ADR 0022)
+
+Nothing below has been done on the NAS; each **[NAS]** step needs approval.
+
+The PC renders edits and the server registers them. In addition to the above:
+
+1. **[NAS]** A shared folder `AffilioStudio` (`/volume1/AffilioStudio`) with an empty
+   `.affilio-studio-root` in it. DSM rights per share: the worker's account reads and writes
+   `AffilioStudio` and only reads `ContentFactory`; nothing else. `MEDIA_STUDIO_PATH` of the API
+   points at it (read-only is enough for the API; exporter and publisher need it readable too).
+2. **[NAS]** Run the current `worker-role.sql` again after migration `0035` (it now grants
+   reading edits and keeping the queue).
+3. **[NAS]** An integration key for the worker:
+   `python -m affilio.scripts.create_integration_key create --org <slug> --name "Studio PC" --scope studio:register`.
+   It is shown once; put it in the PC's `.env` as `STUDIO_API_KEY` (mode 600).
+4. PC: `STUDIO_API_URL` = AFFILIO's address as the PC reaches it on the LAN, and mount the
+   Studio share read-write, the sources read-only.
+
+The worker compose file does not mount the sources folder yet (`MEDIA_SOURCES_PATH`): edits read
+Reup sources, so that read-only mount is added when the PC is set up for them.
+
+Without `STUDIO_API_URL` and `STUDIO_API_KEY` the PC processes footage as before and leaves
+edits alone. GPU encoding is still off: the recipe's profile is x264.
+
 ## GPU later
 
 CPU only for now; nothing is detected or enabled. The seam is `video.working_copy_args`: one function

@@ -71,6 +71,7 @@ INTEGRATION_KEY_ALLOWED: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     (frozenset({"POST"}), re.compile(r"^/products/ingest$")),
     (frozenset({"GET"}), re.compile(r"^/products/ingest/[^/]+$")),
     (frozenset({"GET"}), re.compile(r"^/integrations/me$")),
+    (frozenset({"POST"}), re.compile(r"^/studio/edits/[0-9a-f-]{36}/render$")),
 )
 BEARER_PREFIX = "bearer "
 
@@ -205,7 +206,7 @@ def _integration_identity(request: Request, session: Session, settings: Settings
         raise AuthenticationRequiredError("Integration key is revoked or expired")
     if not integration_key_allows(request.method, request.url.path, settings.api_v1_prefix):
         raise IntegrationScopeDeniedError(
-            "Integration keys may only ingest products and read their own identity",
+            "Integration keys may only call the routes made for them",
             details={"method": request.method, "path": request.url.path},
         )
     identity_service.touch_api_key(key, now)

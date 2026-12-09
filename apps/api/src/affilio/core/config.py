@@ -117,9 +117,14 @@ class Settings(BaseSettings):
     # Edits (S1.1): font files given to libass, so a render never depends on what a machine
     # happens to have installed. Empty = the system's fonts (development only).
     studio_fonts_path: Path | None = None
-    # Does this worker render edits? Unset: yes, except on a dedicated machine, whose restricted
-    # database account (worker-role.sql) may not read or write the edit tables yet.
+    # Does this worker render edits? Unset: yes where it can register its renders, that is on
+    # the server itself or, on a dedicated machine, when the two settings below are given.
     studio_edits_enabled: bool | None = None
+    # A dedicated machine hands its renders to the server instead of registering them itself
+    # (ADR 0022): AFFILIO's address as that machine reaches it, and an integration key with the
+    # `studio:register` scope. Both empty on the server.
+    studio_api_url: str = ""
+    studio_api_key: SecretStr | None = None
     studio_edit_max_attempts: int = Field(default=3, ge=1, le=10)
     studio_edit_timeout_factor: float = 30.0  # wall-clock budget: factor x output duration
     studio_edit_timeout_min_seconds: int = 300

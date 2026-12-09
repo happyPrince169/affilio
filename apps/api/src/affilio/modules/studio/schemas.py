@@ -1079,3 +1079,12 @@ class EditResponse(BaseModel):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+
+
+class RenderRegistration(Body):
+    """A worker on another machine says where it put an edit's checked render (ADR 0022)."""
+
+    relative_path: Annotated[str, StringConstraints(min_length=10, max_length=300)]
+    sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    worker_id: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    attempt: Annotated[int, Field(ge=1, le=100)]

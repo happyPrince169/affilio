@@ -37,6 +37,9 @@ services:
       MEDIA_ORIGINALS_PATH: /media/originals
       MEDIA_PROXIES_PATH: /media/proxies
       MEDIA_STUDIO_PATH: /media/studio
+      # Edits (ADR 0022): empty = footage only.
+      STUDIO_API_URL: ${STUDIO_API_URL:-}
+      STUDIO_API_KEY: ${STUDIO_API_KEY:-}
       MEDIA_FINALS_PATH: ""
       MEDIA_THUMBNAILS_PATH: ""
       MEDIA_EXPORTS_PATH: ""

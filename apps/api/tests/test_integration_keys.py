@@ -118,7 +118,7 @@ def test_admin_manages_keys_and_secret_is_shown_once(
     # Unknown scopes are refused; the known set is echoed.
     bad = api.post("/api/v1/integrations/keys", json={"name": "x", "scopes": ["products:write"]})
     assert bad.status_code == 422 and bad.json()["error"]["code"] == "unknown_scope"
-    assert bad.json()["error"]["details"]["known"] == ["products:ingest"]
+    assert bad.json()["error"]["details"]["known"] == ["products:ingest", "studio:register"]
 
     # Rotation: a new secret with the same name and scopes; the old key dies at once.
     rotated = api.post(f"/api/v1/integrations/keys/{key_id}/rotate")

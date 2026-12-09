@@ -507,3 +507,167 @@ def test_the_studio_worker_renders_edits_when_no_footage_waits(world: World) -> 
     assert done.status == StudioEditStatus.SUCCEEDED, (done.error, worker.waiting)
     assert world.fresh(other.id).status == StudioEditStatus.QUEUED
     assert done.final_asset_id is not None and done.worker_host == settings.studio_host_name
+
+
+# ------------------------------------------------------- another machine (ADR 0022)
+
+PC = Path(__file__).resolve().parents[3] / "infrastructure" / "docker" / "studio-worker"
+
+
+@pytest.fixture
+def restricted(schema, test_database_url):
+    """The PC worker's own database account, made from the shipped SQL."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import ProgrammingError
+
+    from affilio.core.config import Settings
+    from affilio.db.session import connect_args
+
+    role = f"studio_worker_{uuid.uuid4().hex[:8]}"
+    sql = (PC / "worker-role.sql").read_text().replace("affilio_studio_worker", role)
+    sql = "\n".join(line for line in sql.splitlines() if not line.startswith("--"))
+    with schema.begin() as connection:
+        try:
+            for statement in filter(str.strip, sql.split(";")):
+                connection.execute(text(statement))
+        except ProgrammingError as exc:  # pragma: no cover - environment dependent
+            pytest.skip(f"cannot create roles here: {exc.__class__.__name__}")
+        connection.execute(text(f"ALTER ROLE {role} PASSWORD 'test-only'"))
+    engine = create_engine(
+        schema.url.set(username=role, password="test-only"),
+        connect_args=connect_args(Settings(app_env="test")),
+    )
+    yield engine
+    engine.dispose()
+    with schema.begin() as connection:
+        connection.execute(text(f"DROP OWNED BY {role}"))
+        connection.execute(text(f"DROP ROLE {role}"))
+
+
+def _key(world: World, *scopes: str) -> str:
+    from affilio.modules.identity import service as identity_service
+
+    _, secret = identity_service.create_api_key(
+        world.session,
+        world.organization,
+        name=f"k{uuid.uuid4().hex[:6]}",
+        scopes=list(scopes),
+        created_by=None,
+    )
+    world.session.commit()
+    return secret
+
+
+@needs_font
+def test_another_machine_renders_and_the_server_registers(
+    api: TestClient, world: World, restricted
+) -> None:
+    source = world.source()
+    edit, _ = world.request(source)
+    factory = sessionmaker(bind=restricted, autoflush=False, expire_on_commit=False)
+    with TestClient(create_app(), raise_server_exceptions=False) as server:  # no cookie: the key
+        registrar = edits.ApiRegistrar(
+            "", _key(world, "studio:register"), server.post, world.settings.api_v1_prefix
+        )
+        # With its own account the machine cannot make a final, whatever its code tries.
+        own = edits.EditRenderer(world.settings, world.registry, factory, worker_id="pc/1/x")
+        with factory() as session:
+            claimed = edits.claim_next(session, "pc/1/x", host="pc", max_running=8)
+            session.commit()
+        own.run(claimed.id)  # the database refuses; nothing is recorded, the lease stays
+        assert world.fresh(edit.id).status == StudioEditStatus.RUNNING
+        assert (
+            world.session.scalar(
+                select(func.count())
+                .select_from(MediaAsset)
+                .where(MediaAsset.asset_kind == MediaAssetKind.FINAL)
+            )
+            == 0
+        )
+        # Through the server it works; the render made before is used again.
+        with world.factory() as session:
+            edits.release(session, "pc/1/")
+            session.commit()
+        with factory() as session:
+            claimed = edits.claim_next(session, "pc/1/x", host="pc", max_running=8)
+            session.commit()
+        edits.EditRenderer(
+            world.settings, world.registry, factory, worker_id="pc/1/x", registrar=registrar
+        ).run(claimed.id)
+        done = world.fresh(edit.id)
+        assert done.status == StudioEditStatus.SUCCEEDED, done.error
+        final = world.session.get(MediaAsset, done.final_asset_id)
+        assert final.handoff_status == HandoffStatus.PENDING_REVIEW
+        assert final.ingest_source == IngestSource.STUDIO
+        assert world.session.scalars(select(MediaFinalSource.method)).all() == [
+            LineageMethod.RENDER
+        ]
+        # Saying it again changes nothing.
+        url = f"/api/v1/studio/edits/{edit.id}/render"
+        body = {
+            "relative_path": done.stats["relative_path"],
+            "sha256": done.stats["render_sha256"],
+            "worker_id": "pc/1/x",
+            "attempt": done.attempt,
+        }
+        headers = {"Authorization": f"Bearer {_key(world, 'studio:register')}"}
+        assert server.post(url, json=body, headers=headers).status_code == 200
+        assert world.session.scalar(select(func.count()).select_from(MediaFinalSource)) == 1
+        # The key reaches this route and nothing else; other keys do not reach it.
+        assert server.get("/api/v1/studio/edits", headers=headers).status_code == 403
+        assert (
+            server.post(f"/api/v1/studio/edits/{edit.id}/cancel", headers=headers).status_code
+            == 403
+        )
+        other = {"Authorization": f"Bearer {_key(world, 'products:ingest')}"}
+        assert server.post(url, json=body, headers=other).status_code == 403
+        assert server.post(url, json=body).status_code == 401
+
+
+def test_the_server_believes_the_file_not_the_caller(api: TestClient, world: World) -> None:
+    """Every way of naming something else than this edit's checked render is refused."""
+    source = world.source()
+    edit, _ = world.request(source, track=None)
+    seen: dict = {}
+
+    def keep(edit_id, relative_path, digest, worker_id, attempt):
+        seen.update(
+            relative_path=relative_path, sha256=digest, worker_id=worker_id, attempt=attempt
+        )
+        raise edits.EditError("held", "held for the test", retry=False)
+
+    claimed = world.claim()
+    world.renderer(registrar=keep).run(claimed.id)
+    with world.factory() as session:  # as if still rendering, checked and published
+        row = session.get(StudioEdit, edit.id)
+        row.status, row.finished_at = StudioEditStatus.RUNNING, None
+        session.commit()
+    url = f"/api/v1/studio/edits/{edit.id}/render"
+
+    def refused(expect: str, **change) -> None:
+        answer = api.post(url, json={**seen, **change})
+        assert answer.status_code == 409, answer.text
+        assert answer.json()["error"]["details"]["code"] == expect
+
+    refused("not_your_edit", worker_id="someone/1/else")
+    refused("not_your_edit", attempt=seen["attempt"] + 1)
+    refused("path_refused", sha256="0" * 64)
+    refused("path_refused", relative_path="renders/aa/../../../sources/x.mp4")
+    path = world.studio / seen["relative_path"]
+    original = path.read_bytes()
+    path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    refused("file_differs")
+    path.unlink()
+    refused("file_missing")
+    assert api.post(url.replace(str(edit.id), str(uuid.uuid4())), json=seen).status_code == 404
+    assert (
+        world.session.scalar(
+            select(func.count())
+            .select_from(MediaAsset)
+            .where(MediaAsset.asset_kind == MediaAssetKind.FINAL)
+        )
+        == 0
+    )
+    path.write_bytes(original)
+    assert api.post(url, json=seen).status_code == 200  # the real file, the real claim
+    assert world.fresh(edit.id).status == StudioEditStatus.SUCCEEDED

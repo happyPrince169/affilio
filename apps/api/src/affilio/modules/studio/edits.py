@@ -503,6 +503,207 @@ def font_problem(settings: Settings, family: str) -> str | None:
     return None if family in families else f"the font {family!r} is not available"
 
 
+# -------------------------------------------------------------------------- registration
+
+Registrar = Callable[[uuid.UUID, str, str, str, int], None]
+
+
+class RegistrationRefused(Exception):  # noqa: N818 - a refusal, not a fault
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def register_render(
+    session: Session,
+    settings: Settings,
+    registry: MediaRootRegistry,
+    edit_id: uuid.UUID,
+    *,
+    organization_id: uuid.UUID | None = None,
+    relative_path: str,
+    digest: str,
+    worker_id: str,
+    attempt: int,
+) -> StudioEdit:
+    """Make a published render the final of its edit. Runs where the registry is trusted: on
+    the server. Nothing the caller says is believed: the path must be the one this edit's
+    content gives, and the file is read, hashed, probed and checked here. The same call again
+    returns the finished edit. Flushes, never commits."""
+    stmt = select(StudioEdit).where(StudioEdit.id == edit_id).with_for_update()
+    if organization_id is not None:
+        stmt = stmt.where(StudioEdit.organization_id == organization_id)
+    edit = session.scalars(
+        stmt.options(
+            selectinload(StudioEdit.source).selectinload(StudioAsset.media_asset),
+            selectinload(StudioEdit.recipe),
+        )
+    ).one_or_none()
+    if edit is None:
+        raise RegistrationRefused("edit_not_found", "Edit not found")
+    stats: dict[str, Any] = dict(edit.stats or {})
+    if edit.status == StudioEditStatus.SUCCEEDED and stats.get("relative_path") == relative_path:
+        return edit
+    mine = (edit.worker_id, edit.attempt) == (worker_id, attempt)
+    if edit.status != StudioEditStatus.RUNNING or not mine:
+        raise RegistrationRefused("not_your_edit", "This edit is not being rendered by you")
+    if edit.stage != StudioEditStage.CHECKED:
+        raise RegistrationRefused("not_checked", "The render was not checked yet")
+    profile = load_recipe(edit.recipe.body).profile
+    if not re.fullmatch(r"[0-9a-f]{64}", digest) or relative_path != render_relative_path(
+        edit.id, profile.key, digest
+    ):
+        raise RegistrationRefused("path_refused", "That is not this edit's file")
+    binding = registry.studio
+    if binding is None:
+        raise RegistrationRefused("studio_root_missing", "MEDIA_STUDIO_PATH is not set")
+    target = binding.resolve(relative_path)
+    if not target.is_file() or target.is_symlink():
+        raise RegistrationRefused("file_missing", "The rendered file is not in the Studio folder")
+    if storage.sha256(target, lambda: None) != digest:
+        raise RegistrationRefused("file_differs", "The file does not have the content it names")
+    try:
+        probe = FFprobe(settings.media_ffprobe_path, settings.media_probe_timeout_seconds).probe(
+            target
+        )
+    except ProbeError as exc:
+        raise RegistrationRefused("file_unreadable", exc.message) from exc
+    planned = stats.get("plan") or {}
+    problems = profile_problems(probe, file_size=target.stat().st_size, settings=settings)
+    if (probe.width, probe.height) != (profile.width, profile.height):
+        problems.append("the picture is not the profile's")
+    if has_audio(probe) != bool(planned.get("audio")):
+        problems.append("sound differs from the plan")
+    wanted = (planned.get("duration_ms") or 0) / 1000
+    if probe.duration_seconds is None or abs(probe.duration_seconds - wanted) > (
+        DURATION_TOLERANCE_SECONDS
+    ):
+        problems.append("duration differs from the plan")
+    if problems:
+        raise RegistrationRefused("check_failed", "; ".join(problems))
+    roots = registry.ensure_db_roots(session, edit.organization_id)
+    now = db_now(session)
+    source = edit.source.media_asset
+    final, _ = media_ingest.register_render(
+        session,
+        roots["studio"],
+        organization_id=edit.organization_id,
+        relative_path=relative_path,
+        path=target,
+        content_hash=digest,
+        probe=probe,
+        title=source.title,
+        recipe_key=profile.key,
+        now=now,
+    )
+    usage.record_render(session, final, source)
+    if not session.scalar(
+        select(StudioArtifact.id).where(
+            StudioArtifact.workspace_id == edit.workspace_id,
+            StudioArtifact.kind == StudioArtifactKind.RENDER,
+            StudioArtifact.input_key == edit.request_key[:64],
+        )
+    ):
+        session.add(
+            StudioArtifact(
+                organization_id=edit.organization_id,
+                workspace_id=edit.workspace_id,
+                kind=StudioArtifactKind.RENDER,
+                input_key=edit.request_key[:64],
+                relative_path=relative_path,
+                file_size=target.stat().st_size,
+                content_hash=digest,
+                meta={"edit_id": str(edit.id), "recipe_id": edit.recipe.recipe_id},
+            )
+        )
+    stats["relative_path"] = relative_path
+    edit.stats = stats
+    edit.stage = StudioEditStage.REGISTERED
+    edit.status = StudioEditStatus.SUCCEEDED
+    edit.progress = 100
+    edit.final_asset_id = final.id
+    edit.finished_at = now
+    edit.next_attempt_at = None
+    record_run(session, edit, "succeeded", None)
+    session.flush()
+    return edit
+
+
+class LocalRegistrar:
+    """Registration by the process that rendered: the server's own worker."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        registry: MediaRootRegistry,
+        session_factory: Callable[[], Session],
+    ) -> None:
+        self.settings, self.registry, self.session_factory = settings, registry, session_factory
+
+    def __call__(
+        self, edit_id: uuid.UUID, relative_path: str, digest: str, worker_id: str, attempt: int
+    ) -> None:
+        with self.session_factory() as session:
+            try:
+                register_render(
+                    session,
+                    self.settings,
+                    self.registry,
+                    edit_id,
+                    relative_path=relative_path,
+                    digest=digest,
+                    worker_id=worker_id,
+                    attempt=attempt,
+                )
+            except RegistrationRefused as exc:
+                session.rollback()
+                if exc.code == "not_your_edit":
+                    raise EditAborted from None
+                raise EditError(exc.code, exc.message, retry=False) from exc
+            session.commit()
+
+
+class ApiRegistrar:
+    """Registration asked of the server by another machine (ADR 0022). `post` is
+    `httpx.Client.post` or anything with its shape."""
+
+    def __init__(self, base_url: str, key: str, post: Callable[..., Any], prefix: str) -> None:
+        self.url = base_url.rstrip("/") + prefix + "/studio/edits/{}/render"
+        self.key, self.post = key, post
+
+    def __call__(
+        self, edit_id: uuid.UUID, relative_path: str, digest: str, worker_id: str, attempt: int
+    ) -> None:
+        body = {
+            "relative_path": relative_path,
+            "sha256": digest,
+            "worker_id": worker_id,
+            "attempt": attempt,
+        }
+        try:
+            answer = self.post(
+                self.url.format(edit_id),
+                json=body,
+                headers={"Authorization": f"Bearer {self.key}"},
+            )
+        except Exception as exc:  # the network, whatever the client calls it
+            message = f"AFFILIO did not answer ({exc.__class__.__name__})"
+            raise EditError("registration_unavailable", message, retry=True) from None
+        if answer.status_code == 200:
+            return
+        try:
+            error = answer.json().get("error") or {}
+        except ValueError:
+            error = {}
+        code = str((error.get("details") or {}).get("code") or error.get("code") or "refused")
+        message = str(error.get("message") or f"AFFILIO answered {answer.status_code}")
+        if code == "not_your_edit":
+            raise EditAborted
+        if answer.status_code >= 500 or answer.status_code in (408, 429):
+            raise EditError("registration_unavailable", message, retry=True)
+        raise EditError(code[:64], message, retry=False)
+
+
 # ------------------------------------------------------------------------------ renderer
 
 
@@ -530,11 +731,13 @@ class EditRenderer:
         *,
         worker_id: str,
         after_stage: Callable[[StudioEditStage], None] | None = None,
+        registrar: Registrar | None = None,
     ) -> None:
         self.settings = settings
         self.registry = registry
         self.session_factory = session_factory
         self.worker_id = worker_id
+        self.registrar: Registrar = registrar or LocalRegistrar(settings, registry, session_factory)
         self.after_stage = after_stage  # test hook: interrupt between stages
         self.redactor = Redactor.from_settings(settings)
         self.prober = FFprobe(settings.media_ffprobe_path, settings.media_probe_timeout_seconds)
@@ -684,7 +887,7 @@ class EditRenderer:
                 raise EditError("check_failed", "; ".join(problems), retry=False)
             self._finish_stage(session, edit, fence, StudioEditStage.CHECKED, stats)
 
-        self._register(session, edit, fence, plan, probe, local, stats)
+        self._register(session, edit, fence, plan, local, stats)
 
     def _source(self, source: StudioAsset) -> Path:
         variant = source.media_asset.variant(MediaVariantKind.ORIGINAL)
@@ -714,10 +917,11 @@ class EditRenderer:
         edit: StudioEdit,
         fence: _Fence,
         plan: render.RenderPlan,
-        probe: ProbeResult,
         local: Path,
         stats: dict[str, Any],
     ) -> None:
+        """Put the checked file into the Studio root, then have it registered: by this process
+        on the server, by the server itself when this is another machine (ADR 0022)."""
         binding = self.registry.studio
         if binding is None:
             raise EditError("studio_root_missing", "MEDIA_STUDIO_PATH is not set", retry=True)
@@ -726,67 +930,17 @@ class EditRenderer:
         if digest != stats.get("render_sha256"):
             raise EditError("render_damaged", "The rendered file changed on disk", retry=True)
         relative = render_relative_path(edit.id, plan.profile.key, digest)
-        target = binding.resolve(relative)
         storage.publish(
             local,
-            target,
+            binding.resolve(relative),
             digest,
             token=uuid.uuid4().hex[:12],
             still_ours=self._beat(fence, force=True),
             beat=beat,
         )
-        roots = self.registry.ensure_db_roots(session, edit.organization_id)
-        now = db_now(session)
-        source = edit.source.media_asset
-        final, _ = media_ingest.register_render(
-            session,
-            roots["studio"],
-            organization_id=edit.organization_id,
-            relative_path=relative,
-            path=target,
-            content_hash=digest,
-            probe=probe,
-            title=source.title,
-            recipe_key=plan.profile.key,
-            now=now,
-        )
-        usage.record_render(session, final, source)
-        if not session.scalar(
-            select(StudioArtifact.id).where(
-                StudioArtifact.workspace_id == edit.workspace_id,
-                StudioArtifact.kind == StudioArtifactKind.RENDER,
-                StudioArtifact.input_key == edit.request_key[:64],
-            )
-        ):
-            session.add(
-                StudioArtifact(
-                    organization_id=edit.organization_id,
-                    workspace_id=edit.workspace_id,
-                    kind=StudioArtifactKind.RENDER,
-                    input_key=edit.request_key[:64],
-                    relative_path=relative,
-                    file_size=target.stat().st_size,
-                    content_hash=digest,
-                    meta={"edit_id": str(edit.id), "recipe_id": plan.recipe_id},
-                )
-            )
-        stats["relative_path"] = relative
-        session.flush()
-        self._fenced(
-            session,
-            fence,
-            stage=StudioEditStage.REGISTERED,
-            status=StudioEditStatus.SUCCEEDED,
-            progress=100,
-            final_asset_id=final.id,
-            finished_at=func.clock_timestamp(),
-            next_attempt_at=None,
-            stats=dict(stats),
-        )
-        session.refresh(edit)
-        record_run(session, edit, "succeeded", None)
-        session.commit()
-        log.info("studio.edit.registered", edit_id=str(edit.id), final_id=str(final.id))
+        session.commit()  # nothing of ours is open while someone else finishes the edit
+        self.registrar(fence.edit_id, relative, digest, fence.worker_id, fence.attempt)
+        log.info("studio.edit.registered", edit_id=str(fence.edit_id))
 
     # ------------------------------------------------------------------ progress
     @staticmethod
