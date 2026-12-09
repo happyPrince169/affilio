@@ -9,23 +9,23 @@
 
 ## 1. What changes
 
-| Area | Change | Effect the day it is deployed |
-| --- | --- | --- |
-| Menu | Today, Exceptions, Products, Videos, Pages, Purchases, Campaigns; the rest under More | `/` opens Today; the old dashboard is Overview |
-| Pages | Autopilot settings per Page (on/off, fully automatic, posts per day, posting hours, caption template) | All four Pages start with autopilot **off** |
-| Engine | API publishing only on Pages with autopilot on | No change while live publishing is off; once on, only autopilot Pages publish through the API |
-| Videos | "Product in this video" field | Videos without a product are never planned |
-| Planner | Plans posts from approved videos linked to one product with an affiliate link | Runs only when an admin presses **Plan now** (daily run off) |
-| Today | Approve all, edit caption, change time, skip | Empty until something is planned |
-| Exceptions | One list of what needs a person | Shows existing problems, if any |
-| Product links | A product's affiliate URL becomes its library link when first planned | The manual sweater link is reused and tied to its product |
+| Area          | Change                                                                                                | Effect the day it is deployed                                                                 |
+| ------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Menu          | Today, Exceptions, Products, Videos, Pages, Purchases, Campaigns; the rest under More                 | `/` opens Today; the old dashboard is Overview                                              |
+| Pages         | Autopilot settings per Page (on/off, fully automatic, posts per day, posting hours, caption template) | All four Pages start with autopilot **off**                                             |
+| Engine        | API publishing only on Pages with autopilot on                                                        | No change while live publishing is off; once on, only autopilot Pages publish through the API |
+| Videos        | "Product in this video" field                                                                         | Videos without a product are never planned                                                    |
+| Planner       | Plans posts from approved videos linked to one product with an affiliate link                         | Runs only when an admin presses **Plan now** (daily run off)                            |
+| Today         | Approve all, edit caption, change time, skip                                                          | Empty until something is planned                                                              |
+| Exceptions    | One list of what needs a person                                                                       | Shows existing problems, if any                                                               |
+| Product links | A product's affiliate URL becomes its library link when first planned                                 | The manual sweater link is reused and tied to its product                                     |
 
 Nothing is published, commented or planned by the deployment itself.
 
 ## 2. Database
 
-| Migration | Change | Existing rows |
-| --- | --- | --- |
+| Migration                   | Change                                                                                                                            | Existing rows                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | `0022_autopilot_settings` | `social_accounts`: 6 autopilot columns with CHECKs; `publication_jobs`: `planned_by`, `planned_for` and one partial index | Pages: autopilot off, 3 posts/day, 08–22; jobs: NULL |
 
 Additive, one transaction. Rehearsed on the local test database: 0022 down and up, 0022 and
@@ -36,11 +36,11 @@ Additive, one transaction. Rehearsed on the local test database: 0022 down and u
 Three new settings reach the containers through the Synology compose file with safe defaults.
 The production `.env` needs **no new line**.
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `AUTOPILOT_DAILY_PLAN_ENABLED` | `false` | Plan every day automatically |
-| `AUTOPILOT_PLAN_HOUR` | `6` | Hour of the daily run, in the organization's time zone |
-| `AUTOPILOT_LEAD_MINUTES` | `30` | No post planned sooner than this from now |
+| Setting                          | Default   | Meaning                                                |
+| -------------------------------- | --------- | ------------------------------------------------------ |
+| `AUTOPILOT_DAILY_PLAN_ENABLED` | `false` | Plan every day automatically                           |
+| `AUTOPILOT_PLAN_HOUR`          | `6`     | Hour of the daily run, in the organization's time zone |
+| `AUTOPILOT_LEAD_MINUTES`       | `30`    | No post planned sooner than this from now              |
 
 The planner uses the **organization's time zone** from Settings. Organizations created before
 time zones existed default to `UTC`; production must be set to `Asia/Ho_Chi_Minh` before the
@@ -48,13 +48,13 @@ first plan (step 6).
 
 ## 4. Verification done locally
 
-| Check | Result |
-| --- | --- |
-| API suite | 753 passed, twice in a row, no failure |
-| Flaky tests VI-1 and VI-2 | fixed at the cause (R1.5): status-event clock time; ctime granularity in the NAS probe tests. NAS-script file 15/15, product service 20/20 |
+| Check                           | Result                                                                                                                                                   |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| API suite                       | 753 passed, twice in a row, no failure                                                                                                                   |
+| Flaky tests VI-1 and VI-2       | fixed at the cause (R1.5): status-event clock time; ctime granularity in the NAS probe tests. NAS-script file 15/15, product service 20/20               |
 | End-to-end on the mock provider | `tests/test_autopilot_flow.py`: product → video → plan → approve all → Reel → comment read back → Exceptions empty; autopilot-off Page untouched |
-| Web | tests, typecheck, lint, production build |
-| Not done | anything against Meta; any run on the NAS |
+| Web                             | tests, typecheck, lint, production build                                                                                                                 |
+| Not done                        | anything against Meta; any run on the NAS                                                                                                                |
 
 ## 5. Deployment steps
 
@@ -92,8 +92,7 @@ It is unaffected by the deployment; reset it on its page with **It did not work 
 
 ### 5.3 Deploy (operator, laptop)
 
-`pnpm nas:deploy deploy`, answer `y`. Expect `Running upgrade 0021_link_delivery ->
-0022_autopilot_settings` in the migration step and all services healthy.
+`pnpm nas:deploy deploy`, answer `y`. Expect `Running upgrade 0021_link_delivery -> 0022_autopilot_settings` in the migration step and all services healthy.
 
 ### 5.4 Post-deploy (operator, same NAS terminal)
 
@@ -132,12 +131,12 @@ In the browser: AFFILIO opens on **Today** ("No Page has autopilot on"); **Excep
 
 ## 7. Rollback
 
-| Situation | Action | Lost |
-| --- | --- | --- |
-| Something looks wrong, nothing planned yet | Nothing: every new behaviour is off or empty | Nothing |
-| Planned posts that should not go out | Skip them on Today, or switch the Page's autopilot off | Nothing |
-| Code must go back to `c37ff17` | With the **new** image: `alembic downgrade 0021_link_delivery`, then `pnpm nas:deploy rollback` | Autopilot settings and planning fields (publications themselves stay) |
-| Database damaged | Restore the pre-deploy dump | Everything after the dump |
+| Situation                                  | Action                                                                                                    | Lost                                                                  |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Something looks wrong, nothing planned yet | Nothing: every new behaviour is off or empty                                                              | Nothing                                                               |
+| Planned posts that should not go out       | Skip them on Today, or switch the Page's autopilot off                                                    | Nothing                                                               |
+| Code must go back to `c37ff17`           | With the **new** image: `alembic downgrade 0021_link_delivery`, then `pnpm nas:deploy rollback` | Autopilot settings and planning fields (publications themselves stay) |
+| Database damaged                           | Restore the pre-deploy dump                                                                               | Everything after the dump                                             |
 
 `nas:deploy rollback` refuses while the schema is at 0022, by design.
 

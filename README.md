@@ -133,33 +133,32 @@ also run hourly by the worker); key rotation: `uv run python -m affilio.scripts.
 Integration keys for the MeoScout handoff (ADR 0013): `uv run python -m affilio.scripts.create_integration_key create --org <slug> --name "MeoScout bridge" --scope products:ingest`
 prints the secret once (`list` / `rotate --key <id>` / `revoke --key <id>`; the same operations exist for admins under
 `/api/v1/integrations/keys`). The key may only call `POST /api/v1/products/ingest`; see `docs/api/README.md`.
-Finals folder tree (`{Owner}/{ProductCategory}/{ContentType}`, ADR 0011): `uv run python -m
-affilio.scripts.media_folder_bootstrap --root <finals root>` prints the plan; `--apply` creates only
+Finals folder tree (`{Owner}/{ProductCategory}/{ContentType}`, ADR 0011): `uv run python -m affilio.scripts.media_folder_bootstrap --root <finals root>` prints the plan; `--apply` creates only
 the missing directories (standard library only, so it also runs with the NAS `python3`).
 
 ## Everyday commands
 
-| Command                              | What it does                                                                                                                                            |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm dev`                         | Run web + API with hot reload                                                                                                                           |
-| `pnpm lint`                        | ESLint (web, shared-types) + Ruff (api)                                                                                                                 |
-| `pnpm typecheck`                   | `tsc --noEmit` for TS packages, import smoke for api                                                                                                  |
-| `pnpm test`                        | pytest (api). Set `TEST_DATABASE_URL` for DB-backed tests                                                                                             |
-| `pnpm build`                       | Next.js production build                                                                                                                                |
-| `pnpm check`                       | lint + typecheck + test + build, all packages                                                                                                           |
-| `pnpm format`                      | Prettier (JS/TS/JSON/CSS). Python: `pnpm --filter @affilio/api format`                                                                                |
-| `pnpm db:up` / `db:down`         | Start / stop PostgreSQL                                                                                                                                 |
-| `pnpm db:reset`                    | Destroy the volume and start fresh (re-runs init scripts)                                                                                               |
-| `pnpm db:migrate`                  | `alembic upgrade head`                                                                                                                                |
-| `pnpm db:seed`                     | Idempotent DEV-ONLY seed (refuses outside development/test)                                                                                             |
-| `pnpm dev:exporter`                | Publish-ready export worker (E1): one ffmpeg at a time, `--once` for a single job                                                                       |
-| `pnpm media:export -- queue --asset <id>` | Queue one export (also from the final's page in the UI, admin) (`status`, `cancel`; `--run` renders now, refused in production without `--allow-production`)                                |
-| `pnpm dev:worker`                  | Background worker: scan jobs + thumbnails                                                                                                               |
-| `pnpm media:scan`                  | Synchronous CLI scan (`-- --full`, `-- --thumbnails`)                                                                                               |
-| `pnpm nas:sync` / `nas:dry-run`  | Copy the source tree to the NAS project folder (`/volume1/docker/affilio/`) over Tailscale SSH; never builds or restarts anything                     |
-| `pnpm nas:tunnel`                  | Operate the AFFILIO Cloudflare Tunnel connector on the NAS (`config` / `up` / `status` / `logs` / `restart` / `down`)                       |
-| `pnpm nas:deploy` / `nas:status` | Deploy the source already on the NAS (`check` / `deploy` / `rollback`), or read its status; independent of sync (`docs/deployment/nas-sync.md`) |
-| `pnpm db:backup`                   | `pg_dump` from the postgres container to `./backups`                                                                                                |
+| Command                                     | What it does                                                                                                                                                         |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                                | Run web + API with hot reload                                                                                                                                        |
+| `pnpm lint`                               | ESLint (web, shared-types) + Ruff (api)                                                                                                                              |
+| `pnpm typecheck`                          | `tsc --noEmit` for TS packages, import smoke for api                                                                                                               |
+| `pnpm test`                               | pytest (api). Set `TEST_DATABASE_URL` for DB-backed tests                                                                                                          |
+| `pnpm build`                              | Next.js production build                                                                                                                                             |
+| `pnpm check`                              | lint + typecheck + test + build, all packages                                                                                                                        |
+| `pnpm format`                             | Prettier (JS/TS/JSON/CSS). Python: `pnpm --filter @affilio/api format`                                                                                             |
+| `pnpm db:up` / `db:down`                | Start / stop PostgreSQL                                                                                                                                              |
+| `pnpm db:reset`                           | Destroy the volume and start fresh (re-runs init scripts)                                                                                                            |
+| `pnpm db:migrate`                         | `alembic upgrade head`                                                                                                                                             |
+| `pnpm db:seed`                            | Idempotent DEV-ONLY seed (refuses outside development/test)                                                                                                          |
+| `pnpm dev:exporter`                       | Publish-ready export worker (E1): one ffmpeg at a time, `--once` for a single job                                                                                  |
+| `pnpm media:export -- queue --asset <id>` | Queue one export (also from the final's page in the UI, admin) (`status`, `cancel`; `--run` renders now, refused in production without `--allow-production`) |
+| `pnpm dev:worker`                         | Background worker: scan jobs + thumbnails                                                                                                                            |
+| `pnpm media:scan`                         | Synchronous CLI scan (`-- --full`, `-- --thumbnails`)                                                                                                            |
+| `pnpm nas:sync` / `nas:dry-run`         | Copy the source tree to the NAS project folder (`/volume1/docker/affilio/`) over Tailscale SSH; never builds or restarts anything                                  |
+| `pnpm nas:tunnel`                         | Operate the AFFILIO Cloudflare Tunnel connector on the NAS (`config` / `up` / `status` / `logs` / `restart` / `down`)                                    |
+| `pnpm nas:deploy` / `nas:status`        | Deploy the source already on the NAS (`check` / `deploy` / `rollback`), or read its status; independent of sync (`docs/deployment/nas-sync.md`)              |
+| `pnpm db:backup`                          | `pg_dump` from the postgres container to `./backups`                                                                                                             |
 
 ## Database migrations
 
