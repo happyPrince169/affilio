@@ -369,6 +369,45 @@ def test_lines_that_never_fit_fall_back_to_subtitles_on_the_original_sound(bench
     assert len(edit.subtitle_track.body["cues"]) == 2 and edit.request_key == f"loc-{row.id}-subs"
     assert any("could not be spoken in time" in n for n in done.notes)
     assert bench.count(StudioArtifactKind.VOICE_TRACK) == 0
+    # It was not given up at once: three rounds of shorter words were asked for first.
+    assert done.stats["rewrite_rounds"] == localize.MAX_REWRITES == 3
+    assert [bool(r.shorten) for r in bench.llm.requests] == [False, True, True, True]
+
+
+def test_lines_that_run_long_are_rewritten_to_a_measured_length(bench: Bench) -> None:
+    """Shorter words, as near the meaning as fits: the limit comes from how fast the voice
+    spoke that very line, and it is asked again while a line still runs long."""
+
+    class Trimmer(FakeWriter):
+        def write(self, request):
+            if not request.shorten:
+                return super().write(request)
+            self.requests.append(request)
+            # A careless writer: six characters over the limit the first time it is asked.
+            over = 6 if sum(bool(r.shorten) for r in self.requests) == 1 else 0
+            lines = tuple(
+                old[: request.budgets[n - 1] + over] if n in request.shorten else old
+                for n, old in enumerate(request.previous, 1)
+            )
+            return Script(lines=lines)
+
+    bench.llm = Trimmer(lines=["a" * 30 + " " + "b" * 29, "Ngắn thôi nhé"])
+    bench.asr.transcript = Transcript(
+        "zh", (Phrase(200, 1500, "一"), Phrase(1600, 3400, "二")), 3000, 5000
+    )
+    bench.ask(seconds=5.0)
+    done = bench.step()
+    assert done.reason is None and done.stats["shortened"] == 1
+    first, second = bench.llm.requests[1], bench.llm.requests[2]
+    # 1.3 s of room (the next line starts at 1.6 s, less the gap), 60 ms a character, 1.3 times
+    # faster at most, 8 % kept in hand: 26 characters, far below the 60 that were written.
+    assert first.budgets[0] == int((1600 - voice.GAP_MS - 200) * 1.3 / 60 * 0.92) == 26
+    assert first.budgets[1] == bench.llm.requests[0].budgets[1]  # the other line is left alone
+    assert second.shorten == (1,) and second.budgets[0] <= first.budgets[0]
+    assert done.stats["rewrite_rounds"] >= 2 and done.stats["fastest"] <= voice.MAX_SPEED
+    spoken = done.edit.subtitle_track.body["cues"][0]["text"].replace(" ", "")
+    assert len(spoken) <= 26  # (the subtitle breaks the long "word" with a space)
+    assert "max_characters" in providers.SHORTEN_NOTE and "meaning" in providers.SHORTEN_NOTE
 
 
 def test_a_script_that_breaks_the_rules_is_asked_once_more_then_dropped(bench: Bench) -> None:
@@ -481,6 +520,9 @@ def test_spoken_lines_become_cues_that_fit_the_screen() -> None:
     over = localize.subtitle_cues("Một vòng là tim phổi hoạt động hết công suất.", 0, 2000, style)
     assert [c["text"] for c in over] == ["Một vòng là tim phổi", "hoạt động hết công suất."]
     assert min(c["end_ms"] - c["start_ms"] for c in over) > 700
+    odd = localize.subtitle_cues("xem tại " + "w" * 50, 0, 3000, style)  # a word wider than a line
+    assert all(len(w) <= style.max_chars_per_line for c in odd for w in c["text"].split(" "))
+    assert "".join(c["text"] for c in odd).replace(" ", "").count("w") == 50
     track = localize.subtitle_track([long, "Hết"], [(0, 6000), (5000, 7000)], style, 6500)
     assert [c.start_ms for c in track.cues][-1] >= 6000 and track.cues[-1].end_ms == 6500
     from affilio.modules.studio import subtitles

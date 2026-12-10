@@ -483,11 +483,22 @@ def black_seconds(settings: Settings, path: Path, timeout: float) -> float:
     return sum(float(value) for value in _BLACK.findall(done.stderr))
 
 
+def final_problems(settings: Settings, probe: ProbeResult, file_size: int) -> list[str]:
+    """The publishing profile's objections to a render, except one: a video longer than a Reel
+    is still a final (owner, 2026-12-10). It cannot be posted as a Reel, and the publishing
+    checks say so when someone tries; that is not a reason to throw the work away."""
+    problems = profile_problems(probe, file_size=file_size, settings=settings)
+    duration = probe.duration_seconds
+    if duration is not None and duration > settings.reels_max_duration_seconds:
+        problems = [p for p in problems if "outside the accepted range" not in p]
+    return problems
+
+
 def render_problems(
     settings: Settings, plan: render.RenderPlan, probe: ProbeResult, path: Path, *, timeout: float
 ) -> list[str]:
     """Why a rendered file may not become a final. Empty = it may."""
-    problems = profile_problems(probe, file_size=path.stat().st_size, settings=settings)
+    problems = final_problems(settings, probe, path.stat().st_size)
     profile = plan.profile
     if (probe.width, probe.height) != (profile.width, profile.height):
         problems.append(f"picture is {probe.width}x{probe.height}, not the profile's")
@@ -594,7 +605,7 @@ def register_render(
     except ProbeError as exc:
         raise RegistrationRefused("file_unreadable", exc.message) from exc
     planned = stats.get("plan") or {}
-    problems = profile_problems(probe, file_size=target.stat().st_size, settings=settings)
+    problems = final_problems(settings, probe, target.stat().st_size)
     if (probe.width, probe.height) != (profile.width, profile.height):
         problems.append("the picture is not the profile's")
     if has_audio(probe) != bool(planned.get("audio")):

@@ -721,3 +721,24 @@ def test_a_machine_with_sources_and_the_studio_folder_may_work(media_dirs, tmp_p
     assert problem(media_originals_path=media_dirs.originals, media_sources_path=None) is None
     (studio / storage.MARKER).unlink()
     assert problem(studio_dedicated=True) == "studio_marker_missing"
+
+
+@needs_font
+def test_a_video_longer_than_a_reel_is_still_a_final(world: World) -> None:
+    """Owner, 2026-12-10: a long video is localized and kept; it is the publishing checks that
+    say it cannot be a Reel. A render that is too short is still refused."""
+    world.settings = world.settings.model_copy(update={"reels_max_duration_seconds": 3.0})
+    edit, _ = world.request(world.source())  # four seconds
+    done = world.run()
+    assert done.status == StudioEditStatus.SUCCEEDED, done.error
+    final = world.session.get(MediaAsset, done.final_asset_id)
+    assert final.handoff_status == HandoffStatus.PENDING_REVIEW and final.duration_seconds > 3.0
+    state, detail = exports.readiness_from_db(final, world.settings)
+    assert state == "needs_export" and "outside the accepted range" in detail  # not a Reel
+    world.settings = world.settings.model_copy(
+        update={"reels_max_duration_seconds": 90.0, "reels_min_duration_seconds": 10.0}
+    )
+    world.request(world.source(seconds=5.0), track=None)
+    short = world.run()
+    assert (short.status, short.error_code) == (StudioEditStatus.FAILED, "check_failed")
+    assert edit.id != short.id

@@ -80,6 +80,7 @@ ATTENTION = frozenset(
     {"no_speech", "no_audio", "voice_fallback", "script_failed", "over_budget", "speech_unclear"}
 )
 FRAMES = 3
+MAX_REWRITES = 3  # rounds of shorter words for lines that do not fit, then the fallback
 State, Stage = StudioLocalizationState, StudioLocalizationStage
 
 
@@ -370,7 +371,14 @@ def subtitle_cues(text: str, start_ms: int, end_ms: int, style) -> list[dict[str
     def fits(part: str) -> bool:
         return len(subtitles.wrap(part, style.max_chars_per_line)) <= style.max_lines
 
-    words = " ".join(subtitles.normalise_text(text).split()).split(" ")
+    width = style.max_chars_per_line
+    words = [
+        # A "word" longer than a line (a link, a run of letters) is cut to the line's width:
+        # one odd word must not cost the video its subtitles.
+        word[i : i + width]
+        for word in " ".join(subtitles.normalise_text(text).split()).split(" ")
+        for i in range(0, len(word), width)
+    ]
     parts = [" ".join(words)]
     count = 1
     while not all(fits(part) for part in parts) and count < len(words):
@@ -626,6 +634,12 @@ class Localizer:
             return plain("script_failed", "No usable Vietnamese script could be written")
         notes += [f"left out: {item}" for item in script.omitted]
         notes += list(script.notes)
+        reel = self.settings.reels_max_duration_seconds
+        if total_ms / 1000 > reel:
+            notes.append(
+                f"{total_ms / 1000:.0f} s long: more than a Reel ({reel:.0f} s). It can be "
+                "reviewed and downloaded, not posted as a Reel by AFFILIO"
+            )
         if script.screen_text in ("subtitles", "overlay"):
             notes.append(f"Chinese text on screen ({script.screen_text}); nothing was covered")
         self._stage(session, row, fence, Stage.SCRIPTED, stats)
@@ -637,16 +651,27 @@ class Localizer:
         clips = [self._speak(session, row, fence, line, folder) for line in lines]
         placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms)
         long = voice.overruns(placed)
-        stats["shortened"] = len(long)
-        if long:
+        rewritten: set[int] = set()
+        rounds = 0
+        while long and rounds < MAX_REWRITES:
+            # Shorter words for the lines that ran long, as near the meaning as fits (owner,
+            # 2026-12-10). The limit is measured: how fast this voice spoke this very line, and
+            # how much time the line has at the top speed-up.
+            rounds += 1
+            limits = list(budgets)
+            for n in long:
+                line, clip = lines[n - 1], clips[n - 1]
+                per_char = wav_ms(clip) / max(len(line), 1)
+                fits = int(rooms[n - 1] * voice.MAX_SPEED / per_char * 0.92)
+                limits[n - 1] = max(4, min(len(line) - 1, fits))
+            if self._cost(session, row) > self.settings.studio_localization_max_cost_micro_usd:
+                break
             shorter = self._script(
                 session,
                 row,
                 p.ScriptRequest(
                     phrases=phrases,
-                    budgets=tuple(
-                        max(6, b * 2 // 3) if n in long else b for n, b in enumerate(budgets, 1)
-                    ),
+                    budgets=tuple(limits),
                     title=ask.title,
                     description=ask.description,
                     hashtags=ask.hashtags,
@@ -654,17 +679,20 @@ class Localizer:
                     previous=tuple(lines),
                     job=ask.job,
                 ),
-                key_of("script-shorter", script_key, long),
+                key_of("script-shorter", script_key, rounds, long, [lines[n - 1] for n in long]),
             )
-            if shorter is not None:
-                kept = [
-                    new.strip() if n in long else old
-                    for n, (old, new) in enumerate(zip(lines, shorter.lines, strict=True), 1)
-                ]
-                lines = kept
-                clips = [self._speak(session, row, fence, line, folder) for line in lines]
-                placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms)
-                long = voice.overruns(placed)
+            if shorter is None:
+                break
+            rewritten.update(long)
+            lines = [
+                new.strip() if n in long else old
+                for n, (old, new) in enumerate(zip(lines, shorter.lines, strict=True), 1)
+            ]
+            clips = [self._speak(session, row, fence, line, folder) for line in lines]
+            placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms)
+            long = voice.overruns(placed)
+        stats["shortened"] = len(rewritten)
+        stats["rewrite_rounds"] = rounds
         stats.update(
             lines=len(lines),
             sped_up=sum(item.speed > 1.0 for item in placed),

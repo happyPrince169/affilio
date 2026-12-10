@@ -226,8 +226,9 @@ speech), "overlay" (titles, stickers, text over the product), or "unknown" witho
 "notes": anything a reviewer should know, in English, briefly; usually empty."""
 
 SHORTEN_NOTE = """Some lines were too long to speak in time. Rewrite ONLY the numbered lines \
-in "shorten" so they are clearly shorter than before and within their limit; return every \
-other line exactly as it was in "previous"."""
+in "shorten": say the same thing in fewer words, as close to the meaning as the limit allows, \
+dropping filler before dropping content. Each must fit its max_characters, which was measured \
+from how long the line took to speak. Return every other line exactly as it was in "previous"."""
 
 
 def script_user_content(request: ScriptRequest) -> list[dict]:
