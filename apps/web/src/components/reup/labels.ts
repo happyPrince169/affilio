@@ -1,4 +1,10 @@
-import type { ReupFinalState, SourceClass } from "@affilio/shared-types";
+import type {
+  ReupFinalState,
+  SourceClass,
+  StudioLocalization,
+  StudioLocalizationStage,
+  StudioLocalizationState,
+} from "@affilio/shared-types";
 
 export const CLASS_LABELS: Record<SourceClass, string> = {
   unknown: "Not sure yet",
@@ -30,3 +36,79 @@ export const FINAL_STATES: Record<ReupFinalState, { label: string; tone: "ok" | 
     ready: { label: "Approved", tone: "ok" },
     published: { label: "Published", tone: "ok" },
   };
+
+// ------------------------------------------------------ Vietnamese versions (S1.2)
+
+type Tone = "ok" | "wait" | "act";
+
+export const LOCALIZATION_STATES: Record<StudioLocalizationState, { label: string; tone: Tone }> = {
+  waiting: { label: "Waiting", tone: "wait" },
+  processing: { label: "Processing", tone: "wait" },
+  ready: { label: "Ready for review", tone: "ok" },
+  needs_attention: { label: "Needs attention", tone: "act" },
+  failed: { label: "Failed", tone: "act" },
+  cancelled: { label: "Cancelled", tone: "wait" },
+};
+
+/** The same states, short enough for a card in the library. */
+export const LOCALIZATION_BADGES: Record<StudioLocalizationState, string> = {
+  waiting: "VI · waiting",
+  processing: "VI · in progress",
+  ready: "VI · ready",
+  needs_attention: "VI · check it",
+  failed: "VI · failed",
+  cancelled: "VI · cancelled",
+};
+
+/** What is being done, in the operator's words. The technical stage stays in the details. */
+export const LOCALIZATION_STEPS: Record<StudioLocalizationStage, string> = {
+  queued: "Getting the sound",
+  prepared: "Listening to what is said",
+  transcribed: "Writing the Vietnamese",
+  scripted: "Recording the voice",
+  voiced: "Putting the voice on the video",
+  mixed: "Preparing the render",
+  requested: "Rendering the video",
+};
+
+export const LOCALIZATION_STAGE_NAMES: Record<StudioLocalizationStage, string> = {
+  queued: "Queued",
+  prepared: "Sound extracted",
+  transcribed: "Speech recognised",
+  scripted: "Vietnamese written",
+  voiced: "Voice recorded",
+  mixed: "Voice track made",
+  requested: "Render requested",
+};
+
+const REASONS: Record<string, string> = {
+  no_speech: "Nobody speaks in this video. It was only reframed; it has no Vietnamese voice.",
+  no_audio: "This video has no sound. It was only reframed.",
+  already_vietnamese: "The speech is already Vietnamese. It was only reframed.",
+  voice_fallback:
+    "Some lines could not be spoken in time. The original sound was kept and Vietnamese subtitles added.",
+  script_failed: "No usable Vietnamese script could be written. It was only reframed.",
+  over_budget: "The cost limit for one video was reached. It was only reframed.",
+  speech_unclear: "The speech could not be understood well. Check the result closely.",
+};
+
+/** One sentence under the title: what happened, or what is happening now. */
+export function localizationLine(row: StudioLocalization): string {
+  if (row.state === "waiting")
+    return row.waiting_for_tomorrow
+      ? "Today's limit is reached. It continues tomorrow."
+      : "Waiting for the Studio PC.";
+  if (row.state === "processing") {
+    const step = LOCALIZATION_STEPS[row.stage];
+    return row.stage === "requested" && row.edit_progress !== null
+      ? `${step} (${row.edit_progress}%)`
+      : step;
+  }
+  if (row.state === "failed") return row.error ?? "It stopped with an error.";
+  if (row.state === "cancelled") return "Cancelled. Nothing was made.";
+  const why = row.reason ? REASONS[row.reason] : undefined;
+  if (why) return why;
+  return "Vietnamese voice and subtitles are in place.";
+}
+
+export const usd = (micro: number) => (micro ? `$${(micro / 1_000_000).toFixed(4)}` : "free");

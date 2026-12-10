@@ -10,6 +10,7 @@ import { useAuth } from "@/components/auth/auth-provider";
 import { DouyinImport } from "@/components/reup/douyin-import";
 import { ImportPanel } from "@/components/reup/import-panel";
 import { CLASS_OPTIONS } from "@/components/reup/labels";
+import { Localizations } from "@/components/reup/localizations";
 import { Overview } from "@/components/reup/overview";
 import { ProjectList } from "@/components/reup/project-list";
 import { ProjectView } from "@/components/reup/project-view";
@@ -27,7 +28,7 @@ import { studioQueries } from "@/lib/api/studio";
 import { cn } from "@/lib/utils";
 
 const REMEMBER = "affilio.reup.workspace";
-type Tab = "overview" | "library" | "projects";
+type Tab = "overview" | "library" | "vietnamese" | "projects";
 
 export function ReupView() {
   const { can } = useAuth();
@@ -222,8 +223,12 @@ export function ReupView() {
         <TabsList>
           <TabsTrigger value="library">Library</TabsTrigger>
           <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="vietnamese">Vietnamese</TabsTrigger>
           <TabsTrigger value="projects">Projects</TabsTrigger>
         </TabsList>
+        <TabsContent value="vietnamese" className="pt-2">
+          <Localizations key={workspace.id} workspaceId={workspace.id} />
+        </TabsContent>
         <TabsContent value="overview" className="pt-2">
           <Overview
             workspaceId={workspace.id}

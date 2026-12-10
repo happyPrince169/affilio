@@ -379,6 +379,8 @@ export interface ReupCategoryOptions {
 }
 
 export interface ReupSource {
+  /** Where its Vietnamese version stands (S1.2); null or absent when none was asked for. */
+  localization_state?: StudioLocalizationState | null;
   id: string;
   media_asset_id: string;
   workspace_id: string;
@@ -626,6 +628,8 @@ export interface StudioLocalization {
   id: string;
   workspace_id: string;
   source_id: string;
+  source_title: string;
+  source_seconds: number | null;
   state: StudioLocalizationState;
   stage: StudioLocalizationStage;
   /** no_speech, no_audio, already_vietnamese, voice_fallback, script_failed, over_budget */

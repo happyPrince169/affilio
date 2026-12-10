@@ -15,6 +15,7 @@ import type {
   ReupSource,
   ReupSummary,
   SourceClass,
+  StudioLocalization,
   StudioPage,
 } from "@affilio/shared-types";
 import { queryOptions } from "@tanstack/react-query";
@@ -155,5 +156,44 @@ export const reupQueries = {
     queryOptions({
       queryKey: key("platforms", workspace_id),
       queryFn: () => get<string[]>("/platforms", { workspace_id }),
+    }),
+};
+
+// ------------------------------------------------------ Vietnamese versions (S1.2)
+
+const LOCALIZATIONS = `${API_V1_PREFIX}/studio/localizations`;
+const BUSY = new Set(["waiting", "processing"]);
+
+export const localizationApi = {
+  request: (source_ids: string[]) =>
+    apiFetch<StudioLocalization[]>(LOCALIZATIONS, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify({ source_ids }),
+    }),
+  cancel: (id: string) =>
+    apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/cancel`, { method: "POST" }),
+  retry: (id: string) =>
+    apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/retry`, { method: "POST" }),
+};
+
+export const localizationQueries = {
+  list: (workspace_id: string, attention_only = false) =>
+    queryOptions({
+      queryKey: ["reup", "localizations", workspace_id, attention_only] as const,
+      queryFn: () => {
+        const query = new URLSearchParams({ workspace_id });
+        if (attention_only) query.set("attention_only", "true");
+        return apiFetch<StudioLocalization[]>(`${LOCALIZATIONS}?${query.toString()}`);
+      },
+      // While something is moving the list keeps itself up to date.
+      refetchInterval: (query) =>
+        query.state.data?.some((row) => BUSY.has(row.state)) ? 4_000 : 30_000,
+    }),
+  one: (id: string) =>
+    queryOptions({
+      queryKey: ["reup", "localization", id] as const,
+      queryFn: () => apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}`),
+      staleTime: 0,
     }),
 };

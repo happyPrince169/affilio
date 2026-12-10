@@ -738,6 +738,8 @@ class SourceResponse(BaseModel):
     category_origin: CategoryOrigin | None = None
     category_ai_state: CategoryAiState | None = None
     details: SourceDetails | None = None
+    # S1.2: where this video's Vietnamese version stands; None when none was asked for.
+    localization_state: str | None = None
 
 
 class SourcePage(BaseModel):
@@ -1111,6 +1113,8 @@ class LocalizationResponse(BaseModel):
     id: uuid.UUID
     workspace_id: uuid.UUID
     source_id: uuid.UUID
+    source_title: str
+    source_seconds: float | None
     state: Literal["waiting", "processing", "ready", "needs_attention", "failed", "cancelled"]
     stage: Literal["queued", "prepared", "transcribed", "scripted", "voiced", "mixed", "requested"]
     reason: str | None

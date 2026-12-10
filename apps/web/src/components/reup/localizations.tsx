@@ -1,0 +1,251 @@
+"use client";
+
+import type { StudioLocalization } from "@affilio/shared-types";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { useState } from "react";
+import { toast } from "sonner";
+
+import { useAuth } from "@/components/auth/auth-provider";
+import {
+  LOCALIZATION_STAGE_NAMES,
+  LOCALIZATION_STATES,
+  localizationLine,
+  usd,
+} from "@/components/reup/labels";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
+import { API_V1_PREFIX } from "@/lib/api/client";
+import { absoluteApiUrl } from "@/lib/api/media";
+import { localizationApi, localizationQueries } from "@/lib/api/reup";
+import { cn } from "@/lib/utils";
+
+const TONES = {
+  ok: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
+  wait: "bg-muted text-muted-foreground",
+  act: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200",
+} as const;
+
+const STAGES = Object.keys(LOCALIZATION_STAGE_NAMES) as (keyof typeof LOCALIZATION_STAGE_NAMES)[];
+
+/** Vietnamese versions of this workspace's videos: what is ready, what needs someone. */
+export function Localizations(props: { workspaceId: string }) {
+  const { can } = useAuth();
+  const client = useQueryClient();
+  const [attention, setAttention] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const list = useQuery(localizationQueries.list(props.workspaceId, attention));
+  const refresh = () => client.invalidateQueries({ queryKey: ["reup", "localizations"] });
+  const retry = useMutation({
+    mutationFn: localizationApi.retry,
+    onSuccess: () => {
+      toast.success("Queued again. What was already made is used again.");
+      void refresh();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+  const cancel = useMutation({
+    mutationFn: localizationApi.cancel,
+    onSuccess: () => void refresh(),
+    onError: (error: Error) => toast.error(error.message),
+  });
+  const rows = list.data ?? [];
+  const waiting = rows.filter((r) => r.state === "waiting" || r.state === "processing").length;
+  const review = rows.filter((r) => r.state === "ready" || r.state === "needs_attention").length;
+
+  return (
+    <section className="space-y-3" aria-label="Vietnamese versions">
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <span className="text-muted-foreground">
+          {list.isSuccess
+            ? `${review} to review · ${waiting} in progress`
+            : "Vietnamese versions of your videos"}
+        </span>
+        <Button
+          size="sm"
+          variant={attention ? "default" : "outline"}
+          aria-pressed={attention}
+          onClick={() => setAttention(!attention)}
+        >
+          Only what needs me
+        </Button>
+      </div>
+      {list.isPending ? (
+        <Skeleton className="h-32 rounded-xl" aria-busy />
+      ) : list.isError ? (
+        <p className="text-sm text-destructive">{list.error.message}</p>
+      ) : rows.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">
+          {attention
+            ? "Nothing needs you right now."
+            : "No Vietnamese versions yet. With the switch on in Settings → Automation, every video sent from Douyin gets one by itself."}
+        </p>
+      ) : (
+        <ul className="space-y-2">
+          {rows.map((row) => (
+            <Row
+              key={row.id}
+              row={row}
+              canEdit={can("edit")}
+              busy={retry.isPending || cancel.isPending}
+              onOpen={() => setOpen(row.id)}
+              onRetry={() => retry.mutate(row.id)}
+              onCancel={() => cancel.mutate(row.id)}
+            />
+          ))}
+        </ul>
+      )}
+      <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+          {open ? <Details id={open} /> : null}
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}
+
+function Row(props: {
+  row: StudioLocalization;
+  canEdit: boolean;
+  busy: boolean;
+  onOpen: () => void;
+  onRetry: () => void;
+  onCancel: () => void;
+}) {
+  const { row } = props;
+  const state = LOCALIZATION_STATES[row.state];
+  const moving = row.state === "waiting" || row.state === "processing";
+  const [noPicture, setNoPicture] = useState(false); // its preview is not made yet
+  return (
+    <li className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 text-sm">
+      {noPicture ? (
+        <div className="h-16 w-12 shrink-0 rounded-md bg-muted" aria-hidden />
+      ) : (
+        // eslint-disable-next-line @next/next/no-img-element -- an authenticated API image
+        <img
+          src={absoluteApiUrl(`${API_V1_PREFIX}/studio/assets/${row.source_id}/thumbnail`) ?? ""}
+          alt=""
+          loading="lazy"
+          crossOrigin="use-credentials"
+          onError={() => setNoPicture(true)}
+          className="h-16 w-12 shrink-0 rounded-md bg-muted object-cover"
+        />
+      )}
+      <div className="min-w-0 flex-1 basis-48">
+        <p className="truncate font-medium">{row.source_title}</p>
+        <p className="text-muted-foreground">{localizationLine(row)}</p>
+        {row.notes.length ? (
+          <p className="text-xs text-muted-foreground">
+            {row.notes.length} note{row.notes.length === 1 ? "" : "s"} for the reviewer
+          </p>
+        ) : null}
+      </div>
+      <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", TONES[state.tone])}>
+        {state.label}
+      </span>
+      <div className="flex flex-wrap gap-2">
+        {props.canEdit && (row.state === "failed" || row.state === "cancelled") ? (
+          <Button size="sm" variant="outline" disabled={props.busy} onClick={props.onRetry}>
+            Try again
+          </Button>
+        ) : null}
+        {props.canEdit && moving ? (
+          <Button size="sm" variant="ghost" disabled={props.busy} onClick={props.onCancel}>
+            Stop
+          </Button>
+        ) : null}
+        <Button size="sm" variant={row.final_asset_id ? "outline" : "ghost"} onClick={props.onOpen}>
+          {row.final_asset_id ? "Watch" : "Details"}
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+/** Everything a curious operator may ask about one video; nobody has to open it. */
+function Details(props: { id: string }) {
+  const one = useQuery(localizationQueries.one(props.id));
+  if (one.isPending) return <Skeleton className="h-40 rounded-xl" aria-busy />;
+  if (one.isError) return <p className="text-sm text-destructive">{one.error.message}</p>;
+  const row = one.data;
+  const reached = STAGES.indexOf(row.stage);
+  const stats = row.stats as Record<string, number | string | null | undefined>;
+  const facts: [string, string][] = [];
+  if (stats.language) facts.push(["Language heard", String(stats.language)]);
+  if (stats.lines) facts.push(["Lines spoken", String(stats.lines)]);
+  if (stats.voice) facts.push(["Voice", String(stats.voice)]);
+  if (stats.sped_up)
+    facts.push([
+      "Lines sped up",
+      `${stats.sped_up} (fastest ${Number(stats.fastest).toFixed(2)}×)`,
+    ]);
+  if (stats.shortened) facts.push(["Lines rewritten shorter", String(stats.shortened)]);
+  facts.push(["AI cost", usd(row.cost_micro_usd)]);
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle className="truncate">{row.source_title}</DialogTitle>
+        <DialogDescription>{localizationLine(row)}</DialogDescription>
+      </DialogHeader>
+      {row.final_asset_id ? (
+        <div className="space-y-2">
+          <video
+            className="mx-auto max-h-[55dvh] rounded-lg bg-black"
+            src={
+              absoluteApiUrl(`${API_V1_PREFIX}/media/assets/${row.final_asset_id}/stream`) ??
+              undefined
+            }
+            controls
+            playsInline
+            preload="metadata"
+            crossOrigin="use-credentials"
+            aria-label="The Vietnamese version"
+          />
+          <Button size="sm" asChild className="w-full">
+            <Link href={`/content/${row.final_asset_id}`}>Review video: approve or reject</Link>
+          </Button>
+        </div>
+      ) : null}
+      <ol className="space-y-1 text-sm">
+        {STAGES.slice(1).map((stage, index) => (
+          <li key={stage} className={cn(index < reached ? "" : "text-muted-foreground")}>
+            {index < reached ? "✓" : "·"} {LOCALIZATION_STAGE_NAMES[stage]}
+          </li>
+        ))}
+      </ol>
+      {row.notes.length ? (
+        <div className="space-y-1 text-sm">
+          <p className="font-medium">Notes for the reviewer</p>
+          <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+            {row.notes.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+        {facts.map(([name, value]) => (
+          <div key={name} className="contents">
+            <dt className="text-muted-foreground">{name}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {row.calls.some((call) => call.status !== "succeeded") ? (
+        <p className="text-sm text-amber-700 dark:text-amber-300">
+          {row.calls.filter((call) => call.status === "started").length
+            ? "A request to an AI service never came back; it may have been charged."
+            : "A request to an AI service failed."}
+        </p>
+      ) : null}
+      {row.error ? <p className="text-sm text-destructive">{row.error}</p> : null}
+    </>
+  );
+}

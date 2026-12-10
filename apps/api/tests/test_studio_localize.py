@@ -588,6 +588,12 @@ def test_api_shows_states_and_admins_ask_for_existing_sources(
             assert (
                 api.post(base, json={"source_ids": [str(source.id)]}).json()[0]["id"] == row["id"]
             )
+            assert row["source_title"] and row["source_seconds"] == pytest.approx(4.0, abs=0.2)
+            # The library says where each video's Vietnamese version stands.
+            library = api.get(
+                "/api/v1/studio/reup/sources", params={"workspace_id": str(world.shop.id)}
+            ).json()
+            assert [i["localization_state"] for i in library["items"]] == ["waiting"]
             one = api.get(f"{base}/{row['id']}").json()
             assert one["calls"] == [] and one["cost_micro_usd"] == 0
             assert api.post(f"{base}/{row['id']}/cancel").json()["state"] == "cancelled"

@@ -845,8 +845,14 @@ def list_sources(
             page_size=page_size,
         ),
     )
+    states = localize.states_of(session, [row.id for row in items])
+    out = []
+    for row in items:
+        item = reup.source_response(row, prefix=_prefix(settings))
+        item.localization_state = states.get(row.id)
+        out.append(item)
     return s.SourcePage(
-        items=[reup.source_response(row, prefix=_prefix(settings)) for row in items],
+        items=out,
         total=total,
         page=page,
         page_size=page_size,

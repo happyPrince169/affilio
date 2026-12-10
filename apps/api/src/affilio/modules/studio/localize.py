@@ -1102,6 +1102,19 @@ def write_script_for(
 # ---------------------------------------------------------------------------------- reads
 
 
+def states_of(session: Session, source_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """The state of each source's Vietnamese version under the current policy, in one query."""
+    if not source_ids:
+        return {}
+    rows = session.execute(
+        select(StudioLocalization.source_asset_id, StudioLocalization.state).where(
+            StudioLocalization.source_asset_id.in_(source_ids),
+            StudioLocalization.policy_version == POLICY_VERSION,
+        )
+    )
+    return {source_id: state.value for source_id, state in rows}
+
+
 def get_row(session: Session, actor, row_id: uuid.UUID) -> StudioLocalization:
     from affilio.modules.studio.service import _get
 
@@ -1119,7 +1132,8 @@ def list_rows(
     from affilio.modules.studio.service import _scoped
 
     stmt = _scoped(session, actor, StudioLocalization, workspace_id).options(
-        selectinload(StudioLocalization.edit)
+        selectinload(StudioLocalization.edit),
+        selectinload(StudioLocalization.source).selectinload(StudioAsset.media_asset),
     )
     if attention_only:
         stmt = stmt.where(StudioLocalization.state.in_([State.NEEDS_ATTENTION, State.FAILED]))
@@ -1134,6 +1148,8 @@ def response(
         "id": row.id,
         "workspace_id": row.workspace_id,
         "source_id": row.source_asset_id,
+        "source_title": row.source.media_asset.title,
+        "source_seconds": row.source.media_asset.duration_seconds,
         "state": row.state.value,
         "stage": row.stage.value,
         "reason": row.reason,

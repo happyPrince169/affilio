@@ -671,3 +671,19 @@ def test_the_server_believes_the_file_not_the_caller(api: TestClient, world: Wor
     path.write_bytes(original)
     assert api.post(url, json=seen).status_code == 200  # the real file, the real claim
     assert world.fresh(edit.id).status == StudioEditStatus.SUCCEEDED
+
+
+@needs_font
+def test_a_studio_final_plays_in_the_browser_like_any_other(api: TestClient, world: World) -> None:
+    """The Vietnamese tab plays the result from the ordinary stream route (S1.2 UI)."""
+    world.request(world.source())
+    done = world.run()
+    assert done.status == StudioEditStatus.SUCCEEDED, done.error
+    url = f"/api/v1/media/assets/{done.final_asset_id}/stream"
+    whole = api.get(url)
+    assert whole.status_code == 200 and whole.headers["content-type"].startswith("video/mp4")
+    assert len(whole.content) == done.stats["render_bytes"]
+    part = api.get(url, headers={"Range": "bytes=0-99"})
+    assert part.status_code == 206 and len(part.content) == 100
+    page = api.get(f"/api/v1/media/assets/{done.final_asset_id}")
+    assert page.status_code == 200 and page.json()["handoff_status"] == "pending_review"

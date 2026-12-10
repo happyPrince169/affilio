@@ -1,0 +1,191 @@
+import type { StudioLocalization } from "@affilio/shared-types";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const apiFetch = vi.hoisted(() => vi.fn());
+const role = vi.hoisted(() => ({ edit: true }));
+vi.mock("@/lib/api/client", async (original) => ({
+  ...(await original<object>()),
+  apiFetch,
+}));
+vi.mock("@/components/auth/auth-provider", () => ({
+  useAuth: () => ({ can: () => role.edit }),
+}));
+vi.mock("next/link", () => ({
+  default: (props: { href: string; children: ReactNode }) => (
+    <a href={props.href}>{props.children}</a>
+  ),
+}));
+
+import { makeQueryClient } from "@/components/providers/app-providers";
+import { localizationLine } from "@/components/reup/labels";
+import { Localizations } from "@/components/reup/localizations";
+
+const row = (change: Partial<StudioLocalization> = {}): StudioLocalization => ({
+  id: "l1",
+  workspace_id: "w",
+  source_id: "s1",
+  source_title: "Fitness clip",
+  source_seconds: 15.5,
+  state: "ready",
+  stage: "requested",
+  reason: null,
+  notes: [],
+  waiting_for_tomorrow: false,
+  attempt: 1,
+  error_code: null,
+  error: null,
+  stats: { language: "zh", lines: 7, voice: "Hải Đăng", sped_up: 3, fastest: 1.3 },
+  cost_micro_usd: 8726,
+  edit_id: "e1",
+  edit_progress: 100,
+  final_asset_id: "f1",
+  created_at: "2026-12-10T03:00:00Z",
+  finished_at: "2026-12-10T03:01:00Z",
+  calls: [],
+  ...change,
+});
+
+function show(rows: StudioLocalization[]) {
+  apiFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST") return rows[0];
+    if (/localizations\/[^?/]+$/.test(url)) return rows.find((r) => url.endsWith(r.id));
+    return url.includes("attention_only") ? rows.filter((r) => r.state !== "ready") : rows;
+  });
+  return render(
+    <QueryClientProvider client={makeQueryClient()}>
+      <Localizations workspaceId="w" />
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  apiFetch.mockReset();
+  role.edit = true;
+});
+
+describe("Vietnamese versions", () => {
+  it("shows each video with one plain sentence and the right next step", async () => {
+    show([
+      row(),
+      row({ id: "l2", source_title: "Music only", state: "needs_attention", reason: "no_speech" }),
+      row({
+        id: "l3",
+        source_title: "Being made",
+        state: "processing",
+        stage: "scripted",
+        final_asset_id: null,
+      }),
+      row({
+        id: "l4",
+        source_title: "Broke",
+        state: "failed",
+        error: "ffmpeg failed",
+        final_asset_id: null,
+      }),
+    ]);
+    expect(await screen.findByText("Fitness clip")).toBeInTheDocument();
+    expect(screen.getByText("2 to review · 1 in progress")).toBeInTheDocument();
+    expect(screen.getByText("Vietnamese voice and subtitles are in place.")).toBeInTheDocument();
+    expect(screen.getByText(/Nobody speaks in this video/)).toBeInTheDocument();
+    expect(screen.getByText("Recording the voice")).toBeInTheDocument();
+    expect(screen.getByText("ffmpeg failed")).toBeInTheDocument();
+    // Finished videos can be watched right here; only stuck ones offer another try.
+    expect(screen.getAllByRole("button", { name: "Watch" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Details" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Stop" })).toHaveLength(1);
+    // No technical word reaches the list.
+    for (const word of ["transcribed", "scripted", "ASR", "recipe", "ffprobe"])
+      expect(screen.queryByText(new RegExp(`\\b${word}\\b`))).toBeNull();
+  });
+
+  it("retries, stops and filters", async () => {
+    show([
+      row({ id: "l4", state: "failed", error: "boom", final_asset_id: null }),
+      row({
+        id: "l3",
+        source_title: "Being made",
+        state: "waiting",
+        stage: "queued",
+        final_asset_id: null,
+      }),
+      row({ id: "l1", source_title: "Fine" }),
+    ]);
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        expect.stringContaining("/studio/localizations/l4/retry"),
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        expect.stringContaining("/studio/localizations/l3/cancel"),
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Only what needs me" }));
+    await waitFor(() => expect(screen.queryByText("Fine")).toBeNull());
+    expect(screen.getByRole("button", { name: "Only what needs me" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("viewers see everything and change nothing", async () => {
+    role.edit = false;
+    show([row({ state: "failed", error: "boom", final_asset_id: null })]);
+    expect(await screen.findByText("boom")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Details" })).toBeInTheDocument();
+  });
+
+  it("keeps the technical story in the details", async () => {
+    show([
+      row({
+        notes: ["left out: price 99 yuan", "Chinese text on screen (overlay); nothing was covered"],
+        calls: [
+          {
+            stage: "script",
+            provider: "affilio-api",
+            model: "m",
+            status: "started",
+            cost_micro_usd: 0,
+          },
+        ],
+      }),
+    ]);
+    expect(await screen.findByText("2 notes for the reviewer")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Watch" }));
+    expect(await screen.findByText("left out: price 99 yuan")).toBeInTheDocument();
+    // The result plays in place, and the way to approval is one click from it.
+    const player = screen.getByLabelText("The Vietnamese version");
+    expect(player.getAttribute("src")).toContain("/media/assets/f1/stream");
+    expect(screen.getByRole("link", { name: /Review video/ })).toHaveAttribute(
+      "href",
+      "/content/f1",
+    );
+    expect(screen.getByText("Hải Đăng")).toBeInTheDocument();
+    expect(screen.getByText("3 (fastest 1.30×)")).toBeInTheDocument();
+    expect(screen.getByText("$0.0087")).toBeInTheDocument();
+    expect(screen.getByText(/may have been charged/)).toBeInTheDocument();
+    expect(screen.getByText(/Voice recorded/)).toBeInTheDocument();
+  });
+
+  it("says when nothing exists yet and why a video waits", async () => {
+    show([]);
+    expect(await screen.findByText(/No Vietnamese versions yet/)).toBeInTheDocument();
+    expect(localizationLine(row({ state: "waiting", waiting_for_tomorrow: true }))).toMatch(
+      /tomorrow/,
+    );
+    expect(localizationLine(row({ state: "waiting" }))).toMatch(/Studio PC/);
+    expect(
+      localizationLine(row({ state: "processing", stage: "requested", edit_progress: 40 })),
+    ).toBe("Rendering the video (40%)");
+    expect(localizationLine(row({ reason: "voice_fallback" }))).toMatch(/subtitles/);
+  });
+});

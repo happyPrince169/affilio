@@ -7,7 +7,13 @@ import { Film } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useAuth } from "@/components/auth/auth-provider";
-import { ANSWERS, CLASS_LABELS, CLASS_OPTIONS } from "@/components/reup/labels";
+import {
+  ANSWERS,
+  CLASS_LABELS,
+  CLASS_OPTIONS,
+  LOCALIZATION_BADGES,
+  LOCALIZATION_STATES,
+} from "@/components/reup/labels";
 import { SourceDialog } from "@/components/reup/source-dialog";
 import { useReupChange } from "@/components/reup/use-reup-change";
 import { Choice, Field, STATUS_LABELS } from "@/components/studio/shared";
@@ -18,7 +24,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { absoluteApiUrl } from "@/lib/api/media";
-import { reupApi, reupQueries } from "@/lib/api/reup";
+import { localizationApi, reupApi, reupQueries } from "@/lib/api/reup";
 import { formatDuration } from "@/lib/format";
 
 const ALL = "All";
@@ -85,6 +91,12 @@ export function SourceLibrary(props: {
       setPicked([]);
       props.onProject?.(r.id);
     },
+  );
+  // For videos already in the library: the automation switch only covers new imports.
+  const localize = useReupChange(
+    (ids: string[]) => localizationApi.request(ids),
+    (rows) => `${rows.length} video${rows.length === 1 ? "" : "s"} queued. See the Vietnamese tab.`,
+    () => setPicked([]),
   );
   const addTo = useReupChange(
     (v: { id: string; ids: string[] }) => reupApi.changeSources(v.id, { add: v.ids }),
@@ -224,6 +236,16 @@ export function SourceLibrary(props: {
                     >
                       New project
                     </Button>
+                    {can("approve") ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={localize.isPending}
+                        onClick={() => localize.mutate(picked)}
+                      >
+                        Make Vietnamese version
+                      </Button>
+                    ) : null}
                     {(projects.data ?? []).length ? (
                       <Choice
                         label="Add to project"
@@ -325,6 +347,14 @@ export function SourceCard(props: {
             <Badge variant={item.source_class === "unknown" ? "outline" : "secondary"}>
               {CLASS_LABELS[item.source_class]}
             </Badge>
+            {item.localization_state ? (
+              <Badge
+                variant={item.localization_state === "ready" ? "secondary" : "outline"}
+                title={`Vietnamese version: ${LOCALIZATION_STATES[item.localization_state].label}`}
+              >
+                {LOCALIZATION_BADGES[item.localization_state]}
+              </Badge>
+            ) : null}
             {item.category ? (
               <Badge variant="outline">
                 {item.category.name}
