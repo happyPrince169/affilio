@@ -1,7 +1,13 @@
 # Deployment plan: Studio edits and automatic Vietnamese versions (S1.0–S1.2)
 
-Status: **prepared, awaiting the owner's approval. Nothing below has been run on the NAS or as a
-service on the PC.** Each stage, and each **[NAS]** step in it, needs its own approval.
+Status: **stage A deployed 2026-12-10 07:45 UTC at `17859a76aff5`** (images
+`affilio-api@9f64d64edaf2`, `affilio-web@157e7746f9f6`), by the operator with
+`pnpm nas:deploy deploy` after the source was synced from a clean clone. Section 4 checks are
+still open. Stages B–D: prepared in part, awaiting approval; nothing of them has been run.
+
+Before the deploy (operator, read-only): five services and postgres healthy, schema
+`0034_source_categories`, no import in flight, 5 sources. Live publishing was on for the one
+organization (`affilio`): the deploy guard refused twice until it was switched off in Settings.
 
 Covers the local branch `studio-v1-localize` (11 commits on `main` `33891cf`): recipes (S1.0),
 edits rendered by the Studio worker (S1.1, migration `0035`), automatic Vietnamese versions
@@ -89,7 +95,7 @@ select 'schema', version_num from alembic_version
 union all select 'live publishing on', count(*)::text from organizations where live_publishing_enabled
 union all select 'source imports not finished', count(*)::text from media_uploads where purpose = 'source' and status in ('created','uploading','uploaded','verifying','finalizing')
 union all select 'sources', count(*)::text from studio_assets where source_platform is not null"
-sudo grep -c '^ANTHROPIC_API_KEY=.' /volume1/docker/affilio/.env
+sudo grep -c '^ANTHROPIC_API_KEY=.' /volume1/docker/affilio/infrastructure/docker/synology/.env
 ```
 
 Expected: five services up and healthy; schema `0034_source_categories`; no import in flight;
