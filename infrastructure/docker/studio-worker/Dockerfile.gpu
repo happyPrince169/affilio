@@ -1,0 +1,29 @@
+# The Studio worker with a GPU: AFFILIO's own image plus what localization needs (S1.2).
+# Built on the PC, never used on the NAS. Versions are the ones tested on the PC worker
+# (docs/milestones/S1.2-auto-vietnamese-dubbing.md); change them only with a new test.
+#
+#   docker build -f Dockerfile.gpu --build-arg AFFILIO_API_IMAGE=<the image the NAS runs> \
+#       -t affilio-studio-gpu:<same tag> .
+#
+# Models are not baked in: they live in a folder mounted at /models, are fetched on the first
+# run and then used offline (HF_HUB_OFFLINE=1 in the compose file).
+ARG AFFILIO_API_IMAGE
+FROM ${AFFILIO_API_IMAGE}
+
+USER root
+# Subtitle fonts with Vietnamese (Noto Sans), and fontconfig's tools to check they are there.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends fonts-noto-core fontconfig \
+ && rm -rf /var/lib/apt/lists/*
+# Into the image's own environment, after AFFILIO's locked dependencies.
+RUN uv pip install --no-cache --python /opt/venv/bin/python \
+      torch==2.15.0 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cu132
+RUN uv pip install --no-cache --python /opt/venv/bin/python \
+      "transformers==4.57.6" "silero-vad" "vieneu==3.8.7" \
+ && /opt/venv/bin/python -c "import affilio.main, affilio.worker.studio"
+ENV HF_HOME=/models/hf \
+    TORCH_HOME=/models/torch \
+    XDG_CACHE_HOME=/tmp/cache \
+    STUDIO_FONTS_PATH=/usr/share/fonts/truetype/noto \
+    STUDIO_LOCALIZATION_FONT="Noto Sans"
+USER affilio
