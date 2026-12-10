@@ -372,8 +372,11 @@ def test_vfr_source_gets_a_cfr_copy_and_exact_source_frames(
     asset = _asset(db_session, result.asset_id)
     assert asset.processing_status == StudioProcessingStatus.READY, asset.processing_error
     assert asset.analysis["variable_frame_rate"]
-    # What the container displays: its edit list hides the last of the 60 encoded frames.
-    assert asset.analysis["source_frames"] == len(grey_levels(source)) == 59
+    # What the container displays, as this ffmpeg decodes it. The ffmpeg this test was written
+    # with hid the last of the 60 encoded frames behind the edit list (59); 5.1 and 6.1 show
+    # all 60. What matters is that Studio counts what the decoder shows, whichever it is.
+    shown = len(grey_levels(source))
+    assert shown in (59, 60) and asset.analysis["source_frames"] == shown
     fmap = takes.frame_map(asset)
     working = env.registry.resolve_variant(asset.media_asset.variant(MediaVariantKind.WORKING))
     levels = grey_levels(working)
