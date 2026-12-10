@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 SCHEMA_VERSION = 1
 ENGINE = "translate-reel@1"
 ENGINE_V2 = "translate-reel@2"
+ENGINE_V3 = "translate-reel@3"
 MAX_RECIPE_BYTES = 16 * 1024
 MAX_TRACK_BYTES = 512 * 1024
 MAX_CUES = 2000
@@ -226,11 +227,59 @@ class RecipeV2(Recipe):
     audio: AudioV2 = AudioV2()
 
 
+class SubtitleStyleV3(SubtitleStyle):
+    """Version 3: a plate of its own colour, and a place chosen by height. The plate is opaque,
+    so text placed over captions burned into the source hides them (owner, ADR 0023)."""
+
+    size_pct: Annotated[float, Field(ge=2.5, le=7.0)] = 4.6
+    max_chars_per_line: Annotated[int, Field(ge=10, le=42)] = 18
+    box_colour: Colour = "#000000"  # used with `background: box`
+    # Middle of the text, in percent of the frame height from the top. None: `position`.
+    # A chosen height is not held to the safe area's top and bottom, only to the picture.
+    centre_pct: Annotated[float, Field(ge=5.0, le=95.0)] | None = None
+
+
+class BlurBand(BaseModel):
+    """A strip across the whole frame, blurred for the whole video: where the source has
+    captions of its speech burned in (ADR 0023). Percent of the frame height from the top."""
+
+    model_config = _Frozen
+
+    top_pct: Annotated[float, Field(ge=0.0, le=97.0)]
+    bottom_pct: Annotated[float, Field(ge=3.0, le=100.0)]
+
+    @model_validator(mode="after")
+    def _a_strip(self) -> BlurBand:
+        if not 3.0 <= self.bottom_pct - self.top_pct <= 35.0:
+            raise ValueError("a blurred strip is 3 to 35 percent of the frame high")
+        return self
+
+
+class AudioV3(AudioV2):
+    # How loud the source's own sound stays under a voice track. 0: as it is.
+    original_gain_db: Annotated[float, Field(ge=-30.0, le=0.0)] = 0.0
+
+
+class RecipeV3(RecipeV2):
+    """Schema version 3: version 2 plus the output's speed, a quieter original under the voice,
+    a blurred strip over the source's captions and the version 3 subtitle style. `speed`
+    changes picture and sound together, after everything else; subtitle and voice times stay
+    those of the source."""
+
+    schema_version: Literal[3]  # type: ignore[assignment]
+    engine: Literal["translate-reel@3"]  # type: ignore[assignment]
+    subtitles: SubtitleStyleV3 = SubtitleStyleV3()
+    audio: AudioV3 = AudioV3()
+    speed: Annotated[float, Field(ge=0.75, le=1.5)] = 1.0
+    blur: BlurBand | None = None
+
+
 # Every version that can be loaded. A stored recipe keeps the version it was written in: it
 # is never rewritten, and its `recipe_id` never changes.
 VERSIONS: dict[int, tuple[str, type[Recipe]]] = {
     1: (ENGINE, Recipe),
     2: (ENGINE_V2, RecipeV2),
+    3: (ENGINE_V3, RecipeV3),
 }
 
 

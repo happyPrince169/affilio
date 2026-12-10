@@ -20,6 +20,9 @@ STYLE_NAME = "Sub"
 _ALIGNMENT = {"bottom": 2, "middle": 5, "top": 8}
 # Keeps a backslash from starting \N, \n or \h; it has no width and never breaks a line.
 _WORD_JOINER = "⁠"
+LINE_HEIGHT = 1.25  # of the font size: how tall one line of text is taken to be
+FRAME_MARGIN = 0.04  # of the frame height: a placed block never comes nearer the edge
+PLATE_PADDING = 0.22  # of the font size: how far a version 3 plate reaches past the text
 
 
 class SubtitleLayoutError(RecipeError):
@@ -88,13 +91,26 @@ def build_ass(track: SubtitleTrack, style: SubtitleStyle, profile: OutputProfile
         "middle": 0,
     }[style.position]
     box = style.background == "box"
+    plate = getattr(style, "box_colour", None) if box else None  # version 3: its own colour
+    centre = getattr(style, "centre_pct", None)
+    place = ""
+    if centre is not None:
+        # A chosen height is where the source's own captions are, which may be lower than the
+        # safe area: the tallest block a cue may be is kept inside the picture, no more.
+        half = style.max_lines * size * LINE_HEIGHT / 2
+        low = profile.height * FRAME_MARGIN + half
+        high = profile.height * (1 - FRAME_MARGIN) - half
+        y = round(min(max(profile.height * centre / 100, low), max(low, high)))
+        place = f"{{\\an5\\pos({profile.width // 2},{y})}}"
+    if plate is not None:
+        outline = round(size * PLATE_PADDING, 1)
     fields = [
         STYLE_NAME,
         style.font,
         str(size),
         _colour(style.colour),
         _colour(style.colour),
-        _colour(style.outline_colour, 0x60 if box else 0),
+        _colour(plate, 0) if plate else _colour(style.outline_colour, 0x60 if box else 0),
         _colour("#000000", 0x80),
         "-1" if style.bold else "0",
         "0",  # italic
@@ -136,6 +152,6 @@ def build_ass(track: SubtitleTrack, style: SubtitleStyle, profile: OutputProfile
         text = "\\N".join(escape(line) for line in wrap(cue.text, style.max_chars_per_line))
         out.append(
             f"Dialogue: 0,{timestamp(cue.start_ms)},{timestamp(cue.end_ms)},{STYLE_NAME},,"
-            f"0,0,0,,{text}"
+            f"0,0,0,,{place}{text}"
         )
     return "\n".join(out) + "\n"

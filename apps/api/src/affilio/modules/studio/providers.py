@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from affilio.core.config import Settings
 
 ADAPTER_VERSION = 1  # part of every artifact key: raise it when an adapter's output changes
+SCRIPT_FORMAT = 2  # part of a script's key: 2 says where the source's captions are
 MAX_PHRASES = 400
 # Vietnamese spoken by the chosen voice measured 16-21 characters a second (2026-12-10). The
 # script is asked to stay under what fits the slot at the top speed-up, with this pace.
@@ -141,12 +142,32 @@ class ScriptRequest:
     job: tuple[str, str, int] | None = None
 
 
+def _band(data: dict[str, Any]) -> tuple[int, int] | None:
+    """Where a writer says the captions are, or None for "none" and for nonsense. Read from a
+    stored script (`screen_text_band`) or a model's answer (`..._top`, `..._bottom`)."""
+    stored = data.get("screen_text_band")
+    if isinstance(stored, list | tuple) and len(stored) == 2:
+        top, bottom = stored
+    else:
+        top, bottom = data.get("screen_text_top"), data.get("screen_text_bottom")
+    for value in (top, bottom):
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+    top, bottom = round(top), round(bottom)
+    if not (0 <= top < bottom <= 100) or not 2 <= bottom - top <= 30:
+        return None
+    return top, bottom
+
+
 @dataclass(frozen=True, slots=True)
 class Script:
     lines: tuple[str, ...]  # one per phrase, in order
     omitted: tuple[str, ...] = ()  # claims left out, for the reviewer
     notes: tuple[str, ...] = ()
     screen_text: str = "unknown"  # none | subtitles | overlay | unknown
+    # Where the source's own captions are: (top, bottom) in percent of the frame height from
+    # the top. None when there are none or the writer could not tell.
+    screen_text_band: tuple[int, int] | None = None
     input_tokens: int = 0
     output_tokens: int = 0
 
@@ -156,6 +177,7 @@ class Script:
             "omitted": list(self.omitted),
             "notes": list(self.notes),
             "screen_text": self.screen_text,
+            "screen_text_band": list(self.screen_text_band) if self.screen_text_band else None,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
         }
@@ -167,6 +189,7 @@ class Script:
             omitted=tuple(str(x) for x in data.get("omitted", [])),
             notes=tuple(str(x) for x in data.get("notes", [])),
             screen_text=str(data.get("screen_text", "unknown")),
+            screen_text_band=_band(data),
             input_tokens=int(data.get("input_tokens", 0)),
             output_tokens=int(data.get("output_tokens", 0)),
         )
@@ -200,6 +223,8 @@ def check_script(script: Script, request: ScriptRequest) -> list[str]:
             problems.append(f"line {number} is far too long")
         elif any("一" <= ch <= "鿿" for ch in text):
             problems.append(f"line {number} still has Chinese in it")
+        elif number in request.shorten and len(text) >= len(request.previous[number - 1].strip()):
+            problems.append(f"line {number} was not made shorter")
     return problems
 
 
@@ -223,6 +248,10 @@ neutral line that fits what is happening.
 
 "screen_text": whether the frames show Chinese text: "none", "subtitles" (captions of the \
 speech), "overlay" (titles, stickers, text over the product), or "unknown" without frames.
+"screen_text_top", "screen_text_bottom": with "subtitles" only, where those captions are \
+in the frames: the top edge of the highest caption line and the bottom edge of the lowest, \
+across all frames, as whole numbers of percent of the frame's height from the top (captions \
+near the bottom may be 76 and 86). 0 and 0 in every other case.
 "notes": anything a reviewer should know, in English, briefly; usually empty."""
 
 SHORTEN_NOTE = """Some lines were too long to speak in time. Rewrite ONLY the numbered lines \
@@ -286,8 +315,18 @@ def script_schema(count: int) -> dict:
             "omitted": {"type": "array", "items": {"type": "string"}},
             "notes": {"type": "array", "items": {"type": "string"}},
             "screen_text": {"type": "string", "enum": ["none", "subtitles", "overlay", "unknown"]},
+            # No bounds in the schema (the API takes none); read by `_band`.
+            "screen_text_top": {"type": "integer"},
+            "screen_text_bottom": {"type": "integer"},
         },
-        "required": ["lines", "omitted", "notes", "screen_text"],
+        "required": [
+            "lines",
+            "omitted",
+            "notes",
+            "screen_text",
+            "screen_text_top",
+            "screen_text_bottom",
+        ],
         "additionalProperties": False,
     }
 
@@ -354,6 +393,7 @@ class ClaudeScriptWriter:
             omitted=script.omitted,
             notes=script.notes,
             screen_text=script.screen_text,
+            screen_text_band=script.screen_text_band,
             input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
             output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
         )

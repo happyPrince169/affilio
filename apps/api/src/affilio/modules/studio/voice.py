@@ -2,12 +2,14 @@
 
 Each line was spoken in the source during a slot. Its Vietnamese may run longer. A line that
 does not fit is sped up, by at most `MAX_SPEED`; if that is not enough it may run into the
-silence before the next line; what still does not fit is reported, never cut and never sped up
-further. The decisions are plain arithmetic, so the same lines always give the same track.
+silence before the next line, at the very most until that line starts; what still does not fit
+is reported, never cut and never sped up further. The decisions are plain arithmetic, so the
+same lines always give the same track.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,7 +17,7 @@ from affilio.core.config import Settings
 from affilio.modules.studio.render import RenderError, _path
 
 MAX_SPEED = 1.3  # owner's bound (2026-12-10)
-GAP_MS = 80  # silence kept before the next line
+GAP_MS = 80  # silence aimed for before the next line; a line may use it, never more
 SAMPLE_RATE = 48_000
 MAX_LINES = 400
 
@@ -47,11 +49,14 @@ def fit(
     for index, (slot, spoken) in enumerate(zip(slots, spoken_ms, strict=True)):
         if slot.end_ms <= slot.start_ms or spoken <= 0:
             raise ValueError(f"line {index + 1} has no length")
-        limit = slots[index + 1].start_ms - GAP_MS if index + 1 < len(slots) else total_ms
+        # Until the next line starts (or the video ends). The scripts are written for
+        # `GAP_MS` less; a line a few hundredths of a second over is not worth losing a dub.
+        limit = slots[index + 1].start_ms if index + 1 < len(slots) else total_ms
         own = slot.end_ms - slot.start_ms
         room = max(own, limit - slot.start_ms)
-        speed = 1.0 if spoken <= own else min(max_speed, spoken / own)
-        speed = round(speed, 3)
+        # Rounded up: rounded down, a line sped up to fill its slot came out 1 ms too long
+        # and was taken for one that does not fit (production, 2026-12-10).
+        speed = 1.0 if spoken <= own else min(max_speed, math.ceil(spoken / own * 1000) / 1000)
         length = round(spoken / speed)
         placed.append(
             Placement(

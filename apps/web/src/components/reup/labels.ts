@@ -108,7 +108,9 @@ export function localizationLine(row: StudioLocalization): string {
   if (row.state === "cancelled") return "Cancelled. Nothing was made.";
   const why = row.reason ? REASONS[row.reason] : undefined;
   if (why) return why;
-  return "Vietnamese voice and subtitles are in place.";
+  if (row.mode === "subtitles") return "Vietnamese subtitles are in place, on the original sound.";
+  if (row.mode === "dub") return "Vietnamese voice and subtitles are in place.";
+  return "Vietnamese voice over the original sound, with subtitles.";
 }
 
 export const usd = (micro: number) => (micro ? `$${(micro / 1_000_000).toFixed(4)}` : "free");

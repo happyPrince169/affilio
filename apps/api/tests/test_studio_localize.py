@@ -65,6 +65,7 @@ class FakeWriter:
 
     def __init__(self, lines=None, *, tokens=(1000, 200), bad: int = 0) -> None:
         self.lines, self.tokens, self.bad = lines, tokens, bad
+        self.band: tuple[int, int] | None = None  # where it says the source's captions are
         self.requests: list[providers.ScriptRequest] = []
 
     def write(self, request: providers.ScriptRequest) -> Script:
@@ -72,8 +73,10 @@ class FakeWriter:
         if len(self.requests) <= self.bad:
             return Script(lines=("仍然是中文",) * len(request.phrases))
         if request.shorten:
+            # Shorter every time it is asked, as the rules demand.
             lines = tuple(
-                "Ngắn" if n in request.shorten else old for n, old in enumerate(request.previous, 1)
+                ("Ngắn" if len(old) > 4 else old[:-1]) if n in request.shorten else old
+                for n, old in enumerate(request.previous, 1)
             )
         else:
             lines = tuple(self.lines or [f"Câu số {n}" for n in range(1, len(request.phrases) + 1)])
@@ -81,6 +84,7 @@ class FakeWriter:
             lines=lines,
             omitted=("giá 99 tệ",),
             screen_text="subtitles",
+            screen_text_band=self.band,
             input_tokens=self.tokens[0],
             output_tokens=self.tokens[1],
         )
@@ -120,9 +124,9 @@ class Bench:
         )
         self.asr, self.llm, self.tts = FakeTranscriber(), FakeWriter(), FakeSpeaker()
 
-    def ask(self, source=None, **kw) -> StudioLocalization:
+    def ask(self, source=None, *, mode=None, speed=None, **kw) -> StudioLocalization:
         source = source or self.world.source(**kw)
-        row, _ = localize.request(self.world.session, self.settings, source)
+        row, _ = localize.request(self.world.session, self.settings, source, mode=mode, speed=speed)
         self.world.session.commit()
         return row
 
@@ -219,14 +223,20 @@ def test_the_import_itself_carries_the_request() -> None:
 
 
 @needs_font
-def test_a_source_becomes_a_dubbed_final_awaiting_review(bench: Bench) -> None:
+def test_a_source_becomes_a_voiced_over_final_awaiting_review(bench: Bench) -> None:
     row = bench.ask()
     done = bench.step()
     assert (done.state, done.stage) == (State.PROCESSING, Stage.REQUESTED), done.error
     edit = bench.world.session.get(StudioEdit, done.edit_id)
-    assert edit.origin.value == "auto" and edit.request_key == f"loc-{row.id}-dub"
+    assert edit.origin.value == "auto" and edit.request_key == f"loc-{row.id}-over"
     recipe = load_recipe(edit.recipe.body)
-    assert recipe.audio.original == "mute" and recipe.audio.voice.mode == "track"
+    # The owner's default (2026-12-10): the Vietnamese voice over the source's own sound,
+    # which stays, quieter. Larger subtitles on a plate of one colour.
+    assert localize.options_of(done) == ("voiceover", 1.0) and recipe.schema_version == 3
+    assert recipe.audio.original == "keep" and recipe.audio.voice.mode == "track"
+    assert recipe.audio.original_gain_db == localize.ORIGINAL_UNDER_DB < 0 and recipe.speed == 1
+    assert (recipe.subtitles.background, recipe.subtitles.box_colour) == ("box", "#FFD60A")
+    assert recipe.subtitles.size_pct > 3.6 and recipe.subtitles.centre_pct is None
     assert [c["text"] for c in edit.subtitle_track.body["cues"]] == ["Câu số 1", "Câu số 2"]
     assert bench.tts.spoken == [("Câu số 1", "Hải Đăng"), ("Câu số 2", "Hải Đăng")]
     # The writer got the phrases, a character limit for each, and frames; nothing else.
@@ -313,7 +323,7 @@ def test_videos_without_speech_are_reframed_and_shown_to_someone(bench: Bench) -
     done = bench.step()
     assert (done.reason, done.stage) == ("no_speech", Stage.REQUESTED)
     edit = bench.world.session.get(StudioEdit, done.edit_id)
-    assert edit.recipe.schema_version == 1 and edit.voice_artifact_id is None
+    assert edit.recipe.schema_version == 3 and edit.voice_artifact_id is None
     assert load_recipe(edit.recipe.body).audio.original == "keep"
     assert not bench.llm.requests and not bench.tts.spoken  # nothing is written or said
     bench.render()
@@ -359,12 +369,12 @@ def test_a_long_line_is_sped_up_then_rewritten_then_given_up(bench: Bench) -> No
 
 
 def test_lines_that_never_fit_fall_back_to_subtitles_on_the_original_sound(bench: Bench) -> None:
-    bench.tts.ms_per_char = 900  # every line takes far too long, rewritten or not
+    bench.tts.ms_per_char = 3000  # every line takes far too long, however short it gets
     row = bench.ask()
     done = bench.step()
     assert (done.reason, done.stage) == ("voice_fallback", Stage.REQUESTED)
     edit = done.edit
-    assert edit.recipe.schema_version == 1 and edit.voice_artifact_id is None
+    assert edit.recipe.schema_version == 3 and edit.voice_artifact_id is None
     assert load_recipe(edit.recipe.body).audio.original == "keep"
     assert len(edit.subtitle_track.body["cues"]) == 2 and edit.request_key == f"loc-{row.id}-subs"
     assert any("could not be spoken in time" in n for n in done.notes)
@@ -372,6 +382,125 @@ def test_lines_that_never_fit_fall_back_to_subtitles_on_the_original_sound(bench
     # It was not given up at once: three rounds of shorter words were asked for first.
     assert done.stats["rewrite_rounds"] == localize.MAX_REWRITES == 3
     assert [bool(r.shorten) for r in bench.llm.requests] == [False, True, True, True]
+
+
+# ------------------------------------------------- how it is made, and making it again
+
+
+def test_the_one_who_asks_chooses_voice_over_dub_or_subtitles(bench: Bench) -> None:
+    dub = bench.ask(mode="dub")
+    done = bench.step()
+    recipe = load_recipe(done.edit.recipe.body)
+    assert done.edit.request_key == f"loc-{dub.id}-dub" and done.stats["mode"] == "dub"
+    assert recipe.audio.original == "mute" and recipe.audio.voice.mode == "track"
+    # Subtitles only: the source's sound, no voice asked for, spoken or mixed.
+    spoken = len(bench.tts.spoken)
+    only = bench.ask(mode="subtitles", seconds=5.0)
+    done = bench.step()
+    recipe = load_recipe(done.edit.recipe.body)
+    assert done.edit.request_key == f"loc-{only.id}-subs" and done.reason is None
+    assert recipe.audio.original == "keep" and recipe.audio.voice.mode == "none"
+    assert done.edit.voice_artifact_id is None and len(bench.tts.spoken) == spoken
+    assert [c["text"] for c in done.edit.subtitle_track.body["cues"]] == ["Câu số 1", "Câu số 2"]
+    assert not bench.calls("voice")[spoken:]
+    for wrong in ({"mode": "karaoke"}, {"speed": 3.0}, {"speed": 0.2}):
+        with pytest.raises(ValueError):
+            localize.clean_options(**wrong)
+
+
+@needs_font
+def test_the_output_may_run_faster_or_slower_than_the_source(bench: Bench) -> None:
+    row = bench.ask(speed=1.25)
+    done = bench.step()
+    assert load_recipe(done.edit.recipe.body).speed == 1.25 and done.stats["speed"] == 1.25
+    assert any("Output speed 1.25" in n for n in done.notes)
+    bench.render()
+    ready = bench.fresh(row.id)
+    assert ready.state == State.READY, ready.error
+    final = bench.world.session.get(MediaAsset, ready.edit.final_asset_id)
+    source = ready.source.media_asset
+    # Picture and sound together: a fifth shorter, mixed voice-over included.
+    assert final.duration_seconds == pytest.approx(source.duration_seconds / 1.25, abs=0.15)
+    assert final.audio_codec == "aac"
+
+
+@needs_font
+def test_the_sources_captions_are_blurred_under_the_vietnamese_subtitles(bench: Bench) -> None:
+    bench.llm.band = (76, 86)
+    row = bench.ask()
+    done = bench.step()
+    recipe = load_recipe(done.edit.recipe.body)
+    # A little more than the writer saw, and the Vietnamese subtitles in its middle.
+    assert (recipe.blur.top_pct, recipe.blur.bottom_pct) == (74.5, 87.5)
+    assert recipe.subtitles.centre_pct == 81 and recipe.subtitles.background == "box"
+    assert any("blurred, with the Vietnamese subtitles over them" in n for n in done.notes)
+    assert not any("nothing was covered" in n for n in done.notes)
+    bench.render()  # the strip is a real filter: the render runs and passes its checks
+    assert bench.fresh(row.id).state == State.READY, bench.fresh(row.id).error
+    # No captions, or a writer that cannot say where they are: nothing is blurred.
+    read = providers.Script.from_json
+    assert (
+        read({"lines": [], "screen_text_top": 0, "screen_text_bottom": 0}).screen_text_band is None
+    )
+    assert (
+        read({"lines": [], "screen_text_top": 90, "screen_text_bottom": 40}).screen_text_band
+        is None
+    )
+    assert (
+        read({"lines": [], "screen_text_top": 5, "screen_text_bottom": 95}).screen_text_band is None
+    )
+    assert read({"lines": []}).screen_text_band is None
+    kept = read(providers.Script(lines=(), screen_text_band=(76, 86)).to_json())
+    assert kept.screen_text_band == (76, 86)
+
+
+@needs_font
+def test_a_finished_version_can_be_made_again_another_way(bench: Bench) -> None:
+    row = bench.ask(mode="subtitles")
+    bench.step()
+    with pytest.raises(ValueError):  # not while it is being made
+        localize.rework(bench.world.session, bench.fresh(row.id), mode="dub")
+    bench.world.session.rollback()
+    bench.render()
+    first = bench.fresh(row.id)
+    assert first.state == State.READY
+    first_edit, first_final = first.edit_id, first.edit.final_asset_id
+    asked = (len(bench.llm.requests), bench.asr.calls)
+    again = localize.rework(bench.world.session, first, mode="voiceover", speed=1.1)
+    bench.world.session.commit()
+    assert (again.state, again.stage, again.revision) == (State.WAITING, Stage.QUEUED, 1)
+    assert again.edit_id is None and again.notes == [] and again.reason is None
+    done = bench.step()
+    # What was heard and written is used again; only the voice is new work.
+    assert (len(bench.llm.requests), bench.asr.calls) == asked
+    assert done.edit_id != first_edit and done.edit.request_key == f"loc-{row.id}-over-r1"
+    recipe = load_recipe(done.edit.recipe.body)
+    assert recipe.speed == 1.1 and recipe.audio.voice.mode == "track"
+    bench.render()
+    ready = bench.fresh(row.id)
+    assert ready.state == State.READY, ready.error
+    # A new final; the one made before is still there for a person to keep or reject.
+    assert ready.edit.final_asset_id != first_final
+    assert bench.world.session.get(MediaAsset, first_final) is not None
+    # The same way once more is still its own edit and renders.
+    localize.rework(bench.world.session, ready, mode="voiceover", speed=1.1)
+    bench.world.session.commit()
+    assert bench.step().edit.request_key == f"loc-{row.id}-over-r2"
+    bench.render()
+    assert bench.fresh(row.id).state == State.READY, bench.fresh(row.id).error
+
+
+def test_a_rewrite_that_is_not_shorter_is_refused() -> None:
+    """Seen on production (2026-12-10): asked three times for a shorter line, the writer gave
+    the same one back each time and the video lost its voice."""
+    phrases = (Phrase(0, 900, "撑起我们的上半身"), Phrase(1000, 2000, "保持"))
+    previous = ("Chống nửa thân trên lên.", "Giữ nguyên.")
+    ask = providers.ScriptRequest(
+        phrases=phrases, budgets=(21, 30), shorten=(1,), previous=previous
+    )
+    same = providers.check_script(Script(lines=previous), ask)
+    assert same == ["line 1 was not made shorter"]
+    assert providers.check_script(Script(lines=("Chống thân trên lên.", "Giữ nguyên.")), ask) == []
 
 
 def test_lines_that_run_long_are_rewritten_to_a_measured_length(bench: Bench) -> None:
@@ -640,6 +769,23 @@ def test_api_shows_states_and_admins_ask_for_existing_sources(
             assert one["calls"] == [] and one["cost_micro_usd"] == 0
             assert api.post(f"{base}/{row['id']}/cancel").json()["state"] == "cancelled"
             assert api.post(f"{base}/{row['id']}/retry").json()["state"] == "waiting"
+            # Asked without options: the voice-over at the source's speed.
+            assert (row["mode"], row["speed"], row["revision"]) == ("voiceover", 1.0, 0)
+            # Only what is finished can be made again; then the way is the one given.
+            rework = api.post(f"{base}/{row['id']}/rework", json={"mode": "dub"})
+            assert rework.status_code == 409, rework.text
+            assert api.post(f"{base}/{row['id']}/cancel").json()["state"] == "cancelled"
+            rework = api.post(f"{base}/{row['id']}/rework", json={"mode": "dub", "speed": 1.2})
+            assert rework.status_code == 200, rework.text
+            again = rework.json()
+            assert (again["state"], again["mode"], again["speed"], again["revision"]) == (
+                "waiting",
+                "dub",
+                1.2,
+                1,
+            )
+            bad = api.post(f"{base}/{row['id']}/rework", json={"mode": "dub", "speed": 9})
+            assert bad.status_code == 422
             attention = api.get(
                 base, params={"workspace_id": str(world.shop.id), "attention_only": True}
             )

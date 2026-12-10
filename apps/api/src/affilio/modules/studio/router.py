@@ -1176,7 +1176,7 @@ def request_localizations(
             raise service.StudioError(
                 "This source cannot be localized", details={"source_id": str(source_id)}
             )
-        row, created = localize.request(session, settings, source)
+        row, created = localize.request(session, settings, source, mode=body.mode, speed=body.speed)
         if created:
             _audit(session, identity, "localization_requested", "studio_localization", row)
         rows.append(row)
@@ -1198,6 +1198,26 @@ def cancel_localization(
 ):
     row = localize.cancel(session, localize.get_row(session, actor_of(identity), localization_id))
     _audit(session, identity, "localization_cancelled", "studio_localization", row)
+    session.commit()
+    return localize.response(session, settings, row)
+
+
+@router.post("/localizations/{localization_id}/rework", response_model=s.LocalizationResponse)
+def rework_localization(
+    localization_id: uuid.UUID,
+    body: s.LocalizationRework,
+    session: DbSession,
+    identity: RequireAdmin,
+    settings: SettingsDep,
+):
+    """Make a finished Vietnamese version again with the mode and speed given. A new final
+    awaits review; the earlier ones are left as they are."""
+    row = localize.get_row(session, actor_of(identity), localization_id)
+    try:
+        row = localize.rework(session, row, mode=body.mode, speed=body.speed)
+    except ValueError as exc:
+        raise service.StudioConflictError(str(exc), details={"code": "not_finished"}) from exc
+    _audit(session, identity, "localization_reworked", "studio_localization", row)
     session.commit()
     return localize.response(session, settings, row)
 

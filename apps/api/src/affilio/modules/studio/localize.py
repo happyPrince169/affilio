@@ -82,6 +82,18 @@ ATTENTION = frozenset(
 FRAMES = 3
 MAX_REWRITES = 3  # rounds of shorter words for lines that do not fit, then the fallback
 State, Stage = StudioLocalizationState, StudioLocalizationStage
+# How a Vietnamese version is made (owner, 2026-12-10; ADR 0023). `voiceover`: the Vietnamese
+# voice over the source's own sound made quieter; `dub`: the Vietnamese voice alone;
+# `subtitles`: the source's sound, Vietnamese subtitles only.
+MODES = ("voiceover", "dub", "subtitles")
+DEFAULT_MODE = "voiceover"
+SPEED_BOUNDS = (0.75, 1.5)
+ORIGINAL_UNDER_DB = -16.0  # the source's sound under a voice-over
+# Vietnamese subtitles: larger, dark on a plate of one colour that hides what is under it.
+SUBTITLE_STYLE = {"background": "box", "colour": "#111111", "box_colour": "#FFD60A"}
+BLUR_MARGIN = 1.5  # percent of the frame added above and below where the captions were seen
+# A Vietnamese version in one of these states may be made again.
+REWORKABLE = frozenset({State.READY, State.NEEDS_ATTENTION, State.FAILED, State.CANCELLED})
 
 
 class LocalizeError(Exception):
@@ -121,11 +133,39 @@ def eligible(session: Session, source: StudioAsset) -> bool:
     return kind == WorkspaceType.INTERNAL
 
 
+def clean_options(mode: str | None = None, speed: float | None = None) -> dict[str, Any]:
+    """The options as they are stored. Raises `ValueError` for a mode or speed there is not."""
+    mode = mode or DEFAULT_MODE
+    speed = 1.0 if speed is None else round(float(speed), 2)
+    if mode not in MODES:
+        raise ValueError(f"mode is one of {', '.join(MODES)}")
+    if not SPEED_BOUNDS[0] <= speed <= SPEED_BOUNDS[1]:
+        raise ValueError(f"speed is between {SPEED_BOUNDS[0]} and {SPEED_BOUNDS[1]}")
+    return {"mode": mode, "speed": speed}
+
+
+def options_of(row: StudioLocalization) -> tuple[str, float]:
+    """(mode, speed) of a localization; one made before there were options has the defaults."""
+    stored = row.options or {}
+    try:
+        made = clean_options(stored.get("mode"), stored.get("speed"))
+    except (TypeError, ValueError):
+        made = clean_options()
+    return made["mode"], made["speed"]
+
+
 def request(
-    session: Session, settings: Settings, source: StudioAsset
+    session: Session,
+    settings: Settings,
+    source: StudioAsset,
+    *,
+    mode: str | None = None,
+    speed: float | None = None,
 ) -> tuple[StudioLocalization, bool]:
     """Ask for this source's Vietnamese version. One per source and policy, whoever asks and
-    however often. Flushes, never commits."""
+    however often: the options of an existing one are not changed here (see `rework`).
+    Flushes, never commits."""
+    options = clean_options(mode, speed)
     where = (
         StudioLocalization.source_asset_id == source.id,
         StudioLocalization.policy_version == POLICY_VERSION,
@@ -144,6 +184,7 @@ def request(
                 max_attempts=settings.studio_localization_max_attempts,
                 queued_at=now,
                 next_attempt_at=now,
+                options=options,
             )
             session.add(row)
             session.flush()
@@ -197,6 +238,37 @@ def retry(session: Session, row: StudioLocalization) -> StudioLocalization:
         row.finished_at = None
         row.error = row.error_code = None
         session.flush()
+    return row
+
+
+def rework(
+    session: Session,
+    row: StudioLocalization,
+    *,
+    mode: str | None = None,
+    speed: float | None = None,
+) -> StudioLocalization:
+    """Make a finished Vietnamese version again, the way now asked for. It goes back to the
+    queue as a new revision: a new edit and a new final. The finals made before stay where
+    they are, for a person to keep or reject. What was heard, written and spoken before is
+    used again where it still applies. Raises `ValueError` when it is waiting or being made."""
+    options = clean_options(mode, speed)
+    row = session.scalars(
+        select(StudioLocalization).where(StudioLocalization.id == row.id).with_for_update()
+    ).one()
+    if row.state not in REWORKABLE:
+        raise ValueError("A Vietnamese version that is waiting or being made cannot be made again")
+    now = db_now(session)
+    row.options = options
+    row.revision += 1
+    row.state, row.stage, row.edit_id = State.WAITING, Stage.QUEUED, None
+    row.attempt = 0
+    row.queued_at = row.next_attempt_at = now
+    row.cancel_requested = False
+    row.finished_at = None
+    row.reason, row.notes = None, []
+    row.error = row.error_code = None
+    session.flush()
     return row
 
 
@@ -357,6 +429,12 @@ def key_of(*parts: object) -> str:
 
 def artifact_path(source_id: uuid.UUID, kind: StudioArtifactKind, key: str, suffix: str) -> str:
     return f"localize/{source_id.hex[:2]}/{source_id}/{kind.value}-{key[:20]}{suffix}"
+
+
+def edit_key(row: StudioLocalization, kind: str) -> str:
+    """The request key of a localization's edit: one per kind, and per time it is made again."""
+    again = f"-r{row.revision}" if row.revision else ""
+    return f"loc-{row.id}-{kind}{again}"
 
 
 def wav_ms(path: Path) -> int:
@@ -553,19 +631,19 @@ class Localizer:
         stats: dict[str, Any] = dict(row.stats or {})
         notes: list[str] = []
         portrait = (media.height or 0) > (media.width or 0)
-        base = {"crop": {"mode": "fill" if portrait else "fit"}}
+        mode, speed = options_of(row)
+        stats.update(mode=mode, speed=speed)
+        base = {
+            "schema_version": 3,
+            "engine": "translate-reel@3",
+            "crop": {"mode": "fill" if portrait else "fit"},
+            "speed": speed,
+        }
         font = self.settings.studio_localization_font
 
         def plain(reason: str, note: str) -> None:
             """No Vietnamese voice can be made: the source reframed, its own sound kept."""
-            recipe = load_recipe(
-                {
-                    "schema_version": 1,
-                    "engine": "translate-reel@1",
-                    **base,
-                    "subtitles": {"enabled": False},
-                }
-            )
+            recipe = load_recipe({**base, "subtitles": {"enabled": False}})
             self._request_edit(
                 session, row, fence, recipe, None, None, "plain", reason, [note], stats
             )
@@ -628,7 +706,9 @@ class Localizer:
             job=(str(row.id), fence.worker_id, fence.attempt),
         )
         writer = self.providers.writer
-        script_key = key_of("script", transcript_key, writer.name, writer.model, p.ADAPTER_VERSION)
+        script_key = key_of(
+            "script", transcript_key, writer.name, writer.model, p.ADAPTER_VERSION, p.SCRIPT_FORMAT
+        )
         script = self._script(session, row, ask, script_key)
         if script is None:
             return plain("script_failed", "No usable Vietnamese script could be written")
@@ -640,11 +720,37 @@ class Localizer:
                 f"{total_ms / 1000:.0f} s long: more than a Reel ({reel:.0f} s). It can be "
                 "reviewed and downloaded, not posted as a Reel by AFFILIO"
             )
-        if script.screen_text in ("subtitles", "overlay"):
+        style: dict[str, Any] = {"font": font, **SUBTITLE_STYLE}
+        if script.screen_text == "subtitles" and script.screen_text_band is not None:
+            # The source's captions are blurred for the whole video and the Vietnamese
+            # subtitles go over them (owner, 2026-12-10; ADR 0023). Nothing else is touched.
+            top, bottom = script.screen_text_band
+            top, bottom = max(0.0, top - BLUR_MARGIN), min(100.0, bottom + BLUR_MARGIN)
+            base["blur"] = {"top_pct": top, "bottom_pct": max(bottom, top + 3.0)}
+            style["centre_pct"] = min(95.0, max(5.0, (top + bottom) / 2))
+            notes.append(
+                "Chinese captions on screen: blurred, with the Vietnamese subtitles over them "
+                f"({top:.0f}-{bottom:.0f}% down the frame)"
+            )
+        elif script.screen_text in ("subtitles", "overlay"):
             notes.append(f"Chinese text on screen ({script.screen_text}); nothing was covered")
+        if speed != 1.0:
+            notes.append(f"Output speed {speed:g} times the source's")
         self._stage(session, row, fence, Stage.SCRIPTED, stats)
         if self._cost(session, row) > self.settings.studio_localization_max_cost_micro_usd:
             return plain("over_budget", "The cost limit for one video was reached")
+        if mode == "subtitles":
+            # Asked for: the source's sound, Vietnamese subtitles, no voice at all.
+            recipe = load_recipe({**base, "subtitles": style})
+            track = subtitle_track(
+                [line.strip() for line in script.lines],
+                [(s.start_ms, s.end_ms) for s in slots],
+                recipe.subtitles,
+                total_ms,
+            )
+            return self._request_edit(
+                session, row, fence, recipe, track, None, "subs", None, notes, stats
+            )
 
         # ---- voiced
         lines = [line.strip() for line in script.lines]
@@ -701,12 +807,9 @@ class Localizer:
             voice=self.settings.studio_voice,
         )
         self._stage(session, row, fence, Stage.VOICED, stats)
-        style = {"font": font}
         if long:
             # Even shorter words do not fit: the source keeps its sound and gets subtitles.
-            recipe = load_recipe(
-                {"schema_version": 1, "engine": "translate-reel@1", **base, "subtitles": style}
-            )
+            recipe = load_recipe({**base, "subtitles": style})
             track = subtitle_track(
                 lines, [(s.start_ms, s.end_ms) for s in slots], recipe.subtitles, total_ms
             )
@@ -747,18 +850,15 @@ class Localizer:
         self._stage(session, row, fence, Stage.MIXED, stats)
 
         # ---- requested
-        recipe = load_recipe(
-            {
-                "schema_version": 2,
-                "engine": "translate-reel@2",
-                **base,
-                "subtitles": style,
-                "audio": {"original": "mute", "voice": {"mode": "track"}},
-            }
-        )
+        sound: dict[str, Any] = {"original": "mute", "voice": {"mode": "track"}}
+        if mode == "voiceover":
+            # The source keeps its sound, quieter, and the Vietnamese voice is laid over it.
+            sound = {**sound, "original": "keep", "original_gain_db": ORIGINAL_UNDER_DB}
+        recipe = load_recipe({**base, "subtitles": style, "audio": sound})
         spans = [(item.start_ms, item.start_ms + item.length_ms) for item in placed]
         track = subtitle_track(lines, spans, recipe.subtitles, total_ms)
-        self._request_edit(session, row, fence, recipe, track, voice_row, "dub", None, notes, stats)
+        kind = "over" if mode == "voiceover" else "dub"
+        self._request_edit(session, row, fence, recipe, track, voice_row, kind, None, notes, stats)
         return None
 
     # ------------------------------------------------------------------- pieces
@@ -855,7 +955,7 @@ class Localizer:
             recipe,
             track,
             origin=StudioEditOrigin.AUTO,
-            request_key=f"loc-{row.id}-{kind}",
+            request_key=edit_key(row, kind),
             voice=voice_row,
         )
         session.flush()
@@ -1181,6 +1281,9 @@ def response(
         "state": row.state.value,
         "stage": row.stage.value,
         "reason": row.reason,
+        "mode": options_of(row)[0],
+        "speed": options_of(row)[1],
+        "revision": row.revision,
         "notes": list(row.notes or []),
         "waiting_for_tomorrow": row.state == State.WAITING
         and row.started_at is None

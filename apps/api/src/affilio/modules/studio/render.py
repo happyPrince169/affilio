@@ -28,6 +28,8 @@ from affilio.modules.studio.recipes import (
 TRUE_PEAK_DB = -1.5
 LOUDNESS_RANGE = 11
 MIN_SOURCE_EDGE = 240
+BLUR_RADIUS = 28  # at 1920 high; with BLUR_POWER passes no letter can be read
+BLUR_POWER = 3
 # A path that needs no escaping inside a filter description. Studio names these files itself.
 _FILTER_SAFE = re.compile(r"^/[A-Za-z0-9_./-]+$")
 
@@ -100,19 +102,38 @@ def _filter_path(path: Path, what: str) -> str:
     return text
 
 
-def _audio_map(original: bool, voiced: bool, gain_db: float) -> list[str]:
-    """Which sound the output gets: the source's, the voice track's, both mixed, or none."""
+def _audio(
+    recipe: Recipe, original: bool, voiced: bool, speed: float
+) -> tuple[list[str], list[str]]:
+    """Which sound the output gets, as (the mapping, the simple filter): the source's, the
+    voice track's, both mixed, or none. A mix is one filter graph: ffmpeg refuses a simple
+    filter on a stream that comes out of a graph."""
+    if not (original or voiced):
+        return ["-an"], []
+    voice = getattr(recipe.audio, "voice", None)
+    gain = voice.gain_db if voiced and voice is not None else 0.0
+    under = getattr(recipe.audio, "original_gain_db", 0.0)
+    chain: list[str] = []
+    if voiced and not original:
+        if gain:
+            chain.append(f"volume={gain:.1f}dB")
+        chain.append("apad")  # the voice track may end before the picture does
+    if speed != 1.0:
+        chain.append(f"atempo={speed:.3f}")
+    if recipe.audio.loudness_lufs is not None:
+        target = f"{recipe.audio.loudness_lufs:.1f}"
+        chain.append(f"loudnorm=I={target}:TP={TRUE_PEAK_DB}:LRA={LOUDNESS_RANGE}")
     if original and voiced:
+        quiet = f"[0:a:0]volume={under:.1f}dB[o];" if under else ""
+        first = "[o]" if under else "[0:a:0]"
         graph = (
-            f"[1:a:0]volume={gain_db:.1f}dB[v];"
-            "[0:a:0][v]amix=inputs=2:duration=first:normalize=0[a]"
+            f"{quiet}[1:a:0]volume={gain:.1f}dB[v];"
+            f"{first}[v]amix=inputs=2:duration=first:normalize=0"
+            + "".join(f",{step}" for step in chain)
+            + "[a]"
         )
-        return ["-filter_complex", graph, "-map", "[a]"]
-    if voiced:
-        return ["-map", "1:a:0"]
-    if original:
-        return ["-map", "0:a:0"]
-    return ["-an"]
+        return ["-filter_complex", graph, "-map", "[a]"], []
+    return ["-map", "1:a:0" if voiced else "0:a:0"], chain
 
 
 def video_filter(
@@ -143,12 +164,26 @@ def video_filter(
             f"crop={w}:{h}",
         ]
     steps += ["setsar=1", f"fps={profile.fps}"]
+    blur = getattr(recipe, "blur", None)
+    if blur is not None:
+        # The strip is cut out, blurred and laid back where it was, for the whole video.
+        y = int(h * blur.top_pct / 100) // 2 * 2
+        strip = min(_even(h * (blur.bottom_pct - blur.top_pct) / 100), h - y)
+        luma = max(2, min(BLUR_RADIUS * h // 1920, strip // 4))
+        steps.append(
+            f"split[m][s];[s]crop={w}:{strip}:0:{y},"
+            f"boxblur={luma}:{BLUR_POWER}:{max(1, luma // 2)}:{BLUR_POWER}[b];[m][b]overlay=0:{y}"
+        )
     if subtitles is not None:
         # After scaling: the .ass file is laid out in output pixels.
         ass = f"ass=filename={_filter_path(subtitles, 'subtitle')}"
         if fonts_dir is not None:
             ass += f":fontsdir={_filter_path(fonts_dir, 'fonts')}"
         steps.append(ass)
+    speed = getattr(recipe, "speed", 1.0)
+    if speed != 1.0:
+        # Last, so the subtitles keep the source's times; then the profile's frame rate again.
+        steps += [f"setpts=PTS/{speed:.3f}", f"fps={profile.fps}"]
     steps.append("format=yuv420p")
     return ",".join(steps)
 
@@ -175,6 +210,8 @@ def plan(
     if end - start < 1000:
         raise RenderError("trim_outside_source", "the trim leaves less than one second")
     duration = end - start
+    speed = getattr(recipe, "speed", 1.0)
+    out_duration = round(duration / speed)  # what the output lasts
     if target_path.suffix != ".mp4":
         raise RenderError("path_refused", "the output is an .mp4 file")
     with_subtitles = recipe.subtitles.enabled and subtitles_path is not None
@@ -186,6 +223,7 @@ def plan(
     if voiced and voice_path is None:
         raise RenderError("voice_missing", "the recipe needs a voice track and none was given")
     audio = original or voiced
+    audio_map, audio_filters = _audio(recipe, original, voiced, speed)
     vf = video_filter(
         recipe,
         source,
@@ -213,7 +251,7 @@ def plan(
         *(["-i", _path(voice_path, "voice")] if voiced and voice_path is not None else []),
         "-map",
         "0:v:0",
-        *_audio_map(original, voiced, voice.gain_db if voiced else 0.0),
+        *audio_map,
         "-sn",
         "-dn",
         "-vf",
@@ -244,22 +282,14 @@ def plan(
         threads,
     ]
     if audio:
-        filters = []
-        if voiced and not original:
-            if voice.gain_db:
-                filters.append(f"volume={voice.gain_db:.1f}dB")
-            filters.append("apad")  # the voice track may end before the picture does
-        if recipe.audio.loudness_lufs is not None:
-            target = f"{recipe.audio.loudness_lufs:.1f}"
-            filters.append(f"loudnorm=I={target}:TP={TRUE_PEAK_DB}:LRA={LOUDNESS_RANGE}")
-        if filters:
-            args += ["-af", ",".join(filters)]
+        if audio_filters:
+            args += ["-af", ",".join(audio_filters)]
         args += ["-c:a", "aac", "-b:a", f"{profile.audio_bitrate_kbps}k", "-ar", "48000"]
         args += ["-ac", "2"]
-    if voiced:
-        args += ["-t", _seconds(duration)]  # padded or mixed sound ends with the picture
+    if voiced or speed != 1.0:
+        args += ["-t", _seconds(out_duration)]  # padded or mixed sound ends with the picture
     # bitexact: no encoder version or date in the file, so equal inputs give equal bytes with
     # one ffmpeg build. The source's own tags are left as ffmpeg carries them.
     args += ["-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"]
     args += ["-movflags", "+faststart", "-f", "mp4", _path(target_path, "output")]
-    return RenderPlan(recipe_id(recipe), profile, duration, audio, vf, tuple(args))
+    return RenderPlan(recipe_id(recipe), profile, out_duration, audio, vf, tuple(args))

@@ -24,6 +24,10 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { absoluteApiUrl } from "@/lib/api/media";
+import {
+  type LocalizationChoice,
+  LocalizationOptions,
+} from "@/components/reup/localization-options";
 import { localizationApi, reupApi, reupQueries } from "@/lib/api/reup";
 import { formatDuration } from "@/lib/format";
 
@@ -93,10 +97,14 @@ export function SourceLibrary(props: {
     },
   );
   // For videos already in the library: the automation switch only covers new imports.
+  const [choosing, setChoosing] = useState(false); // how the Vietnamese version is made
   const localize = useReupChange(
-    (ids: string[]) => localizationApi.request(ids),
+    (v: { ids: string[]; how: LocalizationChoice }) => localizationApi.request(v.ids, v.how),
     (rows) => `${rows.length} video${rows.length === 1 ? "" : "s"} queued. See the Vietnamese tab.`,
-    () => setPicked([]),
+    () => {
+      setPicked([]);
+      setChoosing(false);
+    },
   );
   const addTo = useReupChange(
     (v: { id: string; ids: string[] }) => reupApi.changeSources(v.id, { add: v.ids }),
@@ -241,7 +249,7 @@ export function SourceLibrary(props: {
                         size="sm"
                         variant="outline"
                         disabled={localize.isPending}
-                        onClick={() => localize.mutate(picked)}
+                        onClick={() => setChoosing(true)}
                       >
                         Make Vietnamese version
                       </Button>
@@ -304,6 +312,17 @@ export function SourceLibrary(props: {
           {opened ? <SourceDialog key={opened.id} source={opened} /> : null}
         </DialogContent>
       </Dialog>
+      {choosing ? (
+        <LocalizationOptions
+          open
+          title={`Make ${picked.length === 1 ? "a Vietnamese version" : `${picked.length} Vietnamese versions`}`}
+          description="Choose the sound and the speed. A video that already has a Vietnamese version keeps it: use Rework in the Vietnamese tab to make it again."
+          confirm="Make"
+          busy={localize.isPending}
+          onClose={() => setChoosing(false)}
+          onConfirm={(how) => localize.mutate({ ids: picked, how })}
+        />
+      ) : null}
     </section>
   );
 }

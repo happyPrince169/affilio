@@ -86,7 +86,8 @@ def test_a_recipe_cannot_be_changed_after_loading() -> None:
 @pytest.mark.parametrize(
     ("data", "code"),
     [
-        ({**BASE, "schema_version": 3}, "unsupported_version"),
+        ({**BASE, "schema_version": 4}, "unsupported_version"),
+        ({**BASE, "schema_version": 3}, "unsupported_engine"),  # version 3 has its own too
         ({**BASE, "schema_version": 2}, "unsupported_engine"),  # version 2 has its own engine
         ({"schema_version": 1, "engine": "translate-reel@2"}, "unsupported_engine"),
         ({**BASE, "schema_version": 0}, "unsupported_version"),
@@ -543,6 +544,85 @@ def test_render_with_a_voice_over_the_original_sound(settings) -> None:
     assert plan(settings, none).args == plan(settings, recipe()).args
 
 
+V3 = {"schema_version": 3, "engine": "translate-reel@3"}
+OVER = {"original": "keep", "original_gain_db": -14, "voice": {"mode": "track"}}
+PLATE = {"background": "box", "colour": "#111111", "box_colour": "#FFD60A"}
+
+
+def test_version_3_adds_speed_a_quiet_original_and_a_plate() -> None:
+    made = load_recipe(
+        {**V3, "speed": 1.1, "audio": OVER, "subtitles": {**PLATE, "centre_pct": 78}}
+    )
+    golden("recipe_v3_voice_over.json", recipes.canonical_json(made) + "\n")
+    assert isinstance(made, recipes.RecipeV3)
+    assert (made.subtitles.size_pct, made.subtitles.max_chars_per_line) == (4.6, 18)
+    # Earlier versions keep their names and take none of the new fields.
+    assert recipes.recipe_id(recipe()) == recipes.recipe_id(load_recipe(BASE))
+    for old in (BASE, V2):
+        with pytest.raises(RecipeError):
+            load_recipe({**old, "speed": 1.1})
+    for wrong in ({"speed": 2.0}, {"speed": 0.5}, {"audio": {"original_gain_db": 3}}):
+        with pytest.raises(RecipeError):
+            load_recipe({**V3, **wrong})
+    with pytest.raises(RecipeError):
+        load_recipe({**V3, "subtitles": {"centre_pct": 99}})
+
+
+def test_render_of_a_voice_over_a_quiet_original_at_another_speed(settings) -> None:
+    made = load_recipe({**V3, "speed": 1.25, "audio": OVER})
+    done = plan(settings, made, voice_path=VOICE)
+    golden("render_v3_voice_over_fast.json", args_text(done))
+    args = list(done.args)
+    # 30 s of source at 1.25: 24 s of output, and that is what the checks will expect.
+    assert done.duration_ms == 24_000 and args[args.index("-t", 20) + 1] == "24.000"
+    # The mix is one graph; ffmpeg refuses a simple filter after one.
+    assert "-af" not in args and "atempo=1.250" in args[args.index("-filter_complex") + 1]
+    assert "[0:a:0]volume=-14.0dB[o]" in args[args.index("-filter_complex") + 1]
+    assert done.video_filter.endswith("setpts=PTS/1.250,fps=30,format=yuv420p")
+    # Slower, without a voice: the source's sound at the same speed, by a simple filter.
+    slow = plan(settings, load_recipe({**V3, "speed": 0.9}))
+    assert slow.duration_ms == 33_333 and "-filter_complex" not in slow.args
+    assert slow.args[slow.args.index("-af") + 1].startswith("atempo=0.900,loudnorm")
+    # Speed 1 without a voice is the version 1 command, argument for argument.
+    assert plan(settings, load_recipe(V3)).args == plan(settings, recipe()).args
+
+
+def test_a_plate_of_its_own_colour_placed_by_height() -> None:
+    wide = {**PLATE, "max_lines": 3}
+    made = load_recipe({**V3, "subtitles": {**wide, "centre_pct": 78}})
+    text = subtitles.build_ass(track(), made.subtitles, made.profile)
+    golden("subtitles_v3_plate_placed.ass", text)
+    style = next(line for line in text.splitlines() if line.startswith("Style: "))
+    # Opaque plate in the recipe's colour (BGR), BorderStyle 3.
+    assert "&H000AD6FF" in style and ",3," in style
+    events = [line for line in text.splitlines() if line.startswith("Dialogue: ")]
+    assert events and all("{\\an5\\pos(540,1498)}" in line for line in events)
+    # Lower than the picture can hold three lines: moved up until the block is inside it.
+    low = load_recipe({**V3, "subtitles": {**wide, "centre_pct": 95}})
+    assert "\\pos(540,1678)" in subtitles.build_ass(track(), low.subtitles, low.profile)
+    # No height given: placed by `position`, as before.
+    plain = load_recipe({**V3, "subtitles": wide})
+    assert "\\pos" not in subtitles.build_ass(track(), plain.subtitles, plain.profile)
+
+
+def test_the_sources_captions_are_blurred_in_a_strip(settings) -> None:
+    made = load_recipe({**V3, "blur": {"top_pct": 74.5, "bottom_pct": 87.5}})
+    done = plan(settings, made, subtitles_path=Path("/media/studio/ab/out.ass"))
+    golden("render_v3_blur_strip.json", args_text(done))
+    # Cut out, blurred, laid back in place: after scaling, before the Vietnamese subtitles.
+    strip = "split[m][s];[s]crop=1080:248:0:1430,boxblur=28:3:14:3[b];[m][b]overlay=0:1430"
+    assert f"fps=30,{strip},ass=filename=" in done.video_filter
+    # The same strip of the smaller preview picture.
+    small = plan(settings, made, preview=True).video_filter
+    assert "crop=540:124:0:714,boxblur=14:3:7:3[b];[m][b]overlay=0:714" in small
+    assert "split" not in plan(settings, load_recipe(V3)).video_filter
+    for wrong in ({"top_pct": 80, "bottom_pct": 81}, {"top_pct": 10, "bottom_pct": 90}):
+        with pytest.raises(RecipeError):
+            load_recipe({**V3, "blur": wrong})
+    with pytest.raises(RecipeError):  # not a thing of earlier versions
+        load_recipe({**V2, "blur": {"top_pct": 70, "bottom_pct": 80}})
+
+
 def test_lines_are_sped_up_within_the_bound_and_never_cut() -> None:
     slots = [
         voice.Slot(0, 1200),
@@ -562,9 +642,19 @@ def test_lines_are_sped_up_within_the_bound_and_never_cut() -> None:
     assert (last.speed, last.fits) == (1.3, False) and voice.overruns(placed) == [4]
     assert max(item.speed for item in placed) <= voice.MAX_SPEED == 1.3
     assert voice.fit(slots, [1000, 1800, 1500, 2000], total_ms=10_000) == placed
-    # A line may not run into the next one, even by using the gap.
+    # A line may not run into the next one.
     tight = voice.fit([voice.Slot(0, 1000), voice.Slot(1100, 2000)], [1500, 500], total_ms=3000)
     assert not tight[0].fits and tight[1].fits
+    # It may use the short silence before it: 25 ms over the gap is no reason to lose a dub.
+    near = voice.fit([voice.Slot(0, 920), voice.Slot(1040, 2000)], [1280, 500], total_ms=3000)
+    assert (near[0].speed, near[0].length_ms, near[0].fits) == (1.3, 985, True)
+    # A line sped up to fill its slot fits it, whatever the rounding (lines measured on
+    # production, 2026-12-10: each came out 1 ms long and cost the video its voice).
+    for spoken, own in ((3280, 2580), (2640, 2600), (2640, 2580), (2480, 2440)):
+        (exact, _) = voice.fit(
+            [voice.Slot(0, own), voice.Slot(own, own + 900)], [spoken, 500], total_ms=9000
+        )
+        assert exact.fits and exact.length_ms <= own and exact.speed <= voice.MAX_SPEED
     with pytest.raises(ValueError):
         voice.fit(slots, [1000], total_ms=10_000)
     with pytest.raises(ValueError):

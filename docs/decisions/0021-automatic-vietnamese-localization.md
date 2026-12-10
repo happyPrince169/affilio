@@ -1,7 +1,8 @@
 # ADR 0021: Automatic Vietnamese localization of Reup sources
 
 Status: accepted as a design (2026-12-07). Nothing is implemented or deployed. Builds on ADR 0018,
-0019 and 0020; implemented by S1.1 and S1.2.
+0019 and 0020; implemented by S1.1 and S1.2. Decisions 3 and 4 are changed by ADR 0023
+(2026-12-10: voice-over by default, captions blurred); the text below is as it was written.
 
 ## Context
 

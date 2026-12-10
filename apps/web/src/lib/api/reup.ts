@@ -16,6 +16,7 @@ import type {
   ReupSummary,
   SourceClass,
   StudioLocalization,
+  StudioLocalizationRework,
   StudioPage,
 } from "@affilio/shared-types";
 import { queryOptions } from "@tanstack/react-query";
@@ -165,11 +166,17 @@ const LOCALIZATIONS = `${API_V1_PREFIX}/studio/localizations`;
 const BUSY = new Set(["waiting", "processing"]);
 
 export const localizationApi = {
-  request: (source_ids: string[]) =>
+  request: (source_ids: string[], how: StudioLocalizationRework = {}) =>
     apiFetch<StudioLocalization[]>(LOCALIZATIONS, {
       method: "POST",
       headers: HEADERS,
-      body: JSON.stringify({ source_ids }),
+      body: JSON.stringify({ source_ids, ...how }),
+    }),
+  rework: (id: string, how: StudioLocalizationRework) =>
+    apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/rework`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify(how),
     }),
   cancel: (id: string) =>
     apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/cancel`, { method: "POST" }),

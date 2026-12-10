@@ -1,6 +1,7 @@
 # ADR 0020: Studio edit recipes, AI voice and cloud media providers
 
-Status: accepted for S1.0 (local, not deployed). Date: 2026-12-07.
+Status: accepted for S1.0 (local, not deployed). Date: 2026-12-07. Decision 3 is changed for
+captions of the speech by ADR 0023 (2026-12-10); the text below is as it was written.
 
 ## Context
 

@@ -707,7 +707,9 @@ studio_localizations   workspace_id, source_asset_id → studio_assets, policy_v
                        state (waiting|processing|ready|needs_attention|failed|cancelled),
                        stage (queued|prepared|transcribed|scripted|voiced|mixed|requested),
                        reason, notes JSONB, cancel_requested, queue fields as studio_edits,
-                       stats JSONB, cost_micro_usd, edit_id → studio_edits
+                       stats JSONB, cost_micro_usd, edit_id → studio_edits,
+                       options JSONB {mode: voiceover|dub|subtitles, speed} (ADR 0023),
+                       revision (times made again; part of its edit's request key)
 studio_provider_calls  localization_id, stage, provider, model, input_key,
                        status (started|succeeded|failed), units JSONB, cost_micro_usd, error
 studio_edits           + voice_artifact_id → studio_artifacts (recipe version 2)

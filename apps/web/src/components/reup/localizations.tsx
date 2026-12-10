@@ -13,6 +13,11 @@ import {
   localizationLine,
   usd,
 } from "@/components/reup/labels";
+import {
+  LOCALIZATION_MODES,
+  LOCALIZATION_SPEEDS,
+  LocalizationOptions,
+} from "@/components/reup/localization-options";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -41,12 +46,23 @@ export function Localizations(props: { workspaceId: string }) {
   const client = useQueryClient();
   const [attention, setAttention] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [again, setAgain] = useState<StudioLocalization | null>(null); // being reworked
   const list = useQuery(localizationQueries.list(props.workspaceId, attention));
   const refresh = () => client.invalidateQueries({ queryKey: ["reup", "localizations"] });
   const retry = useMutation({
     mutationFn: localizationApi.retry,
     onSuccess: () => {
       toast.success("Queued again. What was already made is used again.");
+      void refresh();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+  const rework = useMutation({
+    mutationFn: (v: { id: string; how: { mode: StudioLocalization["mode"]; speed: number } }) =>
+      localizationApi.rework(v.id, v.how),
+    onSuccess: () => {
+      toast.success("Queued. A new video will await review; the earlier one is kept.");
+      setAgain(null);
       void refresh();
     },
     onError: (error: Error) => toast.error(error.message),
@@ -94,7 +110,9 @@ export function Localizations(props: { workspaceId: string }) {
               key={row.id}
               row={row}
               canEdit={can("edit")}
-              busy={retry.isPending || cancel.isPending}
+              canRework={can("approve")}
+              onRework={() => setAgain(row)}
+              busy={retry.isPending || cancel.isPending || rework.isPending}
               onOpen={() => setOpen(row.id)}
               onRetry={() => retry.mutate(row.id)}
               onCancel={() => cancel.mutate(row.id)}
@@ -107,6 +125,22 @@ export function Localizations(props: { workspaceId: string }) {
           {open ? <Details id={open} /> : null}
         </DialogContent>
       </Dialog>
+      {again ? (
+        <LocalizationOptions
+          key={again.id}
+          open
+          title="Rework this video"
+          description="It is made again the way you choose. What was already heard and written is used again, so it is quick. The video made before stays in the library until you reject it."
+          confirm="Rework"
+          initial={{
+            mode: again.mode,
+            speed: LOCALIZATION_SPEEDS.some((s) => s.value === again.speed) ? again.speed : 1,
+          }}
+          busy={rework.isPending}
+          onClose={() => setAgain(null)}
+          onConfirm={(how) => rework.mutate({ id: again.id, how })}
+        />
+      ) : null}
     </section>
   );
 }
@@ -114,8 +148,10 @@ export function Localizations(props: { workspaceId: string }) {
 function Row(props: {
   row: StudioLocalization;
   canEdit: boolean;
+  canRework: boolean;
   busy: boolean;
   onOpen: () => void;
+  onRework: () => void;
   onRetry: () => void;
   onCancel: () => void;
 }) {
@@ -156,6 +192,11 @@ function Row(props: {
             Try again
           </Button>
         ) : null}
+        {props.canRework && !moving ? (
+          <Button size="sm" variant="outline" disabled={props.busy} onClick={props.onRework}>
+            Rework
+          </Button>
+        ) : null}
         {props.canEdit && moving ? (
           <Button size="sm" variant="ghost" disabled={props.busy} onClick={props.onCancel}>
             Stop
@@ -177,7 +218,10 @@ function Details(props: { id: string }) {
   const row = one.data;
   const reached = STAGES.indexOf(row.stage);
   const stats = row.stats as Record<string, number | string | null | undefined>;
-  const facts: [string, string][] = [];
+  const facts: [string, string][] = [["Sound", LOCALIZATION_MODES[row.mode].name]];
+  if (row.speed !== 1) facts.push(["Speed", `${row.speed}× the source`]);
+  if (row.revision)
+    facts.push(["Made again", `${row.revision} time${row.revision === 1 ? "" : "s"}`]);
   if (stats.language) facts.push(["Language heard", String(stats.language)]);
   if (stats.lines) facts.push(["Lines spoken", String(stats.lines)]);
   if (stats.voice) facts.push(["Voice", String(stats.voice)]);

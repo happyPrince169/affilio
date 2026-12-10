@@ -32,6 +32,9 @@ const row = (change: Partial<StudioLocalization> = {}): StudioLocalization => ({
   state: "ready",
   stage: "requested",
   reason: null,
+  mode: "voiceover",
+  speed: 1,
+  revision: 0,
   notes: [],
   waiting_for_tomorrow: false,
   attempt: 1,
@@ -88,7 +91,9 @@ describe("Vietnamese versions", () => {
     ]);
     expect(await screen.findByText("Fitness clip")).toBeInTheDocument();
     expect(screen.getByText("2 to review · 1 in progress")).toBeInTheDocument();
-    expect(screen.getByText("Vietnamese voice and subtitles are in place.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Vietnamese voice over the original sound, with subtitles."),
+    ).toBeInTheDocument();
     expect(screen.getByText(/Nobody speaks in this video/)).toBeInTheDocument();
     expect(screen.getByText("Recording the voice")).toBeInTheDocument();
     expect(screen.getByText("ffmpeg failed")).toBeInTheDocument();
@@ -136,11 +141,40 @@ describe("Vietnamese versions", () => {
     );
   });
 
+  it("reworks a finished video the way that is chosen", async () => {
+    show([
+      row({ mode: "subtitles", speed: 1 }),
+      row({ id: "l3", source_title: "Being made", state: "processing", final_asset_id: null }),
+    ]);
+    expect(
+      await screen.findByText("Vietnamese subtitles are in place, on the original sound."),
+    ).toBeInTheDocument();
+    // Only what is finished can be made again.
+    expect(screen.getAllByRole("button", { name: "Rework" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Rework" }));
+    // The dialog opens on how the video was made; the three ways and the speeds are offered.
+    expect(screen.getByRole("radio", { name: /Subtitles only/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Vietnamese voice only/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: /Vietnamese voice over the original/ }));
+    fireEvent.click(screen.getByRole("button", { name: /A little faster/ }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Rework" }).at(-1)!);
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        expect.stringContaining("/studio/localizations/l1/rework"),
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ mode: "voiceover", speed: 1.1 }),
+        }),
+      ),
+    );
+  });
+
   it("viewers see everything and change nothing", async () => {
     role.edit = false;
     show([row({ state: "failed", error: "boom", final_asset_id: null })]);
     expect(await screen.findByText("boom")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rework" })).toBeNull();
     expect(screen.getByRole("button", { name: "Details" })).toBeInTheDocument();
   });
 

@@ -1095,10 +1095,26 @@ class RenderRegistration(Body):
 # ------------------------------------------------------------------- localization (S1.2)
 
 
+# voiceover: Vietnamese voice over the quieter original; dub: Vietnamese voice alone;
+# subtitles: the original sound with Vietnamese subtitles.
+LocalizationMode = Literal["voiceover", "dub", "subtitles"]
+LocalizationSpeed = Annotated[float, Field(ge=0.75, le=1.5)]
+
+
 class LocalizationCreate(Body):
     """An admin asks for the Vietnamese version of sources already in the library."""
 
     source_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=50)]
+    mode: LocalizationMode = "voiceover"
+    speed: LocalizationSpeed = 1.0
+
+
+class LocalizationRework(Body):
+    """Make a finished Vietnamese version again, another way. What was already made and
+    still applies (what was said, the lines, the spoken lines) is used again."""
+
+    mode: LocalizationMode = "voiceover"
+    speed: LocalizationSpeed = 1.0
 
 
 class LocalizationCall(BaseModel):
@@ -1118,6 +1134,9 @@ class LocalizationResponse(BaseModel):
     state: Literal["waiting", "processing", "ready", "needs_attention", "failed", "cancelled"]
     stage: Literal["queued", "prepared", "transcribed", "scripted", "voiced", "mixed", "requested"]
     reason: str | None
+    mode: LocalizationMode = "voiceover"
+    speed: float = 1.0
+    revision: int = 0
     notes: list[str]
     waiting_for_tomorrow: bool = False
     attempt: int
@@ -1162,5 +1181,6 @@ class ScriptAnswer(BaseModel):
     omitted: list[str]
     notes: list[str]
     screen_text: str
+    screen_text_band: tuple[int, int] | None = None
     input_tokens: int
     output_tokens: int

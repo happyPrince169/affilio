@@ -704,6 +704,15 @@ class StudioLocalization(WorkspaceScoped, Base):
         BigInteger, nullable=False, default=0, server_default="0"
     )
     edit_id: Mapped[uuid.UUID | None] = _fk("studio_edits.id", nullable=True, index=True)
+    # How it is made: {"mode": voiceover | dub | subtitles, "speed": 0.75-1.5}. Empty: the
+    # defaults of `localize.options_of`.
+    options: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )
+    # How often it was made again; part of its edit's request key, so each time is an edit.
+    revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
 
     source: Mapped[StudioAsset] = relationship()
     edit: Mapped[StudioEdit | None] = relationship()

@@ -615,6 +615,10 @@ export type StudioLocalizationState =
 export type StudioLocalizationStage =
   "queued" | "prepared" | "transcribed" | "scripted" | "voiced" | "mixed" | "requested";
 
+/** voiceover: Vietnamese voice over the quieter original; dub: Vietnamese voice alone;
+ *  subtitles: the original sound with Vietnamese subtitles. */
+export type StudioLocalizationMode = "voiceover" | "dub" | "subtitles";
+
 export interface StudioLocalizationCall {
   stage: string;
   provider: string;
@@ -634,6 +638,11 @@ export interface StudioLocalization {
   stage: StudioLocalizationStage;
   /** no_speech, no_audio, already_vietnamese, voice_fallback, script_failed, over_budget */
   reason: string | null;
+  mode: StudioLocalizationMode;
+  /** Output speed against the source's, 0.75 to 1.5. */
+  speed: number;
+  /** How often it was made again (POST …/rework). */
+  revision: number;
   notes: string[];
   waiting_for_tomorrow: boolean;
   attempt: number;
@@ -651,4 +660,12 @@ export interface StudioLocalization {
 
 export interface StudioLocalizationCreate {
   source_ids: string[];
+  mode?: StudioLocalizationMode;
+  speed?: number;
+}
+
+/** POST /studio/localizations/{id}/rework: a finished one, made again this way. */
+export interface StudioLocalizationRework {
+  mode?: StudioLocalizationMode;
+  speed?: number;
 }
