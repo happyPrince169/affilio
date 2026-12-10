@@ -11,10 +11,13 @@ ARG AFFILIO_API_IMAGE
 FROM ${AFFILIO_API_IMAGE}
 
 USER root
-# Subtitle fonts with Vietnamese (Noto Sans), and fontconfig's tools to check they are there.
+# Subtitle font: Be Vietnam Pro (SIL OFL 1.1, fonts/OFL.txt), the recipe's default. Noto Sans
+# stays as the fallback for characters it lacks; fontconfig's tools check what is there.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends fonts-noto-core fontconfig \
  && rm -rf /var/lib/apt/lists/*
+COPY fonts/ /usr/local/share/fonts/affilio/
+RUN fc-cache -f && fc-list "Be Vietnam Pro" | grep -q Bold
 # Into the image's own environment, after AFFILIO's locked dependencies.
 RUN uv pip install --no-cache --python /opt/venv/bin/python \
       torch==2.15.0 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cu132
@@ -24,6 +27,6 @@ RUN uv pip install --no-cache --python /opt/venv/bin/python \
 ENV HF_HOME=/models/hf \
     TORCH_HOME=/models/torch \
     XDG_CACHE_HOME=/tmp/cache \
-    STUDIO_FONTS_PATH=/usr/share/fonts/truetype/noto \
-    STUDIO_LOCALIZATION_FONT="Noto Sans"
+    STUDIO_FONTS_PATH=/usr/local/share/fonts/affilio \
+    STUDIO_LOCALIZATION_FONT="Be Vietnam Pro"
 USER affilio

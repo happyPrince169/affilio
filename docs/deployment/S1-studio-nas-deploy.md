@@ -55,7 +55,7 @@ share and the `.env` line come first, then the deploy.
 
 | File | For |
 |------|-----|
-| `infrastructure/docker/studio-worker/Dockerfile.gpu` | the PC's image: the NAS's image plus PyTorch cu132, transformers 4.57.6, silero-vad, vieneu 3.8.7, Noto fonts |
+| `infrastructure/docker/studio-worker/Dockerfile.gpu` | the PC's image: the NAS's image plus PyTorch cu132, transformers 4.57.6, silero-vad, vieneu 3.8.7, Be Vietnam Pro (Noto Sans as fallback) |
 | `infrastructure/docker/studio-worker/docker-compose.gpu.yml` | the worker on the PC: GPU, sources read-only, Studio read-write, models folder, no published port |
 | `infrastructure/docker/studio-worker/worker-role.sql` | the PC's database account: queue rights for edits and localizations, no right to create a final |
 | `docs/deployment/studio-pc-worker.md` | mounts, tunnel, checks, recovery |
@@ -124,9 +124,9 @@ the full local checks are not green on the exact commit that is synced.
 | Verified on the PC | recognition and voice on the GPU with AFFILIO's own adapters; one real source end to end (recognition, script by Claude through the server route, voice, render, hand-off) with a pilot database on the laptop and files on the PC's SSD |
 | **Not verified** | the worker loop on the PC with real models; anything over the SMB share; the tunnel; the restricted database account outside tests; the publisher and exporter reading the Studio folder in their containers; the GPU image beyond a build and an import check; the 20-video pilot; Vietnamese quality by ear |
 
-## 6. Open decisions
+## 6. Decisions
 
-### 6.1 How the PC reaches PostgreSQL and the API
+### 6.1 How the PC reaches PostgreSQL and the API: option A (owner, 2026-12-10)
 
 Neither is reachable from the LAN today, on purpose: PostgreSQL has no published port, the API
 has none either, and the web container's `/api` proxy does not forward the `Authorization`
@@ -141,11 +141,14 @@ key today is the internal `affilio-ingest` network used by the MeoScout bridge.
 
 ### 6.2 Others
 
-1. **Merge into `main`** before syncing (step 2): yes or no.
-2. **Font**: the GPU image ships Noto Sans (packaged by Debian). Be Vietnam Pro, the recipe's
-   default, would be added as font files in the repository later.
-3. **Daily limit and cost limit** for production: defaults are 50 videos a day and 0.20 USD a video.
-4. **Who may see the PC's key**: it is created on the NAS by the operator and typed into the PC's `.env`.
+1. **Merge into `main`**: approved 2026-12-10; done locally (fast-forward).
+2. **Font: Be Vietnam Pro** (owner, 2026-12-10). Regular and Bold with their licence are in
+   `infrastructure/docker/studio-worker/fonts/` (SIL OFL 1.1, from the Google Fonts
+   repository) and are copied into the GPU image; Noto Sans stays as the fallback.
+3. **Daily limit and cost limit** for production: defaults are 50 videos a day and 0.20 USD a
+   video. Still open.
+4. **Who may see the PC's key**: it is created on the NAS by the operator and typed into the
+   PC's `.env`.
 
 ## 7. Rollback, per stage
 
