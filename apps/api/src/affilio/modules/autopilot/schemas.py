@@ -217,6 +217,10 @@ class AutomationSwitches(BaseModel):
     ai_captions: bool = False
     # False when the server has no Anthropic API key: AI captions cannot run.
     ai_captions_available: bool = False
+    # S1.2 (ADR 0021): a Reup source is localized into Vietnamese when its import completes.
+    # `allowed` is the server cap STUDIO_AUTO_LOCALIZATION_ENABLED.
+    auto_localization: bool = False
+    auto_localization_allowed: bool = False
 
 
 class AutomationSwitchesUpdate(BaseModel):
@@ -228,6 +232,7 @@ class AutomationSwitchesUpdate(BaseModel):
     daily_plan_hour: int | None = Field(default=None, ge=0, le=23)
     plan_horizon_days: int | None = Field(default=None, ge=1, le=14)
     ai_captions: bool | None = None
+    auto_localization: bool | None = None
 
 
 class ProductStep(BaseModel):

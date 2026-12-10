@@ -193,6 +193,10 @@ export interface AutomationSwitches {
   ai_captions: boolean;
   /** False when the server has no Anthropic API key. */
   ai_captions_available: boolean;
+  /** Reup sources are localized into Vietnamese as soon as they are imported (S1.2). */
+  auto_localization: boolean;
+  /** False while the server cap STUDIO_AUTO_LOCALIZATION_ENABLED is off. */
+  auto_localization_allowed: boolean;
 }
 
 export interface AutomationSwitchesUpdate {
@@ -202,6 +206,7 @@ export interface AutomationSwitchesUpdate {
   daily_plan_hour?: number;
   plan_horizon_days?: number;
   ai_captions?: boolean;
+  auto_localization?: boolean;
 }
 
 // ---- Product steps (R2.1)

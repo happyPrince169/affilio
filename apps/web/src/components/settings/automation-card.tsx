@@ -163,6 +163,15 @@ export function AutomationCard() {
           disabled={!admin || busy}
           onChange={(on) => set({ ai_captions: on })}
         />
+        <SwitchRow
+          id="sw-localize"
+          label="Vietnamese versions of Reup videos"
+          text="Every video sent from Douyin gets a Vietnamese voice and subtitles by itself and waits for your review. Nothing is posted. It uses the Studio PC and the AI budget."
+          checked={s.auto_localization}
+          allowed={s.auto_localization_allowed}
+          disabled={!admin || busy}
+          onChange={(on) => set({ auto_localization: on })}
+        />
         {!admin ? (
           <p className="text-xs text-muted-foreground">Only admins can change these settings.</p>
         ) : null}

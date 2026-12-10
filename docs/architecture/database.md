@@ -696,3 +696,27 @@ studio_artifacts     workspace_id, kind (subtitles|render), input_key UNIQUE per
 - A render is a `final` asset whose `final` variant lies in the Studio root under
   `renders/<aa>/<edit id>/<profile>-<digest>.mp4`.
 - The downgrade refuses while a `studio` final or a `render` lineage row exists.
+
+## Studio localization (migration `0036_studio_localization`)
+
+Automatic Vietnamese versions of Reup sources (ADR 0021, S1.2).
+
+```
+studio_localizations   workspace_id, source_asset_id → studio_assets, policy_version,
+                       UNIQUE (source_asset_id, policy_version),
+                       state (waiting|processing|ready|needs_attention|failed|cancelled),
+                       stage (queued|prepared|transcribed|scripted|voiced|mixed|requested),
+                       reason, notes JSONB, cancel_requested, queue fields as studio_edits,
+                       stats JSONB, cost_micro_usd, edit_id → studio_edits
+studio_provider_calls  localization_id, stage, provider, model, input_key,
+                       status (started|succeeded|failed), units JSONB, cost_micro_usd, error
+studio_edits           + voice_artifact_id → studio_artifacts (recipe version 2)
+studio_artifacts.kind  + transcript, script, voice_line, voice_track
+organizations          + auto_localization_enabled (off; capped by the server setting)
+```
+
+- A request is inserted by the import that completes a source, or by an admin; the unique
+  constraint makes asking again a no-op.
+- From stage `requested` on, the edit carries the work; `localize.sync_edits` copies its outcome.
+- A provider call is written as `started` before it is made. `started` with nothing after it
+  means the worker died in between: possibly charged.

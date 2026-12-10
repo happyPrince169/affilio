@@ -43,11 +43,14 @@ from affilio.core.enums import (
     StudioIdentification,
     StudioIngestJobStatus,
     StudioIngestStage,
+    StudioLocalizationStage,
+    StudioLocalizationState,
     StudioMediaType,
     StudioProcessingStatus,
     StudioProductionMode,
     StudioProjectKind,
     StudioProjectStatus,
+    StudioProviderCallStatus,
     StudioProxyState,
     StudioRightsSubject,
     StudioShotOrigin,
@@ -594,6 +597,8 @@ class StudioEdit(WorkspaceScoped, Base):
         JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
     )
     final_asset_id: Mapped[uuid.UUID | None] = _fk("media_assets.id", nullable=True, index=True)
+    # Recipe version 2: the voice track this edit is rendered with (S1.2).
+    voice_artifact_id: Mapped[uuid.UUID | None] = _fk("studio_artifacts.id", nullable=True)
 
     source: Mapped[StudioAsset] = relationship()
     recipe: Mapped[StudioRecipe] = relationship()
@@ -642,3 +647,89 @@ class StudioArtifact(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     meta: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
     )
+
+
+# ------------------------------------------------------ localization (S1.2, ADR 0021)
+
+
+class StudioLocalization(WorkspaceScoped, Base):
+    """One Vietnamese version of one source under one policy, and its place in the queue.
+    Created with the import that completed the source, or by an admin's request."""
+
+    __tablename__ = "studio_localizations"
+    __table_args__ = (
+        UniqueConstraint("source_asset_id", "policy_version"),
+        Index("ix_studio_localizations_state_next_attempt_at", "state", "next_attempt_at"),
+        Index("ix_studio_localizations_workspace_created", "workspace_id", "created_at"),
+    )
+
+    source_asset_id: Mapped[uuid.UUID] = _fk("studio_assets.id", index=True)
+    policy_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    state: Mapped[StudioLocalizationState] = mapped_column(
+        str_enum(StudioLocalizationState, "localization_state"),
+        nullable=False,
+        default=StudioLocalizationState.WAITING,
+    )
+    stage: Mapped[StudioLocalizationStage] = mapped_column(
+        str_enum(StudioLocalizationStage, "localization_stage"),
+        nullable=False,
+        default=StudioLocalizationStage.QUEUED,
+    )
+    # Why someone should look: no_speech, no_audio, already_vietnamese, voice_fallback, ...
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    notes: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=EMPTY_LIST
+    )
+    cancel_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    queued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+    worker_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    worker_host: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Figures for the expanded view: language, lines, speeds, timings. No paths, no text.
+    stats: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )
+    cost_micro_usd: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    edit_id: Mapped[uuid.UUID | None] = _fk("studio_edits.id", nullable=True, index=True)
+
+    source: Mapped[StudioAsset] = relationship()
+    edit: Mapped[StudioEdit | None] = relationship()
+
+
+class StudioProviderCall(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """One request to a provider, local or paid. Written before the request is made and
+    settled after its result is stored, so a crash in between is on record."""
+
+    __tablename__ = "studio_provider_calls"
+    __table_args__ = (Index("ix_studio_provider_calls_localization", "localization_id"),)
+
+    organization_id: Mapped[uuid.UUID] = _fk("organizations.id", ondelete="CASCADE")
+    localization_id: Mapped[uuid.UUID] = _fk("studio_localizations.id", ondelete="CASCADE")
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    input_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[StudioProviderCallStatus] = mapped_column(
+        str_enum(StudioProviderCallStatus, "provider_call_status"), nullable=False
+    )
+    units: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=EMPTY_OBJECT
+    )
+    cost_micro_usd: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

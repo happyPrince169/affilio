@@ -30,8 +30,10 @@ from affilio.modules.studio import (
     douyin,
     edits,
     imports,
+    localize,
     metrics,
     projects,
+    providers,
     recipes,
     reup,
     service,
@@ -1134,3 +1136,125 @@ def register_render(
     _audit(session, identity, "edit_registered", "studio_edit", edit, final_id=edit.final_asset_id)
     session.commit()
     return edits.response(edit)
+
+
+# ------------------------------------------------------------------- localization (S1.2)
+
+
+@router.get("/localizations", response_model=list[s.LocalizationResponse])
+def list_localizations(
+    workspace_id: uuid.UUID,
+    session: DbSession,
+    actor: CurrentActor,
+    settings: SettingsDep,
+    attention_only: bool = False,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+):
+    rows = localize.list_rows(
+        session, actor, workspace_id, attention_only=attention_only, limit=limit
+    )
+    return [localize.response(session, settings, row) for row in rows]
+
+
+@router.post("/localizations", response_model=list[s.LocalizationResponse])
+def request_localizations(
+    body: s.LocalizationCreate, session: DbSession, identity: RequireAdmin, settings: SettingsDep
+):
+    """For sources already in the library: turning the switch on never does this by itself
+    (ADR 0021). Sources that are not eligible are refused, none is asked for twice."""
+    actor = actor_of(identity)
+    rows = []
+    for source_id in body.source_ids:
+        source = reup.get_source(session, actor, source_id)
+        if not localize.eligible(session, source):
+            raise service.StudioError(
+                "This source cannot be localized", details={"source_id": str(source_id)}
+            )
+        row, created = localize.request(session, settings, source)
+        if created:
+            _audit(session, identity, "localization_requested", "studio_localization", row)
+        rows.append(row)
+    session.commit()
+    return [localize.response(session, settings, row) for row in rows]
+
+
+@router.get("/localizations/{localization_id}", response_model=s.LocalizationResponse)
+def read_localization(
+    localization_id: uuid.UUID, session: DbSession, actor: CurrentActor, settings: SettingsDep
+):
+    row = localize.get_row(session, actor, localization_id)
+    return localize.response(session, settings, row, calls=True)
+
+
+@router.post("/localizations/{localization_id}/cancel", response_model=s.LocalizationResponse)
+def cancel_localization(
+    localization_id: uuid.UUID, session: DbSession, identity: RequireEditor, settings: SettingsDep
+):
+    row = localize.cancel(session, localize.get_row(session, actor_of(identity), localization_id))
+    _audit(session, identity, "localization_cancelled", "studio_localization", row)
+    session.commit()
+    return localize.response(session, settings, row)
+
+
+@router.post("/localizations/{localization_id}/retry", response_model=s.LocalizationResponse)
+def retry_localization(
+    localization_id: uuid.UUID, session: DbSession, identity: RequireEditor, settings: SettingsDep
+):
+    row = localize.retry(session, localize.get_row(session, actor_of(identity), localization_id))
+    _audit(session, identity, "localization_retried", "studio_localization", row)
+    session.commit()
+    return localize.response(session, settings, row)
+
+
+def get_script_writer(settings: SettingsDep) -> providers.ScriptWriter:
+    """The server's own script writer. A dependency, so tests put a stand-in here."""
+    try:
+        return providers.ClaudeScriptWriter(settings)
+    except providers.ProviderError as exc:
+        raise service.StudioConflictError(exc.message, details={"code": exc.code}) from exc
+
+
+@router.post(
+    "/localizations/{localization_id}/script",
+    response_model=s.ScriptAnswer,
+    summary="Write a localization's script (workers)",
+)
+def write_localization_script(
+    localization_id: uuid.UUID,
+    body: s.ScriptAsk,
+    session: DbSession,
+    identity: RenderRegistrar,
+    writer: Annotated[providers.ScriptWriter, Depends(get_script_writer)],
+):
+    """For a Studio worker's integration key (`studio:register`): the Anthropic key stays on
+    the server, and is used only for a localization that worker is running."""
+    import base64
+    import binascii
+
+    try:
+        frames = tuple(base64.b64decode(frame, validate=True) for frame in body.frames_jpeg)
+    except (binascii.Error, ValueError) as exc:
+        raise service.StudioError("frames are not base64") from exc
+    ask = providers.ScriptRequest(
+        phrases=tuple(providers.Phrase(a, b, text) for a, b, text in body.phrases),
+        budgets=tuple(body.budgets),
+        title=body.title,
+        description=body.description,
+        hashtags=tuple(body.hashtags),
+        frames_jpeg=frames,
+        shorten=tuple(body.shorten),
+        previous=tuple(body.previous),
+        job=(str(localization_id), body.worker_id, body.attempt),
+    )
+    try:
+        script = localize.write_script_for(
+            session, localization_id, identity.organization.id, ask, writer
+        )
+    except localize.ScriptRefused as exc:
+        if exc.code == "localization_not_found":
+            raise NotFoundError(exc.message) from exc
+        raise service.StudioConflictError(
+            exc.message, details={"code": exc.code, "retry": exc.retry}
+        ) from exc
+    session.commit()
+    return script.to_json()

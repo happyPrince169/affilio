@@ -88,7 +88,9 @@ It is unaffected by the deployment; reset it on its page with **It did not work 
 
 ### 5.2 Sync (Claude, after the operator's go-ahead)
 
-`pnpm nas:sync` — source only; no container changes.
+`pnpm nas:sync`
+
+`e ` — source only; no container changes.
 
 ### 5.3 Deploy (operator, laptop)
 

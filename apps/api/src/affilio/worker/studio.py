@@ -33,7 +33,7 @@ from affilio.core.enums import StudioIngestJobStatus
 from affilio.core.logging import configure_logging
 from affilio.db.session import get_session_factory
 from affilio.modules.media.roots import MediaRootRegistry
-from affilio.modules.studio import edits, scheduling, storage, workers
+from affilio.modules.studio import edits, localize, providers, scheduling, storage, workers
 from affilio.modules.studio.ingest import StudioIngestor, claim_next, recover_stale, release
 from affilio.modules.studio.models import StudioIngestJob
 
@@ -86,6 +86,9 @@ class StudioWorker:
         enabled = self.settings.studio_edits_enabled
         can_register = remote or not self.settings.studio_dedicated
         self.renders_edits = can_register if enabled is None else enabled
+        # Localization needs the three providers; a worker without them leaves it alone.
+        self.localizes = providers.configured(self.settings)
+        self.localizer: localize.Localizer | None = None
 
     # ------------------------------------------------------------------ identity
     def acquire_slot(self) -> bool:
@@ -166,6 +169,12 @@ class StudioWorker:
             ):
                 log.warning("studio.ingest.recovered", job_id=str(job.id), status=job.status.value)
             stale = timedelta(seconds=self.settings.studio_stale_after_seconds)
+            if self.localizes:
+                localize.release(session, self.worker_id)
+                for row in localize.recover_stale(session, stale_after=stale):
+                    log.warning("studio.localize.recovered", id=str(row.id), state=row.state.value)
+            if self.localizes or self.renders_edits:
+                localize.sync_edits(session)  # finished renders settle their localizations
             if self.renders_edits:
                 edits.release(session, self.worker_id)
             for edit in (
@@ -198,32 +207,62 @@ class StudioWorker:
                 max_running=self.settings.studio_max_running,
                 max_running_per_host=own if me.max_running is None else min(own, me.max_running),
             )
-            if job is None and not self.renders_edits:
-                return False
             if job is None:
-                # Footage first, then edits: an edit waits for no ingest of its own source.
-                limit = own if me.max_running is None else min(own, me.max_running)
-                edit = edits.claim_next(
-                    session,
-                    self.worker_id,
-                    host=workers.machine_id(self.settings),
-                    max_running=self.settings.studio_max_running,
-                    max_running_per_host=limit,
-                )
                 session.commit()
-                if edit is None:
-                    return False
+                return self._other_work(session, me, own)
+            session.commit()
+            job_id = job.id
+        log.info("studio.ingest.start", job_id=str(job_id))
+        self.ingestor.run(job_id)
+        log.info("studio.ingest.end", job_id=str(job_id))
+        return True
+
+    def _other_work(self, session: Session, me, own: int) -> bool:
+        """No footage waits: an edit to render, else a source to localize."""
+        host = workers.machine_id(self.settings)
+        if self.renders_edits:
+            # Footage first, then edits: an edit waits for no ingest of its own source.
+            limit = own if me.max_running is None else min(own, me.max_running)
+            edit = edits.claim_next(
+                session,
+                self.worker_id,
+                host=host,
+                max_running=self.settings.studio_max_running,
+                max_running_per_host=limit,
+            )
+            session.commit()
+            if edit is not None:
                 edit_id = edit.id
                 log.info("studio.edit.start", edit_id=str(edit_id))
                 session.close()
                 self.renderer.run(edit_id)
                 log.info("studio.edit.end", edit_id=str(edit_id))
                 return True
-            session.commit()
-            job_id = job.id
-        log.info("studio.ingest.start", job_id=str(job_id))
-        self.ingestor.run(job_id)
-        log.info("studio.ingest.end", job_id=str(job_id))
+        if not self.localizes:
+            return False
+        row = localize.claim_next(
+            session,
+            self.worker_id,
+            host=host,
+            daily_limit=self.settings.studio_localization_daily_limit,
+        )
+        session.commit()
+        if row is None:
+            return False
+        row_id = row.id
+        session.close()
+        if self.localizer is None:  # the models are loaded when the first source needs them
+            self.localizer = localize.Localizer(
+                self.settings,
+                self.registry,
+                self.session_factory,
+                providers.from_settings(self.settings),  # another machine: script by the server
+                worker_id=self.worker_id,
+            )
+            self.localizer.on_beat = lambda s: self._seen(s, "working")
+        log.info("studio.localize.start", id=str(row_id))
+        self.localizer.run(row_id)
+        log.info("studio.localize.end", id=str(row_id))
         return True
 
     def touch_heartbeat(self) -> None:

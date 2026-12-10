@@ -1,0 +1,466 @@
+"""What localization asks of the outside: recognise speech, write the Vietnamese, speak it
+(S1.2, ADR 0021). Each is a small interface with more than one possible implementation; tests
+use their own. Nothing here knows about the database or the queue.
+
+The local implementations (Whisper, VieNeu-TTS) live in `providers_local` and import their
+heavy libraries only when used, so the API and the NAS's own worker never need them.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from affilio.core.config import Settings
+
+ADAPTER_VERSION = 1  # part of every artifact key: raise it when an adapter's output changes
+MAX_PHRASES = 400
+# Vietnamese spoken by the chosen voice measured 16-21 characters a second (2026-12-10). The
+# script is asked to stay under what fits the slot at the top speed-up, with this pace.
+CHARS_PER_SECOND = 17.0
+MAX_FRAME_BYTES = 1_500_000
+
+
+class ProviderError(Exception):
+    """A provider could not do its work. `retry`: worth asking again later."""
+
+    def __init__(self, code: str, message: str, *, retry: bool) -> None:
+        super().__init__(message)
+        self.code, self.message, self.retry = code, message, retry
+
+
+# ------------------------------------------------------------------------- recognition
+
+
+@dataclass(frozen=True, slots=True)
+class Phrase:
+    start_ms: int
+    end_ms: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Transcript:
+    language: str | None  # ISO 639-1 as the recogniser names it; None when nothing was said
+    phrases: tuple[Phrase, ...]
+    speech_ms: int  # how much of the audio the voice detector took for speech
+    duration_ms: int
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "language": self.language,
+            "speech_ms": self.speech_ms,
+            "duration_ms": self.duration_ms,
+            "phrases": [[p.start_ms, p.end_ms, p.text] for p in self.phrases],
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Transcript:
+        return cls(
+            language=data.get("language"),
+            phrases=tuple(Phrase(int(a), int(b), str(t)) for a, b, t in data["phrases"]),
+            speech_ms=int(data["speech_ms"]),
+            duration_ms=int(data["duration_ms"]),
+        )
+
+
+class Transcriber(Protocol):
+    name: str
+    model: str
+
+    def transcribe(self, audio: Path) -> Transcript:
+        """`audio` is 16 kHz mono WAV. Phrases are in order and do not overlap."""
+
+
+def tidy_phrases(
+    phrases: list[Phrase], speech: list[tuple[int, int]], duration_ms: int
+) -> tuple[Phrase, ...]:
+    """Make recognised phrases safe to build on, whatever the recogniser returned: each one
+    inside the speech the voice detector found, no longer than its text can take, in order,
+    not overlapping. Measured need: 15-28 % of phrases started before the speech, and some
+    were stretched over many seconds (docs/milestones/S1.2)."""
+    out: list[Phrase] = []
+    floor = 0
+    for phrase in sorted(phrases, key=lambda p: (p.start_ms, p.end_ms)):
+        text = " ".join(phrase.text.split())
+        if not text:
+            continue
+        start, end = max(phrase.start_ms, floor), min(phrase.end_ms, duration_ms)
+        # Keep to the speech the detector found: not before the first stretch it touches, not
+        # after the last. A phrase spoken across a short pause keeps the pause.
+        touched = [(a, b) for a, b in speech if min(end, b) - max(start, a) > 0]
+        if touched:
+            start, end = max(start, touched[0][0]), min(end, touched[-1][1])
+        longest = max(600, round(len(text) * 450))  # nobody speaks slower than ~2 characters/s
+        end = min(end, start + longest)
+        if end - start < 200:
+            end = min(duration_ms, start + 200)
+        if end <= start:
+            continue
+        out.append(Phrase(start, end, text))
+        floor = end
+    return tuple(out[:MAX_PHRASES])
+
+
+_VIETNAMESE = set("ăâđêôơưàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ")
+
+
+def language_of(text: str) -> str | None:
+    """What the words themselves say they are: `zh`, `vi`, or unknown. The recogniser writes
+    what it hears in the language it hears, and its own language field is not available
+    together with word timestamps."""
+    letters = [ch for ch in text.lower() if ch.isalpha()]
+    if not letters:
+        return None
+    han = sum("\u4e00" <= ch <= "\u9fff" for ch in letters)
+    if han / len(letters) >= 0.3:
+        return "zh"
+    if sum(ch in _VIETNAMESE for ch in letters) / len(letters) >= 0.08:
+        return "vi"
+    return None
+
+
+# ------------------------------------------------------------------------------ script
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptRequest:
+    phrases: tuple[Phrase, ...]
+    budgets: tuple[int, ...]  # most characters each line may have
+    title: str | None = None
+    description: str | None = None
+    hashtags: tuple[str, ...] = ()
+    frames_jpeg: tuple[bytes, ...] = ()
+    shorten: tuple[int, ...] = ()  # numbers of lines that ran long and must come back shorter
+    previous: tuple[str, ...] = ()  # with `shorten`: the lines as written before
+    # Whose work this is (localization id, worker id, attempt): a worker on another machine
+    # shows it to the server, which writes the script with its own key (ADR 0022).
+    job: tuple[str, str, int] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Script:
+    lines: tuple[str, ...]  # one per phrase, in order
+    omitted: tuple[str, ...] = ()  # claims left out, for the reviewer
+    notes: tuple[str, ...] = ()
+    screen_text: str = "unknown"  # none | subtitles | overlay | unknown
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "lines": list(self.lines),
+            "omitted": list(self.omitted),
+            "notes": list(self.notes),
+            "screen_text": self.screen_text,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Script:
+        return cls(
+            lines=tuple(str(x) for x in data["lines"]),
+            omitted=tuple(str(x) for x in data.get("omitted", [])),
+            notes=tuple(str(x) for x in data.get("notes", [])),
+            screen_text=str(data.get("screen_text", "unknown")),
+            input_tokens=int(data.get("input_tokens", 0)),
+            output_tokens=int(data.get("output_tokens", 0)),
+        )
+
+
+class ScriptWriter(Protocol):
+    name: str
+    model: str
+
+    def write(self, request: ScriptRequest) -> Script: ...
+
+
+def budget_for(phrase: Phrase, room_ms: int, max_speed: float) -> int:
+    """Most characters a line may have to be spoken in its slot, sped up at most, using the
+    silence that follows if there is some."""
+    seconds = max(phrase.end_ms - phrase.start_ms, room_ms) / 1000
+    return max(6, int(seconds * CHARS_PER_SECOND * max_speed))
+
+
+def check_script(script: Script, request: ScriptRequest) -> list[str]:
+    """Why a script may not be used. The same rules for a model's and a person's."""
+    problems = []
+    if len(script.lines) != len(request.phrases):
+        problems.append(f"{len(script.lines)} lines for {len(request.phrases)} phrases")
+        return problems
+    for number, (line, budget) in enumerate(zip(script.lines, request.budgets, strict=True), 1):
+        text = line.strip()
+        if not text:
+            problems.append(f"line {number} is empty")
+        elif len(text) > max(budget * 2, 200):
+            problems.append(f"line {number} is far too long")
+        elif any("一" <= ch <= "鿿" for ch in text):
+            problems.append(f"line {number} still has Chinese in it")
+    return problems
+
+
+SYSTEM_PROMPT = """You write the Vietnamese voice-over for short Chinese videos that a \
+Vietnamese shop will repost.
+
+You get the phrases spoken in the video, numbered, each with the most characters its \
+Vietnamese line may have (it must be spoken in the same time), plus what the platform's page \
+says about the video and sometimes a few frames.
+
+Write one natural spoken Vietnamese line per phrase, in order, the way a Vietnamese creator \
+would say it, not word for word. Rules that are never broken:
+- One line for every phrase, the same count, never merged or split.
+- Stay within each line's character limit. Shorter is fine.
+- Add no fact that is not in the phrases: no specification, price, discount, guarantee, \
+medical or performance claim. Do not convert prices or currencies; leave them out and list \
+what you left out in "omitted".
+- No Chinese characters, no brand or shop names from the source, no usernames.
+- If a phrase is only a sound, a name being called or cannot be understood, write a short \
+neutral line that fits what is happening.
+
+"screen_text": whether the frames show Chinese text: "none", "subtitles" (captions of the \
+speech), "overlay" (titles, stickers, text over the product), or "unknown" without frames.
+"notes": anything a reviewer should know, in English, briefly; usually empty."""
+
+SHORTEN_NOTE = """Some lines were too long to speak in time. Rewrite ONLY the numbered lines \
+in "shorten" so they are clearly shorter than before and within their limit; return every \
+other line exactly as it was in "previous"."""
+
+
+def script_user_content(request: ScriptRequest) -> list[dict]:
+    facts: dict[str, Any] = {
+        "video": {
+            "title": request.title,
+            "description": request.description,
+            "hashtags": list(request.hashtags),
+        },
+        "phrases": [
+            {
+                "n": number,
+                "seconds": round((p.end_ms - p.start_ms) / 1000, 2),
+                "chinese": p.text,
+                "max_characters": budget,
+            }
+            for number, (p, budget) in enumerate(
+                zip(request.phrases, request.budgets, strict=True), 1
+            )
+        ],
+    }
+    if request.shorten:
+        facts["shorten"] = list(request.shorten)
+        facts["previous"] = list(request.previous)
+    content: list[dict] = [
+        {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/jpeg",
+                "data": base64.b64encode(frame).decode(),
+            },
+        }
+        for frame in request.frames_jpeg
+        if len(frame) <= MAX_FRAME_BYTES
+    ]
+    text = json.dumps(facts, ensure_ascii=False, indent=1)
+    if request.shorten:
+        text += "\n\n" + SHORTEN_NOTE
+    content.append({"type": "text", "text": text})
+    return content
+
+
+def script_schema(count: int) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "lines": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": count,
+                "maxItems": count,
+            },
+            "omitted": {"type": "array", "items": {"type": "string"}},
+            "notes": {"type": "array", "items": {"type": "string"}},
+            "screen_text": {"type": "string", "enum": ["none", "subtitles", "overlay", "unknown"]},
+        },
+        "required": ["lines", "omitted", "notes", "screen_text"],
+        "additionalProperties": False,
+    }
+
+
+def parse_script(text: str) -> Script:
+    try:
+        data = json.loads(text)
+        return Script.from_json(data)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ProviderError("script_unreadable", f"not a script: {exc}", retry=True) from None
+
+
+class ClaudeScriptWriter:
+    """Claude through the Anthropic API, as `studio.categorize` and the caption writer do."""
+
+    name = "anthropic"
+    CALL_TIMEOUT_SECONDS = 120.0
+
+    def __init__(self, settings: Settings) -> None:
+        import anthropic
+
+        if settings.anthropic_api_key is None:
+            raise ProviderError("not_configured", "ANTHROPIC_API_KEY is not set", retry=False)
+        self._client = anthropic.Anthropic(
+            api_key=settings.anthropic_api_key.get_secret_value(),
+            timeout=self.CALL_TIMEOUT_SECONDS,
+            max_retries=1,
+        )
+        self.model = settings.studio_script_model
+
+    def write(self, request: ScriptRequest) -> Script:
+        import anthropic
+
+        try:
+            response = self._client.beta.messages.create(
+                model=self.model,
+                max_tokens=16_000,
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                system=SYSTEM_PROMPT,
+                output_config={
+                    "effort": "low",
+                    "format": {
+                        "type": "json_schema",
+                        "schema": script_schema(len(request.phrases)),
+                    },
+                },
+                messages=[{"role": "user", "content": script_user_content(request)}],
+            )
+        except anthropic.APIStatusError as exc:
+            retry = exc.status_code >= 500 or exc.status_code in (408, 409, 429)
+            message = f"{type(exc).__name__}: {str(exc)[:200]}"
+            raise ProviderError("script_failed", message, retry=retry) from exc
+        except anthropic.APIError as exc:
+            message = f"{type(exc).__name__}: {str(exc)[:200]}"
+            raise ProviderError("script_failed", message, retry=True) from exc
+        if response.stop_reason == "refusal":
+            raise ProviderError("script_declined", "the model declined", retry=False)
+        text = next((b.text for b in response.content if b.type == "text"), "")
+        script = parse_script(text)
+        usage = response.usage
+        return Script(
+            lines=script.lines,
+            omitted=script.omitted,
+            notes=script.notes,
+            screen_text=script.screen_text,
+            input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
+            output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+        )
+
+
+class ApiScriptWriter:
+    """The script asked of the server by a worker on another machine: the Anthropic key stays
+    on the server (ADR 0022). `post` is `httpx.Client.post` or anything with its shape."""
+
+    name = "affilio-api"
+
+    def __init__(self, settings: Settings, post: Any) -> None:
+        key = settings.studio_api_key
+        if not settings.studio_api_url or key is None:
+            raise ProviderError("not_configured", "STUDIO_API_URL / STUDIO_API_KEY", retry=False)
+        self.url = (
+            settings.studio_api_url.rstrip("/")
+            + settings.api_v1_prefix
+            + "/studio/localizations/{}/script"
+        )
+        self._key, self._post = key.get_secret_value(), post
+        self.model = settings.studio_script_model
+
+    def write(self, request: ScriptRequest) -> Script:
+        if request.job is None:
+            raise ProviderError(
+                "not_configured", "the request does not say whose it is", retry=False
+            )
+        row_id, worker_id, attempt = request.job
+        body = {
+            "worker_id": worker_id,
+            "attempt": attempt,
+            "phrases": [[ph.start_ms, ph.end_ms, ph.text] for ph in request.phrases],
+            "budgets": list(request.budgets),
+            "title": request.title,
+            "description": request.description,
+            "hashtags": list(request.hashtags),
+            "frames_jpeg": [base64.b64encode(f).decode() for f in request.frames_jpeg],
+            "shorten": list(request.shorten),
+            "previous": list(request.previous),
+        }
+        try:
+            answer = self._post(
+                self.url.format(row_id),
+                json=body,
+                headers={"Authorization": f"Bearer {self._key}"},
+            )
+        except Exception as exc:  # the network, whatever the client calls it
+            message = f"AFFILIO did not answer ({exc.__class__.__name__})"
+            raise ProviderError("script_unavailable", message, retry=True) from None
+        if answer.status_code == 200:
+            return Script.from_json(answer.json())
+        try:
+            error = answer.json().get("error") or {}
+        except ValueError:
+            error = {}
+        code = str((error.get("details") or {}).get("code") or error.get("code") or "script_failed")
+        retry = answer.status_code >= 500 or answer.status_code in (408, 429)
+        retry = retry or bool((error.get("details") or {}).get("retry"))
+        message = str(error.get("message") or f"AFFILIO answered {answer.status_code}")
+        raise ProviderError(code[:64], message, retry=retry)
+
+
+# ------------------------------------------------------------------------------- voice
+
+
+class Speaker(Protocol):
+    name: str
+    model: str
+
+    def speak(self, text: str, voice: str, target: Path) -> None:
+        """Write `text` spoken by the preset `voice` to `target` (WAV). Never clones a voice."""
+
+
+# ----------------------------------------------------------------------------- choosing
+
+
+@dataclass(slots=True)
+class Providers:
+    transcriber: Transcriber
+    writer: ScriptWriter
+    speaker: Speaker
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+def configured(settings: Settings) -> bool:
+    """Can this process localize? It needs all three."""
+    remote = bool(settings.studio_api_url and settings.studio_api_key)
+    return bool(
+        settings.studio_transcriber
+        and settings.studio_speaker
+        and (settings.anthropic_api_key or remote)
+    )
+
+
+def from_settings(settings: Settings, post: Any = None) -> Providers:
+    """The providers of this process. With the server's address and key set (a worker on
+    another machine) the script is asked of the server, whatever else is configured."""
+    from affilio.modules.studio import providers_local
+
+    if not configured(settings):
+        raise ProviderError("not_configured", "localization providers are not set", retry=False)
+    remote = bool(settings.studio_api_url and settings.studio_api_key)
+    if remote and post is None:
+        import httpx
+
+        post = httpx.Client(timeout=180.0).post
+    return Providers(
+        transcriber=providers_local.WhisperTranscriber(settings),
+        writer=ApiScriptWriter(settings, post) if remote else ClaudeScriptWriter(settings),
+        speaker=providers_local.VieneuSpeaker(settings),
+    )

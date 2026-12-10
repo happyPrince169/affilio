@@ -65,6 +65,11 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     ai_captions_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    # S1.2: a Reup source is localized into Vietnamese as soon as its import completes
+    # (ADR 0021). Capped by STUDIO_AUTO_LOCALIZATION_ENABLED on the server.
+    auto_localization_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     memberships: Mapped[list[OrganizationMembership]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"

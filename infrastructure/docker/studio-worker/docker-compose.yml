@@ -40,6 +40,11 @@ services:
       # Edits (ADR 0022): empty = footage only.
       STUDIO_API_URL: ${STUDIO_API_URL:-}
       STUDIO_API_KEY: ${STUDIO_API_KEY:-}
+      # Localization (S1.2): empty = none. Needs the GPU libraries, which this image lacks yet.
+      STUDIO_TRANSCRIBER: ${STUDIO_TRANSCRIBER:-}
+      STUDIO_SPEAKER: ${STUDIO_SPEAKER:-}
+      STUDIO_VOICE: ${STUDIO_VOICE:-Hải Đăng}
+      STUDIO_LOCALIZATION_FONT: ${STUDIO_LOCALIZATION_FONT:-Be Vietnam Pro}
       MEDIA_FINALS_PATH: ""
       MEDIA_THUMBNAILS_PATH: ""
       MEDIA_EXPORTS_PATH: ""

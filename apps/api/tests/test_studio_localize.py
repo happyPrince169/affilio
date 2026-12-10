@@ -1,0 +1,700 @@
+"""Automatic Vietnamese localization (S1.2): trigger, stages, artifacts, fitting, fallbacks.
+Providers are stand-ins: no model and no network is used here."""
+
+from __future__ import annotations
+
+import itertools
+import math
+import struct
+import wave
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select
+
+from affilio.core.enums import (
+    HandoffStatus,
+    StudioArtifactKind,
+    StudioLocalizationStage,
+    StudioLocalizationState,
+    StudioProviderCallStatus,
+)
+from affilio.modules.media.models import MediaAsset
+from affilio.modules.media.probe import FFprobe
+from affilio.modules.studio import edits, localize, providers, service, voice
+from affilio.modules.studio import schemas as s
+from affilio.modules.studio.models import (
+    StudioArtifact,
+    StudioEdit,
+    StudioLocalization,
+    StudioProviderCall,
+)
+from affilio.modules.studio.providers import Phrase, ProviderError, Script, Transcript
+from affilio.modules.studio.providers_local import phrases_from_words
+from affilio.modules.studio.recipes import load_recipe
+from tests.media_helpers import FFPROBE, requires_ffmpeg
+from tests.test_studio_edits import Crash, World, needs_font, restricted  # noqa: F401
+
+pytestmark = [pytest.mark.database, requires_ffmpeg]
+State, Stage = StudioLocalizationState, StudioLocalizationStage
+
+ZH = Transcript(
+    language="zh",
+    phrases=(Phrase(200, 1500, "从十个俯卧撑开始"), Phrase(1900, 3400, "二十个深蹲撑过去")),
+    speech_ms=2800,
+    duration_ms=4000,
+)
+
+
+class FakeTranscriber:
+    name, model = "fake-asr", "v1"
+
+    def __init__(self, transcript: Transcript = ZH, error: ProviderError | None = None) -> None:
+        self.transcript, self.error, self.calls = transcript, error, 0
+
+    def transcribe(self, audio: Path) -> Transcript:
+        self.calls += 1
+        assert audio.is_file()
+        if self.error is not None:
+            raise self.error
+        return self.transcript
+
+
+class FakeWriter:
+    name, model = "fake-llm", "v1"
+
+    def __init__(self, lines=None, *, tokens=(1000, 200), bad: int = 0) -> None:
+        self.lines, self.tokens, self.bad = lines, tokens, bad
+        self.requests: list[providers.ScriptRequest] = []
+
+    def write(self, request: providers.ScriptRequest) -> Script:
+        self.requests.append(request)
+        if len(self.requests) <= self.bad:
+            return Script(lines=("仍然是中文",) * len(request.phrases))
+        if request.shorten:
+            lines = tuple(
+                "Ngắn" if n in request.shorten else old for n, old in enumerate(request.previous, 1)
+            )
+        else:
+            lines = tuple(self.lines or [f"Câu số {n}" for n in range(1, len(request.phrases) + 1)])
+        return Script(
+            lines=lines,
+            omitted=("giá 99 tệ",),
+            screen_text="subtitles",
+            input_tokens=self.tokens[0],
+            output_tokens=self.tokens[1],
+        )
+
+
+class FakeSpeaker:
+    """Speaks at 60 ms a character, so a test decides by its words how long a line is."""
+
+    name, model = "fake-tts", "v1"
+
+    def __init__(self, ms_per_char: int = 60) -> None:
+        self.ms_per_char, self.spoken = ms_per_char, []
+
+    def speak(self, text: str, voice_name: str, target: Path) -> None:
+        self.spoken.append((text, voice_name))
+        frames = int(48_000 * len(text) * self.ms_per_char / 1000)
+        with wave.open(str(target), "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(48_000)
+            handle.writeframes(
+                b"".join(struct.pack("<h", int(9000 * math.sin(i * 0.06))) for i in range(frames))
+            )
+
+
+class Bench:
+    """A world, three stand-in providers, and the steps a worker would take."""
+
+    def __init__(self, world: World, **settings) -> None:
+        self.world = world
+        self.settings = world.settings.model_copy(
+            update={
+                "studio_localization_font": "DejaVu Sans",
+                "studio_auto_localization_enabled": True,
+                **settings,
+            }
+        )
+        self.asr, self.llm, self.tts = FakeTranscriber(), FakeWriter(), FakeSpeaker()
+
+    def ask(self, source=None, **kw) -> StudioLocalization:
+        source = source or self.world.source(**kw)
+        row, _ = localize.request(self.world.session, self.settings, source)
+        self.world.session.commit()
+        return row
+
+    def localizer(self, **kw) -> localize.Localizer:
+        return localize.Localizer(
+            self.settings,
+            self.world.registry,
+            self.world.factory,
+            providers.Providers(self.asr, self.llm, self.tts),
+            worker_id="gpu/1/x",
+            **kw,
+        )
+
+    def claim(self):
+        with self.world.factory() as session:
+            row = localize.claim_next(
+                session,
+                "gpu/1/x",
+                host="gpu",
+                daily_limit=self.settings.studio_localization_daily_limit,
+            )
+            session.commit()
+            return row
+
+    def step(self, **kw) -> StudioLocalization:
+        """Claim and run the localization stages (not the render)."""
+        claimed = self.claim()
+        assert claimed is not None
+        self.localizer(**kw).run(claimed.id)
+        return self.fresh(claimed.id)
+
+    def render(self) -> None:
+        self.world.run()
+        with self.world.factory() as session:
+            localize.sync_edits(session)
+            session.commit()
+
+    def fresh(self, row_id) -> StudioLocalization:
+        self.world.session.expire_all()
+        return self.world.session.get(StudioLocalization, row_id)
+
+    def calls(self, stage: str | None = None) -> list[StudioProviderCall]:
+        stmt = select(StudioProviderCall).order_by(StudioProviderCall.created_at)
+        if stage:
+            stmt = stmt.where(StudioProviderCall.stage == stage)
+        return list(self.world.session.scalars(stmt))
+
+    def count(self, kind: StudioArtifactKind) -> int:
+        return self.world.session.scalar(
+            select(func.count()).select_from(StudioArtifact).where(StudioArtifact.kind == kind)
+        )
+
+
+@pytest.fixture
+def bench(db_session, organization, media_dirs, tmp_path) -> Bench:
+    return Bench(World(db_session, organization, media_dirs, tmp_path))
+
+
+# ------------------------------------------------------------------------------ trigger
+
+
+def test_an_import_asks_only_when_both_switches_are_on(bench: Bench) -> None:
+    world, org = bench.world, bench.world.organization
+    source = world.source()
+    session = world.session
+    assert not localize.on_import(session, bench.settings, source)  # the organization's is off
+    org.auto_localization_enabled = True
+    capped = bench.settings.model_copy(update={"studio_auto_localization_enabled": False})
+    assert not localize.on_import(session, capped, source)  # the server's cap is off
+    assert localize.on_import(session, bench.settings, source)
+    assert not localize.on_import(session, bench.settings, source)  # asked once
+    session.commit()
+    row = session.scalars(select(StudioLocalization)).one()
+    assert (row.state, row.stage, row.policy_version) == (State.WAITING, Stage.QUEUED, 1)
+    # A client's material is never sent anywhere.
+    client = service.create_workspace(
+        session, world.actor, s.WorkspaceCreate(name="C", type="client", source_prefix="c/x")
+    )
+    session.commit()
+    theirs = world.source(workspace=client, seconds=5.0)
+    assert not localize.on_import(session, bench.settings, theirs)
+    assert session.scalar(select(func.count()).select_from(StudioLocalization)) == 1
+
+
+def test_the_import_itself_carries_the_request() -> None:
+    from affilio.modules.studio import imports
+
+    body = Path(imports.__file__).read_text()
+    register = body[body.index("def _register") :]
+    assert register.index("localize.on_import") < register.index("self.session.commit()")
+
+
+# ------------------------------------------------------------------------------ the run
+
+
+@needs_font
+def test_a_source_becomes_a_dubbed_final_awaiting_review(bench: Bench) -> None:
+    row = bench.ask()
+    done = bench.step()
+    assert (done.state, done.stage) == (State.PROCESSING, Stage.REQUESTED), done.error
+    edit = bench.world.session.get(StudioEdit, done.edit_id)
+    assert edit.origin.value == "auto" and edit.request_key == f"loc-{row.id}-dub"
+    recipe = load_recipe(edit.recipe.body)
+    assert recipe.audio.original == "mute" and recipe.audio.voice.mode == "track"
+    assert [c["text"] for c in edit.subtitle_track.body["cues"]] == ["Câu số 1", "Câu số 2"]
+    assert bench.tts.spoken == [("Câu số 1", "Hải Đăng"), ("Câu số 2", "Hải Đăng")]
+    # The writer got the phrases, a character limit for each, and frames; nothing else.
+    asked = bench.llm.requests[0]
+    assert [p.text for p in asked.phrases] == [p.text for p in ZH.phrases]
+    assert all(b >= 6 for b in asked.budgets) and len(asked.frames_jpeg) == 3
+    # Every request is on record, settled, with what it cost.
+    stages = [(c.stage, c.status, c.cost_micro_usd) for c in bench.calls()]
+    ok = StudioProviderCallStatus.SUCCEEDED
+    assert stages == [
+        ("transcribe", ok, 0),
+        ("script", ok, 4000),
+        ("voice", ok, 0),
+        ("voice", ok, 0),
+    ]
+    assert done.cost_micro_usd == 4000
+    assert done.stats["language"] == "zh" and done.stats["lines"] == 2
+    assert any("left out: giá 99 tệ" in n for n in done.notes)
+    assert any("Chinese text on screen" in n for n in done.notes)
+    for kind, n in (("TRANSCRIPT", 1), ("SCRIPT", 1), ("VOICE_LINE", 2), ("VOICE_TRACK", 1)):
+        assert bench.count(StudioArtifactKind[kind]) == n
+    # The render is an ordinary edit; its outcome settles the localization.
+    bench.render()
+    ready = bench.fresh(row.id)
+    assert ready.state == State.READY and ready.finished_at is not None
+    final = bench.world.session.get(MediaAsset, ready.edit.final_asset_id)
+    assert final.handoff_status == HandoffStatus.PENDING_REVIEW and final.audio_codec == "aac"
+    path = bench.world.registry.resolve_variant(final.main_variant())
+    assert FFprobe(FFPROBE).probe(path).width == 1080
+    assert bench.claim() is None  # nothing is left to do, and asking again asks nothing
+    again, created = localize.request(bench.world.session, bench.settings, row.source)
+    assert not created and again.id == row.id
+
+
+def test_nothing_is_asked_twice_after_a_crash(bench: Bench) -> None:
+    row = bench.ask()
+
+    def die(stage) -> None:
+        if stage == Stage.SCRIPTED:
+            raise Crash
+
+    with pytest.raises(Crash):
+        bench.step(after_stage=die)
+    assert bench.fresh(row.id).state == State.PROCESSING
+    with bench.world.factory() as session:
+        assert [r.id for r in localize.release(session, "gpu/1/")] == [row.id]
+        session.commit()
+    done = bench.step()
+    assert done.stage == Stage.REQUESTED and done.attempt == 2
+    assert bench.asr.calls == 1 and len(bench.llm.requests) == 1  # read from their artifacts
+    assert len(bench.calls("transcribe")) == 1 and len(bench.calls("script")) == 1
+    # The same words in the same voice are spoken once, also for another video.
+    before = len(bench.tts.spoken)
+    bench.ask(seconds=5.0)
+    bench.step()
+    assert len(bench.tts.spoken) == before and bench.count(StudioArtifactKind.VOICE_LINE) == 2
+
+
+def test_a_call_that_never_came_back_stays_on_record(bench: Bench) -> None:
+    bench.ask()
+    bench.asr.error = ProviderError("asr_down", "no answer", retry=True)
+    waiting = bench.step()
+    assert (waiting.state, waiting.error_code) == (State.WAITING, "asr_down")
+    assert waiting.next_attempt_at is not None
+    [call] = bench.calls()
+    assert call.status == StudioProviderCallStatus.FAILED and "no answer" in call.error
+    bench.asr.error = ProviderError("asr_refused", "bad file", retry=False)
+    with bench.world.factory() as session:
+        session.get(StudioLocalization, waiting.id).next_attempt_at = None
+        session.commit()
+    failed = bench.step()
+    assert (failed.state, failed.error_code) == (State.FAILED, "asr_refused")
+    again = localize.retry(bench.world.session, failed)
+    assert (again.state, again.attempt) == (State.WAITING, 0)
+
+
+# ------------------------------------------------------------------------------- cases
+
+
+@needs_font
+def test_videos_without_speech_are_reframed_and_shown_to_someone(bench: Bench) -> None:
+    bench.asr.transcript = Transcript(None, (), 0, 4000)
+    row = bench.ask()
+    done = bench.step()
+    assert (done.reason, done.stage) == ("no_speech", Stage.REQUESTED)
+    edit = bench.world.session.get(StudioEdit, done.edit_id)
+    assert edit.recipe.schema_version == 1 and edit.voice_artifact_id is None
+    assert load_recipe(edit.recipe.body).audio.original == "keep"
+    assert not bench.llm.requests and not bench.tts.spoken  # nothing is written or said
+    bench.render()
+    assert bench.fresh(row.id).state == State.NEEDS_ATTENTION
+
+
+def test_vietnamese_speech_and_silent_files_are_left_as_they_are(bench: Bench) -> None:
+    bench.asr.transcript = Transcript("vi", (Phrase(0, 900, "Xin chào"),), 900, 4000)
+    spoken = bench.ask()
+    done = bench.step()
+    assert done.reason == "already_vietnamese" and not bench.llm.requests
+    assert done.reason not in localize.ATTENTION  # a note, not a reason to hold it back
+    silent = bench.ask(audio=False, seconds=5.0)
+    with bench.world.factory() as session:  # past the first one's place in the queue
+        session.get(StudioLocalization, spoken.id).worker_host = "elsewhere"
+        session.commit()
+    done = bench.step()
+    assert done.id == silent.id and done.reason == "no_audio" and bench.asr.calls == 1
+
+
+def test_a_long_line_is_sped_up_then_rewritten_then_given_up(bench: Bench) -> None:
+    # 1.3 s and 1.5 s slots at 60 ms a character: 26 characters need 1.56 s, 1.2 times faster.
+    bench.llm.lines = ["Hai mươi sáu ký tự cho vừa", "Ngắn thôi"]
+    first = bench.ask()
+    done = bench.step()
+    assert done.stats["sped_up"] == 1 and 1.0 < done.stats["fastest"] <= voice.MAX_SPEED
+    assert done.stats["shortened"] == 0 and done.reason is None
+    # 60 characters cannot be said in time even 1.3 times faster: one shorter rewrite.
+    bench.llm.lines = ["x" * 20 + " " + "y" * 39, "Ngắn thôi nhé"]
+    bench.llm.requests.clear()
+    bench.asr.transcript = Transcript(
+        "zh", (Phrase(200, 1500, "一"), Phrase(1600, 3400, "二")), 3000, 5000
+    )
+    second = bench.ask(seconds=5.0)
+    with bench.world.factory() as session:
+        session.get(StudioLocalization, first.id).worker_host = "elsewhere"
+        session.commit()
+    done = bench.step()
+    assert done.id == second.id and done.stats["shortened"] == 1 and done.reason is None
+    assert [r.shorten for r in bench.llm.requests] == [(), (1,)]
+    assert bench.llm.requests[1].budgets[0] < bench.llm.requests[0].budgets[0]
+    assert load_recipe(done.edit.recipe.body).audio.voice.mode == "track"
+
+
+def test_lines_that_never_fit_fall_back_to_subtitles_on_the_original_sound(bench: Bench) -> None:
+    bench.tts.ms_per_char = 900  # every line takes far too long, rewritten or not
+    row = bench.ask()
+    done = bench.step()
+    assert (done.reason, done.stage) == ("voice_fallback", Stage.REQUESTED)
+    edit = done.edit
+    assert edit.recipe.schema_version == 1 and edit.voice_artifact_id is None
+    assert load_recipe(edit.recipe.body).audio.original == "keep"
+    assert len(edit.subtitle_track.body["cues"]) == 2 and edit.request_key == f"loc-{row.id}-subs"
+    assert any("could not be spoken in time" in n for n in done.notes)
+    assert bench.count(StudioArtifactKind.VOICE_TRACK) == 0
+
+
+def test_a_script_that_breaks_the_rules_is_asked_once_more_then_dropped(bench: Bench) -> None:
+    bench.llm.bad = 1  # Chinese left in the first answer
+    done = bench.step() if bench.ask() else None
+    assert done.reason is None and len(bench.llm.requests) == 2
+    bench.llm = FakeWriter(bad=5)
+    other = bench.ask(seconds=5.0)
+    bench.asr.transcript = Transcript("zh", (Phrase(0, 2000, "不同"),), 2000, 5000)
+    with bench.world.factory() as session:
+        session.get(StudioLocalization, done.id).worker_host = "elsewhere"
+        session.commit()
+    dropped = bench.step()
+    assert dropped.id == other.id and dropped.reason == "script_failed"
+    assert len(bench.llm.requests) == 2 and not bench.count(StudioArtifactKind.VOICE_TRACK) > 1
+
+
+def test_limits_hold_before_money_is_spent(bench: Bench) -> None:
+    bench = Bench(bench.world, studio_localization_daily_limit=1)
+    first = bench.ask()
+    second = bench.ask(seconds=5.0)
+    assert bench.claim().id == first.id
+    with bench.world.factory() as session:
+        session.get(StudioLocalization, first.id).worker_host = "elsewhere"
+        session.commit()
+    assert bench.claim() is None  # tomorrow
+    assert localize.waiting_for_tomorrow(bench.world.session, first.organization_id, 1)
+    assert bench.fresh(second.id).state == State.WAITING
+    # One video may cost only so much: past that it is not voiced.
+    costly = Bench(bench.world, studio_localization_max_cost_micro_usd=1000)
+    costly.llm = FakeWriter(tokens=(100_000, 5_000))
+    done = costly.step()
+    assert done.id == second.id and done.reason == "over_budget" and not costly.tts.spoken
+    assert done.cost_micro_usd == 250_000
+
+
+def test_cancel_and_retry(bench: Bench) -> None:
+    row = bench.ask()
+    assert localize.cancel(bench.world.session, row).state == State.CANCELLED
+    bench.world.session.commit()
+    assert bench.claim() is None
+    assert localize.retry(bench.world.session, row).state == State.WAITING
+    bench.world.session.commit()
+
+    def stop(stage) -> None:
+        if stage == Stage.TRANSCRIBED:
+            with bench.world.factory() as session:
+                localize.cancel(session, session.get(StudioLocalization, row.id))
+                session.commit()
+
+    done = bench.step(after_stage=stop)
+    assert done.state == State.CANCELLED and done.edit_id is None and not bench.tts.spoken
+
+
+# ------------------------------------------------------------------------ small pieces
+
+
+def test_recognised_phrases_are_made_safe_to_build_on() -> None:
+    speech = [(1000, 2500), (5000, 6000), (9000, 9800)]
+    raw = [
+        Phrase(0, 2300, "起步早"),  # starts a second before the speech
+        Phrase(4000, 18_000, "丢丢"),  # two characters stretched over 14 s
+        Phrase(5900, 5950, " 快 "),  # overlaps the one before, almost no length
+        Phrase(9000, 9800, "   "),  # nothing
+    ]
+    tidy = providers.tidy_phrases(raw, speech, duration_ms=10_000)
+    assert [(p.start_ms, p.end_ms, p.text) for p in tidy] == [
+        (1000, 2300, "起步早"),
+        (5000, 5900, "丢丢"),
+        (5900, 6100, "快"),
+    ]
+    assert all(a.end_ms <= b.start_ms for a, b in itertools.pairwise(tidy))
+    # A phrase spoken across a short pause keeps both stretches of speech (as measured on a
+    # real source, where snapping to one stretch cut a 9 s sentence down to 1.8 s).
+    across = providers.tidy_phrases(
+        [Phrase(900, 6200, "二十个深蹲撑过去三十个登山跑")], speech, 10_000
+    )
+    assert [(p.start_ms, p.end_ms) for p in across] == [(1000, 6000)]
+    words = [(0, 300, "你"), (300, 600, "好"), (1200, 1500, "再"), (1500, 1800, "见")]
+    assert [p.text for p in phrases_from_words(words)] == ["你好", "再见"]
+    # The recogniser's Chinese "words" are short phrases already: they are not glued together.
+    spoken = [
+        (2090, 3530, "二十个深蹲撑过去"),
+        (3650, 5810, "三十个登山跑冲过去"),
+        (6030, 7910, "四十个开合跳"),
+    ]
+    assert [(p.start_ms, p.text) for p in phrases_from_words(spoken)] == [
+        (2090, "二十个深蹲撑过去"),
+        (3650, "三十个登山跑冲过去"),
+        (6030, "四十个开合跳"),
+    ]
+    assert [p.text for p in phrases_from_words([(0, 200, "hello"), (220, 400, "world")])] == [
+        "hello world"
+    ]
+    assert providers.language_of("二十个深蹲撑过去 ok") == "zh"
+    assert providers.language_of("Bắt đầu từ mười cái chống đẩy") == "vi"
+    assert providers.language_of("hello world") is None and providers.language_of("123 !") is None
+
+
+def test_spoken_lines_become_cues_that_fit_the_screen() -> None:
+    style = load_recipe({"schema_version": 1, "engine": "translate-reel@1"}).subtitles
+    short = localize.subtitle_cues("Xin chào các bạn", 1000, 3000, style)
+    assert short == [{"start_ms": 1000, "end_ms": 3000, "text": "Xin chào các bạn"}]
+    long = "Đây chính là bài tập kim tự tháp của bạn, một vòng thôi là đủ thở dốc rồi đấy nhé"
+    cues = localize.subtitle_cues(long, 0, 6000, style)
+    assert len(cues) == 2 and " ".join(c["text"] for c in cues) == long
+    assert cues[0]["start_ms"] == 0 and cues[-1]["end_ms"] == 6000
+    assert cues[0]["end_ms"] == cues[1]["start_ms"]
+    track = localize.subtitle_track([long, "Hết"], [(0, 6000), (5000, 7000)], style, 6500)
+    assert [c.start_ms for c in track.cues][-1] >= 6000 and track.cues[-1].end_ms == 6500
+    from affilio.modules.studio import subtitles
+
+    assert subtitles.layout_problems(track, style) == []
+
+
+def test_the_script_is_checked_like_anyones() -> None:
+    ask = providers.ScriptRequest(phrases=ZH.phrases, budgets=(20, 20))
+    assert providers.check_script(Script(lines=("Một", "Hai")), ask) == []
+    assert "1 lines for 2" in providers.check_script(Script(lines=("Một",)), ask)[0]
+    problems = providers.check_script(Script(lines=(" ", "含有中文")), ask)
+    assert "line 1 is empty" in problems and "line 2 still has Chinese in it" in problems
+    assert providers.budget_for(Phrase(0, 1000, "x"), 1000, 1.3) == 22
+    content = providers.script_user_content(ask)
+    assert content[-1]["type"] == "text" and '"max_characters": 20' in content[-1]["text"]
+    assert providers.script_schema(2)["properties"]["lines"]["maxItems"] == 2
+    with pytest.raises(ProviderError):
+        providers.parse_script("not json")
+    assert edits.wants_voice(
+        load_recipe(
+            {
+                "schema_version": 2,
+                "engine": "translate-reel@2",
+                "audio": {"voice": {"mode": "track"}},
+            }
+        )
+    )
+
+
+# ------------------------------------------------------------ the PC's own account
+
+
+def test_the_restricted_account_can_localize_and_nothing_more(bench: Bench, restricted) -> None:  # noqa: F811
+    from sqlalchemy import text
+    from sqlalchemy.exc import ProgrammingError
+    from sqlalchemy.orm import sessionmaker
+
+    row = bench.ask()
+    bench.world.factory = sessionmaker(bind=restricted, autoflush=False, expire_on_commit=False)
+    done = bench.step()
+    assert (done.stage, done.error) == (Stage.REQUESTED, None)
+    assert done.edit_id is not None and bench.count(StudioArtifactKind.VOICE_TRACK) == 1
+    with bench.world.factory() as session:  # and it may settle what its renders finished
+        assert localize.sync_edits(session) == 0
+        session.commit()
+
+    def denied(sql: str) -> None:
+        with restricted.connect() as connection, pytest.raises(ProgrammingError) as caught:
+            connection.execute(text(sql))
+        assert "permission denied" in str(caught.value)
+
+    denied("SELECT 1 FROM organizations")
+    denied("UPDATE organizations SET auto_localization_enabled = true")
+    denied("INSERT INTO studio_localizations DEFAULT VALUES")
+    denied("UPDATE studio_localizations SET source_asset_id = source_asset_id")
+    denied("UPDATE studio_localizations SET cancel_requested = false")
+    denied("DELETE FROM studio_provider_calls")
+    denied("UPDATE studio_edits SET final_asset_id = NULL")
+    denied("DELETE FROM studio_edits")
+    assert row.id == done.id
+
+
+# ---------------------------------------------------------------------------------- API
+
+
+def test_api_shows_states_and_admins_ask_for_existing_sources(
+    bench: Bench, monkeypatch, media_dirs
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from affilio.app import create_app
+    from affilio.core.config import get_settings
+    from affilio.core.enums import MembershipRole
+    from affilio.db.session import dispose_engine
+    from tests.auth_helpers import sign_in
+    from tests.engine_helpers import engine_env
+
+    world = bench.world
+    source = world.source()
+    engine_env(monkeypatch, media_dirs, world.organization)
+    monkeypatch.setenv("MEDIA_SOURCES_PATH", str(world.sources))
+    monkeypatch.setenv("MEDIA_STUDIO_PATH", str(world.studio))
+    monkeypatch.setenv("STUDIO_AUTO_LOCALIZATION_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        with TestClient(create_app(), raise_server_exceptions=False) as api:
+            sign_in(api, world.session, world.organization, role=MembershipRole.ADMIN)
+            switches = api.get("/api/v1/autopilot/switches").json()
+            assert switches["auto_localization"] is False and switches["auto_localization_allowed"]
+            on = api.put("/api/v1/autopilot/switches", json={"auto_localization": True})
+            assert on.status_code == 200 and on.json()["auto_localization"] is True
+            base = "/api/v1/studio/localizations"
+            listed = api.get(base, params={"workspace_id": str(world.shop.id)})
+            assert listed.json() == []  # the switch alone starts nothing for old sources
+            made = api.post(base, json={"source_ids": [str(source.id)]})
+            assert made.status_code == 200, made.text
+            [row] = made.json()
+            assert (row["state"], row["stage"], row["final_asset_id"]) == (
+                "waiting",
+                "queued",
+                None,
+            )
+            assert (
+                api.post(base, json={"source_ids": [str(source.id)]}).json()[0]["id"] == row["id"]
+            )
+            one = api.get(f"{base}/{row['id']}").json()
+            assert one["calls"] == [] and one["cost_micro_usd"] == 0
+            assert api.post(f"{base}/{row['id']}/cancel").json()["state"] == "cancelled"
+            assert api.post(f"{base}/{row['id']}/retry").json()["state"] == "waiting"
+            attention = api.get(
+                base, params={"workspace_id": str(world.shop.id), "attention_only": True}
+            )
+            assert attention.json() == []
+            assert api.post(base, json={"source_ids": []}).status_code == 422
+    finally:
+        dispose_engine()
+        get_settings.cache_clear()
+
+
+# ------------------------------------------------- the script, written on the server
+
+
+def test_another_machine_asks_the_server_for_its_script(
+    bench: Bench, monkeypatch, media_dirs
+) -> None:
+    from fastapi.testclient import TestClient
+    from pydantic import SecretStr
+
+    from affilio.app import create_app
+    from affilio.core.config import get_settings
+    from affilio.db.session import dispose_engine
+    from affilio.modules.identity import service as identity_service
+    from affilio.modules.studio import router as studio_router
+    from tests.engine_helpers import engine_env
+
+    world = bench.world
+    row = bench.ask()
+    engine_env(monkeypatch, media_dirs, world.organization)
+    get_settings.cache_clear()
+    _, secret = identity_service.create_api_key(
+        world.session, world.organization, name="pc", scopes=["studio:register"], created_by=None
+    )
+    world.session.commit()
+    server_writer = FakeWriter()  # stands in for Claude, on the server
+    app = create_app()
+    app.dependency_overrides[studio_router.get_script_writer] = lambda: server_writer
+    try:
+        with TestClient(app, raise_server_exceptions=False) as server:
+            pc = bench.settings.model_copy(
+                update={"studio_api_url": "http://affilio", "studio_api_key": SecretStr(secret)}
+            )
+            bench.llm = providers.ApiScriptWriter(
+                pc, lambda url, **kw: server.post(url.removeprefix("http://affilio"), **kw)
+            )
+            done = bench.step()
+            assert (done.stage, done.error) == (Stage.REQUESTED, None)
+            # The server's writer got the same request the worker built, frames included.
+            [asked] = server_writer.requests
+            assert [p.text for p in asked.phrases] == [p.text for p in ZH.phrases]
+            assert len(asked.frames_jpeg) == 3 and asked.frames_jpeg[0][:2] == b"\xff\xd8"
+            assert done.cost_micro_usd == 4000  # tokens came back and were costed by the worker
+            [call] = bench.calls("script")
+            assert (call.provider, call.status.value) == ("affilio-api", "succeeded")
+            # The key writes scripts only for a localization its worker is running now.
+            url = f"/api/v1/studio/localizations/{row.id}/script"
+            body = {
+                "worker_id": "gpu/1/x",
+                "attempt": 1,
+                "phrases": [[0, 900, "你好"]],
+                "budgets": [20],
+            }
+            headers = {"Authorization": f"Bearer {secret}"}
+            late = server.post(url, json=body, headers=headers)  # its render was asked for
+            assert (
+                late.status_code == 409
+                and late.json()["error"]["details"]["code"] == "not_your_localization"
+            )
+            assert server.post(url, json=body).status_code == 401
+            other = bench.ask(seconds=5.0)
+            url2 = f"/api/v1/studio/localizations/{other.id}/script"
+            assert server.post(url2, json=body, headers=headers).status_code == 409  # not claimed
+            claimed = bench.claim()
+            assert claimed.id == other.id
+            stolen = {**body, "worker_id": "someone/1/else"}
+            assert server.post(url2, json=stolen, headers=headers).status_code == 409
+            assert (
+                server.post(url2, json={**body, "budgets": [20, 20]}, headers=headers).status_code
+                == 409
+            )
+            assert server.post(url2, json={**body, "extra": 1}, headers=headers).status_code == 422
+            fine = server.post(url2, json=body, headers=headers)
+            assert fine.status_code == 200 and fine.json()["lines"] == ["Câu số 1"]
+            assert len(server_writer.requests) == 2  # the refusals never reached the writer
+            # A provider's failure comes back as one, with whether to try again.
+            server_writer.write = lambda _r: (_ for _ in ()).throw(
+                ProviderError("script_failed", "down", retry=True)
+            )
+            down = server.post(url2, json=body, headers=headers)
+            assert down.status_code == 409 and down.json()["error"]["details"]["retry"] is True
+            with pytest.raises(ProviderError) as caught:
+                bench.llm.write(
+                    providers.ScriptRequest(ZH.phrases, (20, 20), job=(str(other.id), "gpu/1/x", 1))
+                )
+            assert caught.value.retry and caught.value.code == "script_failed"
+            unreachable = providers.ApiScriptWriter(
+                pc, lambda *_a, **_k: (_ for _ in ()).throw(OSError("x"))
+            )
+            with pytest.raises(ProviderError) as caught:
+                unreachable.write(providers.ScriptRequest(ZH.phrases, (20, 20), job=("x", "w", 1)))
+            assert caught.value.code == "script_unavailable" and caught.value.retry
+    finally:
+        dispose_engine()
+        get_settings.cache_clear()
+    # Which process needs what: a worker elsewhere needs no Anthropic key of its own.
+    assert providers.configured(
+        pc.model_copy(
+            update={"studio_transcriber": "whisper-local", "studio_speaker": "vieneu-local"}
+        )
+    )
+    assert not providers.configured(bench.settings)

@@ -100,6 +100,21 @@ def _filter_path(path: Path, what: str) -> str:
     return text
 
 
+def _audio_map(original: bool, voiced: bool, gain_db: float) -> list[str]:
+    """Which sound the output gets: the source's, the voice track's, both mixed, or none."""
+    if original and voiced:
+        graph = (
+            f"[1:a:0]volume={gain_db:.1f}dB[v];"
+            "[0:a:0][v]amix=inputs=2:duration=first:normalize=0[a]"
+        )
+        return ["-filter_complex", graph, "-map", "[a]"]
+    if voiced:
+        return ["-map", "1:a:0"]
+    if original:
+        return ["-map", "0:a:0"]
+    return ["-an"]
+
+
 def video_filter(
     recipe: Recipe,
     source: SourceInfo,
@@ -148,6 +163,7 @@ def plan(
     subtitles_path: Path | None = None,
     track: SubtitleTrack | None = None,
     fonts_dir: Path | None = None,
+    voice_path: Path | None = None,
     preview: bool = False,
 ) -> RenderPlan:
     """The exact command for this recipe and source. Raises `RenderError` when it cannot be."""
@@ -164,7 +180,12 @@ def plan(
     with_subtitles = recipe.subtitles.enabled and subtitles_path is not None
     if with_subtitles and track is not None and track.cues and track.cues[-1].start_ms >= duration:
         raise RenderError("cue_after_end", "a subtitle starts after the video ends")
-    audio = source.audio and recipe.audio.original == "keep"
+    original = source.audio and recipe.audio.original == "keep"
+    voice = getattr(recipe.audio, "voice", None)
+    voiced = voice is not None and voice.mode == "track"
+    if voiced and voice_path is None:
+        raise RenderError("voice_missing", "the recipe needs a voice track and none was given")
+    audio = original or voiced
     vf = video_filter(
         recipe,
         source,
@@ -189,9 +210,10 @@ def plan(
         _seconds(duration),
         "-i",
         _path(source_path, "source"),
+        *(["-i", _path(voice_path, "voice")] if voiced and voice_path is not None else []),
         "-map",
         "0:v:0",
-        *(["-map", "0:a:0"] if audio else ["-an"]),
+        *_audio_map(original, voiced, voice.gain_db if voiced else 0.0),
         "-sn",
         "-dn",
         "-vf",
@@ -222,11 +244,20 @@ def plan(
         threads,
     ]
     if audio:
+        filters = []
+        if voiced and not original:
+            if voice.gain_db:
+                filters.append(f"volume={voice.gain_db:.1f}dB")
+            filters.append("apad")  # the voice track may end before the picture does
         if recipe.audio.loudness_lufs is not None:
             target = f"{recipe.audio.loudness_lufs:.1f}"
-            args += ["-af", f"loudnorm=I={target}:TP={TRUE_PEAK_DB}:LRA={LOUDNESS_RANGE}"]
+            filters.append(f"loudnorm=I={target}:TP={TRUE_PEAK_DB}:LRA={LOUDNESS_RANGE}")
+        if filters:
+            args += ["-af", ",".join(filters)]
         args += ["-c:a", "aac", "-b:a", f"{profile.audio_bitrate_kbps}k", "-ar", "48000"]
         args += ["-ac", "2"]
+    if voiced:
+        args += ["-t", _seconds(duration)]  # padded or mixed sound ends with the picture
     # bitexact: no encoder version or date in the file, so equal inputs give equal bytes with
     # one ffmpeg build. The source's own tags are left as ffmpeg carries them.
     args += ["-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact"]

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from affilio.modules.media.probe import FFprobe, ProbeResult
-from affilio.modules.studio import recipes, render, subtitles
+from affilio.modules.studio import recipes, render, subtitles, voice
 from affilio.modules.studio.recipes import RecipeError, load_recipe, load_track, recipe_id
 from tests.media_helpers import FFMPEG, FFPROBE, build_settings, make_dirs, requires_ffmpeg
 
@@ -86,7 +86,9 @@ def test_a_recipe_cannot_be_changed_after_loading() -> None:
 @pytest.mark.parametrize(
     ("data", "code"),
     [
-        ({**BASE, "schema_version": 2}, "unsupported_version"),
+        ({**BASE, "schema_version": 3}, "unsupported_version"),
+        ({**BASE, "schema_version": 2}, "unsupported_engine"),  # version 2 has its own engine
+        ({"schema_version": 1, "engine": "translate-reel@2"}, "unsupported_engine"),
         ({**BASE, "schema_version": 0}, "unsupported_version"),
         ({**BASE, "schema_version": True}, "recipe_invalid"),
         ({**BASE, "schema_version": "1"}, "recipe_invalid"),
@@ -491,3 +493,232 @@ def test_a_real_render_shows_the_text_inside_the_safe_area(settings, tmp_path: P
     # The same plan again gives the same bytes (one ffmpeg build, same thread count).
     again = _render(settings, tmp_path, rec, "again", cues)
     assert again.read_bytes() == titled.read_bytes()
+
+
+# ------------------------------------------------------------- version 2: a voice track (S1.2)
+
+V2 = {"schema_version": 2, "engine": "translate-reel@2"}
+VOICE = Path("/media/studio/ab/voice.wav")
+
+
+def test_version_2_adds_a_voice_and_leaves_version_1_alone() -> None:
+    dub = load_recipe({**V2, "audio": {"original": "mute", "voice": {"mode": "track"}}})
+    golden("recipe_v2_dub.json", recipes.canonical_json(dub) + "\n")
+    assert isinstance(dub, recipes.RecipeV2) and dub.audio.voice.mode == "track"
+    # A stored version 1 recipe keeps its name and its meaning.
+    old = recipe()
+    assert type(old) is recipes.Recipe and not hasattr(old.audio, "voice")
+    assert recipe_id(old) != recipe_id(load_recipe(V2))
+    assert load_recipe(recipes.canonical_json(dub)) == dub
+    for bad in (
+        {**BASE, "audio": {"voice": {"mode": "track"}}},  # a voice in a version 1 recipe
+        {**V2, "audio": {"voice": {"mode": "clone"}}},
+        {**V2, "audio": {"voice": {"mode": "track", "gain_db": 30}}},
+        {**V2, "audio": {"voice": {"mode": "track", "ref_audio": "/x.wav"}}},
+    ):
+        with pytest.raises(RecipeError):
+            load_recipe(bad)
+
+
+def test_render_with_a_voice_instead_of_the_original_sound(settings) -> None:
+    dub = load_recipe({**V2, "audio": {"original": "mute", "voice": {"mode": "track"}}})
+    made = plan(settings, dub, voice_path=VOICE)
+    golden("render_v2_voice_only.json", args_text(made))
+    assert made.audio and "1:a:0" in made.args and "0:a:0" not in made.args
+    silent = render.SourceInfo(1920, 1080, 30_000, audio=False)
+    assert (
+        plan(settings, dub, silent, voice_path=VOICE).args == made.args
+    )  # the source's sound is not needed
+    with pytest.raises(render.RenderError) as caught:
+        plan(settings, dub)
+    assert caught.value.code == "voice_missing"
+    with pytest.raises(render.RenderError):
+        plan(settings, dub, voice_path=Path("voice.wav"))
+
+
+def test_render_with_a_voice_over_the_original_sound(settings) -> None:
+    over = load_recipe({**V2, "audio": {"voice": {"mode": "track", "gain_db": 3}}})
+    golden("render_v2_voice_over.json", args_text(plan(settings, over, voice_path=VOICE)))
+    none = load_recipe(V2)  # version 2 without a voice renders as version 1 does
+    assert plan(settings, none).args == plan(settings, recipe()).args
+
+
+def test_lines_are_sped_up_within_the_bound_and_never_cut() -> None:
+    slots = [
+        voice.Slot(0, 1200),
+        voice.Slot(1500, 3000),
+        voice.Slot(3100, 4000),
+        voice.Slot(9000, 9500),
+    ]
+    placed = voice.fit(slots, [1000, 1800, 1500, 2000], total_ms=10_000)
+    first, second, third, last = placed
+    assert (first.speed, first.length_ms, first.fits, first.borrowed_ms) == (1.0, 1000, True, 0)
+    # 1.8 s in a 1.5 s slot: sped up 1.2 times and exactly in place.
+    assert (second.speed, second.length_ms, second.fits) == (1.2, 1500, True)
+    # 1.5 s in 0.9 s: the bound, then the silence after it (5.9 s until the next line).
+    assert (third.speed, third.length_ms, third.fits) == (1.3, 1154, True)
+    assert third.borrowed_ms == 254
+    # 2 s in 0.5 s with one second left of the video: it does not fit and says so.
+    assert (last.speed, last.fits) == (1.3, False) and voice.overruns(placed) == [4]
+    assert max(item.speed for item in placed) <= voice.MAX_SPEED == 1.3
+    assert voice.fit(slots, [1000, 1800, 1500, 2000], total_ms=10_000) == placed
+    # A line may not run into the next one, even by using the gap.
+    tight = voice.fit([voice.Slot(0, 1000), voice.Slot(1100, 2000)], [1500, 500], total_ms=3000)
+    assert not tight[0].fits and tight[1].fits
+    with pytest.raises(ValueError):
+        voice.fit(slots, [1000], total_ms=10_000)
+    with pytest.raises(ValueError):
+        voice.fit([voice.Slot(5, 5)], [100], total_ms=1000)
+
+
+def test_voice_track_command(settings) -> None:
+    slots = [voice.Slot(300, 1800), voice.Slot(2000, 3000)]
+    placed = voice.fit(slots, [1400, 1250], total_ms=5000)
+    clips = [Path("/scratch/e/line-1.wav"), Path("/scratch/e/line-2.wav")]
+    made = voice.mix_args(settings, clips, placed, 5000, Path("/scratch/e/voice.wav"))
+    golden("voice_mix.json", json.dumps(made[1:], indent=2) + "\n")
+    empty = voice.mix_args(settings, [], [], 5000, Path("/scratch/e/voice.wav"))
+    assert "anullsrc=r=48000:cl=mono" in empty and "-filter_complex" not in empty
+    for clips_, target in (
+        (clips[:1], Path("/scratch/e/voice.wav")),
+        (clips, Path("/scratch/e/voice.mp3")),
+    ):
+        with pytest.raises(render.RenderError):
+            voice.mix_args(settings, clips_, placed, 5000, target)
+    with pytest.raises(render.RenderError):
+        voice.mix_args(
+            settings, [Path("line.wav"), clips[1]], placed, 5000, Path("/scratch/e/v.wav")
+        )
+
+
+def _tone(path: Path, seconds: float, hz: int) -> Path:
+    subprocess.run(  # noqa: S603
+        [
+            FFMPEG,
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={hz}:duration={seconds}",
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def _loud(path: Path, start: float, length: float) -> float:
+    """Mean level in dB of a stretch of a file's sound."""
+    out = subprocess.run(  # noqa: S603
+        [
+            FFMPEG,
+            "-nostdin",
+            "-hide_banner",
+            "-ss",
+            str(start),
+            "-t",
+            str(length),
+            "-i",
+            str(path),
+            "-vn",
+            "-af",
+            "volumedetect",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    ).stderr.decode()
+    return float(out.split("mean_volume:")[1].split("dB")[0])
+
+
+@requires_ffmpeg
+def test_a_real_voice_track_puts_each_line_where_it_belongs(settings, tmp_path: Path) -> None:
+    settings = settings.model_copy(update={"media_ffmpeg_path": FFMPEG})
+    clips = [_tone(tmp_path / "a.wav", 1.0, 440), _tone(tmp_path / "b.wav", 2.6, 880)]
+    slots = [voice.Slot(500, 1500), voice.Slot(3000, 5000)]
+    placed = voice.fit(slots, [1000, 2600], total_ms=6000)
+    assert placed[1].speed == 1.3 and placed[1].length_ms == 2000
+    track = tmp_path / "voice.wav"
+    subprocess.run(voice.mix_args(settings, clips, placed, 6000, track), check=True)  # noqa: S603
+    facts = (
+        subprocess.run(  # noqa: S603
+            [
+                FFPROBE,
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_name,sample_rate,channels:format=duration",
+                "-of",
+                "csv=p=0",
+                str(track),
+            ],
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode()
+        .split()
+    )
+    assert facts[0] == "pcm_s16le,48000,1" and abs(float(facts[1]) - 6.0) < 0.02
+    assert _loud(track, 0.6, 0.8) > -30 and _loud(track, 3.1, 1.8) > -30  # the two lines
+    assert (
+        _loud(track, 1.7, 1.1) < -70 and _loud(track, 5.2, 0.7) < -70
+    )  # silence between and after
+    again = tmp_path / "again.wav"
+    subprocess.run(voice.mix_args(settings, clips, placed, 6000, again), check=True)  # noqa: S603
+    assert again.read_bytes() == track.read_bytes()
+    # Rendered with the voice instead of the source's own sound.
+    source = tmp_path / "black.mp4"
+    subprocess.run(  # noqa: S603
+        [
+            FFMPEG,
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=640x360:r=30:d=6",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=200:duration=6",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(source),
+        ],
+        check=True,
+    )
+    dub = load_recipe(
+        {**V2, "audio": {"original": "mute", "voice": {"mode": "track"}, "loudness_lufs": None}}
+    )
+    target = tmp_path / "dub.mp4"
+    made = render.plan(
+        dub,
+        render.SourceInfo.from_probe(FFprobe(FFPROBE).probe(source)),
+        settings=settings,
+        source_path=source,
+        target_path=target,
+        voice_path=track,
+        preview=True,
+    )
+    subprocess.run(list(made.args), check=True, stdin=subprocess.DEVNULL)  # noqa: S603
+    out = FFprobe(FFPROBE).probe(target)
+    assert out.audio_codec == "aac" and abs(out.duration_seconds - 6.0) < 0.1
+    assert (
+        _loud(target, 0.6, 0.8) > -30 and _loud(target, 1.8, 1.0) < -60
+    )  # the 200 Hz tone is gone

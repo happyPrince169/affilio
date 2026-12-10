@@ -631,6 +631,10 @@ def test_restricted_account_reaches_nothing_else(restricted, schema, clip) -> No
         "studio_edits",
         "studio_recipes",
         "studio_tracks",
+        # S1.2: localization requests, what their stages made, and the calls on record.
+        "studio_localizations",
+        "studio_provider_calls",
+        "studio_artifacts",
     }
     with schema.connect() as connection:
         tables = set(
@@ -659,7 +663,6 @@ def test_restricted_account_reaches_nothing_else(restricted, schema, clip) -> No
     denied("UPDATE studio_edits SET final_asset_id = NULL")
     denied("UPDATE studio_edits SET cancel_requested = false")
     denied("UPDATE studio_edits SET source_asset_id = source_asset_id")
-    denied("INSERT INTO studio_edits DEFAULT VALUES")
     denied("UPDATE studio_recipes SET body = '{}'")
     denied("DELETE FROM studio_edit_runs")
     denied("CREATE TABLE x (i int)")

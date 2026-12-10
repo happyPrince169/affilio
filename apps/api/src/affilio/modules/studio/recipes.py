@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 SCHEMA_VERSION = 1
 ENGINE = "translate-reel@1"
+ENGINE_V2 = "translate-reel@2"
 MAX_RECIPE_BYTES = 16 * 1024
 MAX_TRACK_BYTES = 512 * 1024
 MAX_CUES = 2000
@@ -203,6 +204,36 @@ class Recipe(BaseModel):
         return self
 
 
+class Voice(BaseModel):
+    """A voice track made for this edit (S1.2). `track`: the render needs one and uses it."""
+
+    model_config = _Frozen
+
+    mode: Literal["none", "track"] = "none"
+    gain_db: Annotated[float, Field(ge=-12.0, le=6.0)] = 0.0
+
+
+class AudioV2(Audio):
+    voice: Voice = Voice()
+
+
+class RecipeV2(Recipe):
+    """Schema version 2: version 1 plus a voice track. With `original: mute` the voice is the
+    only sound; with `keep` it is mixed over the original."""
+
+    schema_version: Literal[2]  # type: ignore[assignment]
+    engine: Literal["translate-reel@2"]  # type: ignore[assignment]
+    audio: AudioV2 = AudioV2()
+
+
+# Every version that can be loaded. A stored recipe keeps the version it was written in: it
+# is never rewritten, and its `recipe_id` never changes.
+VERSIONS: dict[int, tuple[str, type[Recipe]]] = {
+    1: (ENGINE, Recipe),
+    2: (ENGINE_V2, RecipeV2),
+}
+
+
 # An average Latin glyph with Vietnamese marks is near half an em wide; 0.56 leaves headroom
 # for bold. A real measurement needs the font file and belongs to the render check (S1.1).
 EM_WIDTH = 0.56
@@ -263,8 +294,8 @@ def load_recipe(data: Any) -> Recipe:
     """Validate a recipe given as JSON text or a decoded object. Raises `RecipeError`.
 
     The version and engine are looked at first, so an unknown one is named as such instead of
-    being reported as a list of unexpected fields. There is no upgrade path yet: a later schema
-    version adds an explicit, tested migration here and leaves stored recipes as they are.
+    being reported as a list of unexpected fields. Each version is loaded by its own model;
+    stored recipes are never upgraded.
     """
     data = _parse(data, MAX_RECIPE_BYTES, "recipe")
     if not isinstance(data, dict):
@@ -272,14 +303,15 @@ def load_recipe(data: Any) -> Recipe:
     version = data.get("schema_version")
     if not isinstance(version, int) or isinstance(version, bool):
         raise RecipeError("recipe_invalid", "schema_version: an integer is required")
-    if version != SCHEMA_VERSION:
+    if version not in VERSIONS:
         raise RecipeError(
             "unsupported_version", f"recipe schema version {version} is not supported"
         )
-    if data.get("engine") != ENGINE:
+    engine, model = VERSIONS[version]
+    if data.get("engine") != engine:
         raise RecipeError("unsupported_engine", "the recipe names an engine that does not exist")
     try:
-        return Recipe.model_validate_json(_strict_json(data), strict=True)
+        return model.model_validate_json(_strict_json(data), strict=True)
     except ValidationError as exc:
         problems = _problems(exc)
         raise RecipeError("recipe_invalid", "; ".join(problems), problems) from None

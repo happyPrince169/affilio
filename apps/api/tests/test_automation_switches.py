@@ -57,6 +57,8 @@ def test_everything_starts_off_and_shows_the_server_caps(api):
         "plan_horizon_days": 3,
         "ai_captions": False,
         "ai_captions_available": False,  # no ANTHROPIC_API_KEY in tests
+        "auto_localization": False,  # S1.2: off, and capped off, until someone turns both on
+        "auto_localization_allowed": False,
     }
 
 

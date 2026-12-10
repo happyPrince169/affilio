@@ -125,6 +125,26 @@ class Settings(BaseSettings):
     # `studio:register` scope. Both empty on the server.
     studio_api_url: str = ""
     studio_api_key: SecretStr | None = None
+    # Localization (S1.2, ADR 0021). The cap: nothing is localized by itself unless this is on
+    # AND the organization's switch is on.
+    studio_auto_localization_enabled: bool = False
+    # Which worker does the work, and with what. Empty = this process localizes nothing.
+    studio_transcriber: Literal["", "whisper-local"] = ""
+    studio_speaker: Literal["", "vieneu-local"] = ""
+    studio_whisper_model: str = "openai/whisper-large-v3"
+    studio_voice: str = "Hải Đăng"  # a preset voice of the speaker; never a cloned one
+    studio_script_model: str = "claude-sonnet-5-5"
+    # List price of the script model, micro-USD per token, to record what a script cost.
+    studio_script_input_micro_usd_per_token: float = Field(default=2.0, ge=0)
+    studio_script_output_micro_usd_per_token: float = Field(default=10.0, ge=0)
+    # Limits: sources started per organization and day; the most one video may cost.
+    studio_localization_daily_limit: int = Field(default=50, ge=0, le=10_000)
+    studio_localization_max_cost_micro_usd: int = Field(default=200_000, ge=0)
+    studio_localization_max_attempts: int = Field(default=3, ge=1, le=10)
+    # Subtitle font of localized videos; must be one the render worker has (STUDIO_FONTS_PATH).
+    studio_localization_font: Literal["Be Vietnam Pro", "Noto Sans", "DejaVu Sans"] = (
+        "Be Vietnam Pro"
+    )
     studio_edit_max_attempts: int = Field(default=3, ge=1, le=10)
     studio_edit_timeout_factor: float = 30.0  # wall-clock budget: factor x output duration
     studio_edit_timeout_min_seconds: int = 300

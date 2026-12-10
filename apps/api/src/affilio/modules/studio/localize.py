@@ -1,0 +1,1162 @@
+"""Automatic Vietnamese localization of a Reup source (S1.2, ADR 0021).
+
+A source whose import completed gets one request. A worker that has the providers takes it:
+what was said, the Vietnamese lines, each line spoken, the lines laid on the video's timeline,
+then an ordinary edit (S1.1) that renders and hands over a final awaiting review. Nothing here
+approves or publishes.
+
+Every result that costs something to make is an artifact named by what it was made from; a
+stage that finds its artifact does not ask again. Each request to a provider is written down
+before it is made.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import shutil
+import subprocess
+import time
+import uuid
+import wave
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import structlog
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import Session, aliased, selectinload
+
+from affilio.core.config import Settings
+from affilio.core.enums import (
+    MediaAssetKind,
+    MediaVariantKind,
+    StudioArtifactKind,
+    StudioEditOrigin,
+    StudioEditStatus,
+    StudioLocalizationStage,
+    StudioLocalizationState,
+    StudioMediaType,
+    StudioProviderCallStatus,
+    WorkspaceType,
+)
+from affilio.core.redaction import Redactor
+from affilio.modules.identity.models import Organization, Workspace
+from affilio.modules.media.errors import InvalidMediaPathError, MediaRootNotConfiguredError
+from affilio.modules.media.models import MediaAsset, MediaFileVariant
+from affilio.modules.media.probe import FFprobe, ProbeError
+from affilio.modules.media.roots import MediaRootRegistry
+from affilio.modules.media.service import scan_retry_backoff
+from affilio.modules.studio import edits, storage, subtitles, voice
+from affilio.modules.studio import providers as p
+from affilio.modules.studio.models import (
+    StudioArtifact,
+    StudioAsset,
+    StudioEdit,
+    StudioLocalization,
+    StudioProviderCall,
+)
+from affilio.modules.studio.providers_local import extract_audio
+from affilio.modules.studio.recipes import (
+    RecipeError,
+    SubtitleTrack,
+    load_recipe,
+    load_track,
+)
+from affilio.modules.studio.video import FfmpegError
+from affilio.modules.studio.workers import db_now
+
+log = structlog.get_logger("affilio.studio.localize")
+
+POLICY_VERSION = 1  # what "a localization" means; a new policy makes new requests possible
+STAGES = list(StudioLocalizationStage)
+_CLAIM_LOCK = 0x5D12
+# Reasons a finished localization still wants a person's eye before anything else.
+ATTENTION = frozenset(
+    {"no_speech", "no_audio", "voice_fallback", "script_failed", "over_budget", "speech_unclear"}
+)
+FRAMES = 3
+State, Stage = StudioLocalizationState, StudioLocalizationStage
+
+
+class LocalizeError(Exception):
+    def __init__(self, code: str, message: str, *, retry: bool) -> None:
+        super().__init__(message)
+        self.code, self.message, self.retry = code, message, retry
+
+
+class LocalizeAborted(Exception):  # noqa: N818 - control flow
+    """Recovered or claimed by another worker."""
+
+
+class LocalizeCancelled(Exception):  # noqa: N818 - control flow
+    pass
+
+
+# ------------------------------------------------------------------------------ request
+
+
+def is_on(settings: Settings, organization: Organization | None) -> bool:
+    """The server's cap and the organization's own switch (ADR 0015, ADR 0021)."""
+    return bool(
+        settings.studio_auto_localization_enabled
+        and organization is not None
+        and organization.auto_localization_enabled
+    )
+
+
+def eligible(session: Session, source: StudioAsset) -> bool:
+    """A Reup video of an internal workspace. A client's material is never sent anywhere."""
+    media = source.media_asset
+    if source.media_type != StudioMediaType.VIDEO or media.asset_kind != MediaAssetKind.SOURCE:
+        return False
+    if not source.source_platform:
+        return False
+    kind = session.scalar(select(Workspace.type).where(Workspace.id == source.workspace_id))
+    return kind == WorkspaceType.INTERNAL
+
+
+def request(
+    session: Session, settings: Settings, source: StudioAsset
+) -> tuple[StudioLocalization, bool]:
+    """Ask for this source's Vietnamese version. One per source and policy, whoever asks and
+    however often. Flushes, never commits."""
+    where = (
+        StudioLocalization.source_asset_id == source.id,
+        StudioLocalization.policy_version == POLICY_VERSION,
+    )
+    existing = session.scalar(select(StudioLocalization).where(*where))
+    if existing is not None:
+        return existing, False
+    now = db_now(session)
+    try:
+        with session.begin_nested():
+            row = StudioLocalization(
+                organization_id=source.organization_id,
+                workspace_id=source.workspace_id,
+                source_asset_id=source.id,
+                policy_version=POLICY_VERSION,
+                max_attempts=settings.studio_localization_max_attempts,
+                queued_at=now,
+                next_attempt_at=now,
+            )
+            session.add(row)
+            session.flush()
+        return row, True
+    except IntegrityError:
+        return session.scalars(select(StudioLocalization).where(*where)).one(), False
+
+
+def on_import(session: Session, settings: Settings, source: StudioAsset) -> bool:
+    """Called in the transaction that completes an import. Costs one small query when the
+    switch is off, and never fails the import."""
+    organization = session.get(Organization, source.organization_id)
+    if not is_on(settings, organization) or not eligible(session, source):
+        return False
+    _row, created = request(session, settings, source)
+    return created
+
+
+def cancel(session: Session, row: StudioLocalization) -> StudioLocalization:
+    row = session.scalars(
+        select(StudioLocalization).where(StudioLocalization.id == row.id).with_for_update()
+    ).one()
+    if row.state == State.WAITING:
+        row.state, row.finished_at, row.next_attempt_at = State.CANCELLED, db_now(session), None
+    elif row.state == State.PROCESSING and row.edit_id is None:
+        row.cancel_requested = True
+    elif row.state == State.PROCESSING and row.edit is not None:
+        edits.cancel(session, row.edit)
+    session.flush()
+    return row
+
+
+def retry(session: Session, row: StudioLocalization) -> StudioLocalization:
+    """Try a failed or cancelled localization again. What was already made is used again."""
+    row = session.scalars(
+        select(StudioLocalization).where(StudioLocalization.id == row.id).with_for_update()
+    ).one()
+    if row.state in (State.FAILED, State.CANCELLED):
+        now = db_now(session)
+        if row.edit is not None and row.edit.status in (
+            StudioEditStatus.FAILED,
+            StudioEditStatus.CANCELLED,
+        ):
+            edits.retry(session, row.edit)  # the render failed, not the localization
+            row.state = State.PROCESSING
+        else:
+            row.state, row.stage, row.edit_id = State.WAITING, Stage.QUEUED, None
+            row.attempt = 0
+            row.queued_at = row.next_attempt_at = now
+        row.cancel_requested = False
+        row.finished_at = None
+        row.error = row.error_code = None
+        session.flush()
+    return row
+
+
+# -------------------------------------------------------------------------------- queue
+
+
+def claim_next(
+    session: Session,
+    worker_id: str,
+    *,
+    host: str = "",
+    daily_limit: int = 0,
+) -> StudioLocalization | None:
+    """The request that has waited longest, one at a time per machine (the GPU is one), of an
+    organization that has not used up its day."""
+    session.execute(select(func.pg_advisory_xact_lock(_CLAIM_LOCK)))
+    busy = session.scalar(
+        select(func.count()).where(
+            StudioLocalization.state == State.PROCESSING,
+            StudioLocalization.worker_host == host,
+            StudioLocalization.edit_id.is_(None),
+        )
+    )
+    if busy:
+        return None
+    now = db_now(session)
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    earlier = aliased(StudioLocalization)
+    started_today = (
+        select(func.count())
+        .where(
+            earlier.organization_id == StudioLocalization.organization_id,
+            earlier.started_at >= day,
+        )
+        .correlate(StudioLocalization)
+        .scalar_subquery()
+    )
+    stmt = (
+        select(StudioLocalization)
+        .where(
+            StudioLocalization.state == State.WAITING,
+            or_(
+                StudioLocalization.next_attempt_at.is_(None),
+                StudioLocalization.next_attempt_at <= now,
+            ),
+        )
+        .order_by(StudioLocalization.queued_at, StudioLocalization.id)
+        .limit(1)
+        .with_for_update(skip_locked=True, of=StudioLocalization)
+    )
+    if daily_limit:
+        # A request already started today may continue; a new one waits for tomorrow.
+        stmt = stmt.where(or_(StudioLocalization.started_at >= day, started_today < daily_limit))
+    row = session.scalar(stmt)
+    if row is None:
+        return None
+    row.state = State.PROCESSING
+    row.attempt += 1
+    row.started_at = row.started_at or now
+    row.heartbeat_at = now
+    row.worker_id, row.worker_host = worker_id, host
+    row.error = row.error_code = None
+    session.flush()
+    return row
+
+
+def waiting_for_tomorrow(session: Session, organization_id: uuid.UUID, daily_limit: int) -> bool:
+    """Is the day's limit what keeps this organization's requests waiting?"""
+    if not daily_limit:
+        return False
+    now = db_now(session)
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    started = session.scalar(
+        select(func.count()).where(
+            StudioLocalization.organization_id == organization_id,
+            StudioLocalization.started_at >= day,
+        )
+    )
+    return bool(started and started >= daily_limit)
+
+
+def recover_stale(session: Session, *, stale_after: timedelta) -> list[StudioLocalization]:
+    return _requeue(
+        session,
+        func.coalesce(StudioLocalization.heartbeat_at, StudioLocalization.created_at)
+        < db_now(session) - stale_after,
+    )
+
+
+def release(session: Session, worker_prefix: str) -> list[StudioLocalization]:
+    return _requeue(
+        session, StudioLocalization.worker_id.startswith(worker_prefix, autoescape=True)
+    )
+
+
+def _requeue(session: Session, condition) -> list[StudioLocalization]:
+    now = db_now(session)
+    rows = list(
+        session.scalars(
+            select(StudioLocalization)
+            .where(
+                StudioLocalization.state == State.PROCESSING,
+                StudioLocalization.edit_id.is_(None),  # past that, the edit's queue looks after it
+                condition,
+            )
+            .with_for_update(skip_locked=True)
+        )
+    )
+    for row in rows:
+        lost = row.attempt >= row.max_attempts
+        if row.cancel_requested:
+            row.state, row.finished_at = State.CANCELLED, now
+        elif lost:
+            row.state, row.finished_at = State.FAILED, now
+        else:
+            row.state, row.next_attempt_at = State.WAITING, now
+        row.error_code = "worker_lost"
+        row.error = f"No heartbeat from the worker (attempt {row.attempt}/{row.max_attempts})"
+    session.flush()
+    return rows
+
+
+def sync_edits(session: Session) -> int:
+    """Carry the outcome of finished renders over to their localizations. Returns how many."""
+    rows = session.scalars(
+        select(StudioLocalization)
+        .join(StudioEdit, StudioEdit.id == StudioLocalization.edit_id)
+        .where(
+            StudioLocalization.state == State.PROCESSING,
+            StudioEdit.status.in_(
+                [StudioEditStatus.SUCCEEDED, StudioEditStatus.FAILED, StudioEditStatus.CANCELLED]
+            ),
+        )
+        .options(selectinload(StudioLocalization.edit))
+        .with_for_update(skip_locked=True, of=StudioLocalization)
+    ).all()
+    now = db_now(session)
+    for row in rows:
+        edit = row.edit
+        if edit.status == StudioEditStatus.SUCCEEDED:
+            row.state = State.NEEDS_ATTENTION if row.reason in ATTENTION else State.READY
+        elif edit.status == StudioEditStatus.CANCELLED:
+            row.state = State.CANCELLED
+        else:
+            row.state = State.FAILED
+            row.error_code, row.error = edit.error_code or "render_failed", edit.error
+        row.finished_at = now
+    session.flush()
+    return len(rows)
+
+
+# ---------------------------------------------------------------------------- artifacts
+
+
+def key_of(*parts: object) -> str:
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def artifact_path(source_id: uuid.UUID, kind: StudioArtifactKind, key: str, suffix: str) -> str:
+    return f"localize/{source_id.hex[:2]}/{source_id}/{kind.value}-{key[:20]}{suffix}"
+
+
+def wav_ms(path: Path) -> int:
+    with wave.open(str(path), "rb") as handle:
+        return round(handle.getnframes() * 1000 / handle.getframerate())
+
+
+def subtitle_cues(text: str, start_ms: int, end_ms: int, style) -> list[dict[str, Any]]:
+    """A spoken line as subtitle cues: one when it fits on the screen, else split at word
+    boundaries with the time shared out by length. Nothing is shrunk or dropped."""
+    capacity = style.max_chars_per_line * style.max_lines
+    parts: list[str] = []
+    for line in subtitles.wrap(text, capacity):
+        if len(subtitles.wrap(line, style.max_chars_per_line)) <= style.max_lines:
+            parts.append(line)
+        else:  # greedy wrapping wasted room: go line by line
+            rows = subtitles.wrap(line, style.max_chars_per_line)
+            parts += [
+                " ".join(rows[i : i + style.max_lines])
+                for i in range(0, len(rows), style.max_lines)
+            ]
+    total = sum(len(part) for part in parts) or 1
+    span = max(end_ms - start_ms, 100 * len(parts))
+    cues, at = [], start_ms
+    for index, part in enumerate(parts):
+        share = round(span * len(part) / total)
+        stop = start_ms + span if index == len(parts) - 1 else max(at + 100, at + share)
+        cues.append({"start_ms": at, "end_ms": stop, "text": part})
+        at = stop
+    return cues
+
+
+def subtitle_track(
+    lines: list[str], spans: list[tuple[int, int]], style, total_ms: int
+) -> SubtitleTrack:
+    cues: list[dict[str, Any]] = []
+    floor = 0
+    for text, (start, end) in zip(lines, spans, strict=True):
+        start = max(start, floor)
+        end = min(max(end, start + 300), total_ms)
+        if end - start < 100:
+            continue
+        for cue in subtitle_cues(text, start, end, style):
+            cue["end_ms"] = min(cue["end_ms"], total_ms)
+            if cue["end_ms"] - cue["start_ms"] >= 100:
+                cues.append(cue)
+                floor = cue["end_ms"]
+    return load_track({"language": "vi", "cues": cues})
+
+
+# ---------------------------------------------------------------------------- localizer
+
+
+@dataclass(frozen=True, slots=True)
+class _Fence:
+    row_id: uuid.UUID
+    worker_id: str
+    attempt: int
+
+    def clauses(self):
+        return (
+            StudioLocalization.id == self.row_id,
+            StudioLocalization.state == State.PROCESSING,
+            StudioLocalization.worker_id == self.worker_id,
+            StudioLocalization.attempt == self.attempt,
+        )
+
+
+class Localizer:
+    def __init__(
+        self,
+        settings: Settings,
+        registry: MediaRootRegistry,
+        session_factory: Callable[[], Session],
+        providers: p.Providers,
+        *,
+        worker_id: str,
+        after_stage: Callable[[StudioLocalizationStage], None] | None = None,
+    ) -> None:
+        self.settings = settings
+        self.registry = registry
+        self.session_factory = session_factory
+        self.providers = providers
+        self.worker_id = worker_id
+        self.after_stage = after_stage  # test hook: interrupt between stages
+        self.redactor = Redactor.from_settings(settings)
+        self.prober = FFprobe(settings.media_ffprobe_path, settings.media_probe_timeout_seconds)
+        self.on_beat: Callable[[Session], None] | None = None
+        self._last_try = 0.0
+
+    # -------------------------------------------------------------- entry point
+    def run(self, row_id: uuid.UUID) -> None:
+        with self.session_factory() as session:
+            row = session.get(StudioLocalization, row_id)
+            if row is None:
+                return
+            fence = _Fence(row.id, self.worker_id, row.attempt)
+            session.commit()
+            self._last_try = time.monotonic()
+            folder = edits.work_folder(self.settings, row_id).with_name(
+                f"studio-localize-{row_id.hex}"
+            )
+            try:
+                try:
+                    self._execute(session, fence, folder)
+                except LocalizeAborted:
+                    session.rollback()
+                    log.warning("studio.localize.aborted", id=str(row_id))
+                    return
+                except LocalizeCancelled:
+                    session.rollback()
+                    self._end(session, fence, State.CANCELLED, "cancelled", "Cancelled")
+                except LocalizeError as exc:
+                    session.rollback()
+                    self._fail(session, fence, exc)
+                except p.ProviderError as exc:
+                    session.rollback()
+                    self._fail(
+                        session, fence, LocalizeError(exc.code, exc.message, retry=exc.retry)
+                    )
+                except RecipeError as exc:
+                    session.rollback()
+                    self._fail(session, fence, LocalizeError(exc.code, exc.message, retry=False))
+                except storage.TransferError as exc:
+                    session.rollback()
+                    self._fail(
+                        session, fence, LocalizeError("transfer_failed", str(exc), retry=True)
+                    )
+                except (FfmpegError, OSError, ProbeError, subprocess.SubprocessError) as exc:
+                    session.rollback()
+                    code = getattr(exc, "code", None) or exc.__class__.__name__.lower()
+                    self._fail(session, fence, LocalizeError(str(code)[:64], str(exc), retry=True))
+                except DBAPIError:
+                    raise
+                except Exception as exc:  # never swallowed: recorded and retried
+                    session.rollback()
+                    log.exception("studio.localize.unexpected", id=str(row_id))
+                    message = f"{exc.__class__.__name__}: {exc}"
+                    self._fail(session, fence, LocalizeError("unexpected", message, retry=True))
+            except DBAPIError as exc:
+                log.warning("studio.localize.database_lost", error=exc.__class__.__name__)
+                with contextlib.suppress(DBAPIError):
+                    session.rollback()
+                return
+            shutil.rmtree(folder, ignore_errors=True)  # everything worth keeping is an artifact
+
+    # ------------------------------------------------------------------ pipeline
+    def _execute(self, session: Session, fence: _Fence, folder: Path) -> None:
+        row = session.scalars(
+            select(StudioLocalization)
+            .options(
+                selectinload(StudioLocalization.source)
+                .selectinload(StudioAsset.media_asset)
+                .selectinload(MediaAsset.variants)
+                .selectinload(MediaFileVariant.root)
+            )
+            .where(StudioLocalization.id == fence.row_id)
+        ).one()
+        source = row.source
+        media = source.media_asset
+        variant = media.variant(MediaVariantKind.ORIGINAL)
+        if variant is None or not variant.content_hash:
+            raise LocalizeError("source_missing", "The source has no verified file", retry=False)
+        try:
+            path = self.registry.resolve_variant(variant)
+        except (InvalidMediaPathError, MediaRootNotConfiguredError) as exc:
+            raise LocalizeError("source_unavailable", str(exc), retry=True) from exc
+        if not path.is_file():
+            raise LocalizeError("source_missing", "The source file is not there", retry=False)
+        if self.registry.studio is None:
+            raise LocalizeError("studio_root_missing", "MEDIA_STUDIO_PATH is not set", retry=True)
+        total_ms = int((self.prober.probe(path).duration_seconds or 0) * 1000)
+        if total_ms < 1000:
+            raise LocalizeError("source_unreadable", "The source has no duration", retry=False)
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        stats: dict[str, Any] = dict(row.stats or {})
+        notes: list[str] = []
+        portrait = (media.height or 0) > (media.width or 0)
+        base = {"crop": {"mode": "fill" if portrait else "fit"}}
+        font = self.settings.studio_localization_font
+
+        def plain(reason: str, note: str) -> None:
+            """No Vietnamese voice can be made: the source reframed, its own sound kept."""
+            recipe = load_recipe(
+                {
+                    "schema_version": 1,
+                    "engine": "translate-reel@1",
+                    **base,
+                    "subtitles": {"enabled": False},
+                }
+            )
+            self._request_edit(
+                session, row, fence, recipe, None, None, "plain", reason, [note], stats
+            )
+
+        # ---- prepared
+        audio = folder / "audio.wav"
+        has_sound = extract_audio(self.settings, path, audio, timeout=600)
+        self._stage(session, row, fence, Stage.PREPARED, stats)
+        if not has_sound:
+            return plain("no_audio", "The source has no sound")
+
+        # ---- transcribed
+        speech = self.providers.transcriber
+        transcript_key = key_of(
+            "transcript", variant.content_hash, speech.name, speech.model, p.ADAPTER_VERSION
+        )
+        data = self._json(session, row, StudioArtifactKind.TRANSCRIPT, transcript_key)
+        if data is None:
+            started = time.monotonic()
+            with self._call(row, "transcribe", speech.name, speech.model, transcript_key) as call:
+                transcript = speech.transcribe(audio)
+                call["units"] = {"audio_ms": total_ms}
+            stats["transcribe_seconds"] = round(time.monotonic() - started, 2)
+            self._put_json(
+                session, row, StudioArtifactKind.TRANSCRIPT, transcript_key, transcript.to_json()
+            )
+        else:
+            transcript = p.Transcript.from_json(data)
+        stats.update(
+            language=transcript.language,
+            phrases=len(transcript.phrases),
+            speech_ms=transcript.speech_ms,
+            duration_ms=total_ms,
+        )
+        self._stage(session, row, fence, Stage.TRANSCRIBED, stats)
+        if not transcript.phrases:
+            return plain("no_speech", "Nobody speaks in this video")
+        if (transcript.language or "").lower().startswith("vi"):
+            return plain("already_vietnamese", "The speech is already Vietnamese")
+
+        # ---- scripted
+        phrases = transcript.phrases
+        slots = [voice.Slot(ph.start_ms, ph.end_ms) for ph in phrases]
+        rooms = [
+            (slots[i + 1].start_ms - voice.GAP_MS if i + 1 < len(slots) else total_ms)
+            - slot.start_ms
+            for i, slot in enumerate(slots)
+        ]
+        budgets = tuple(
+            p.budget_for(ph, room, voice.MAX_SPEED) for ph, room in zip(phrases, rooms, strict=True)
+        )
+        details = source.source_details or {}
+        ask = p.ScriptRequest(
+            phrases=phrases,
+            budgets=budgets,
+            title=media.title,
+            description=details.get("description"),
+            hashtags=tuple(details.get("hashtags") or ()),
+            frames_jpeg=self._frames(path, total_ms, folder),
+            job=(str(row.id), fence.worker_id, fence.attempt),
+        )
+        writer = self.providers.writer
+        script_key = key_of("script", transcript_key, writer.name, writer.model, p.ADAPTER_VERSION)
+        script = self._script(session, row, ask, script_key)
+        if script is None:
+            return plain("script_failed", "No usable Vietnamese script could be written")
+        notes += [f"left out: {item}" for item in script.omitted]
+        notes += list(script.notes)
+        if script.screen_text in ("subtitles", "overlay"):
+            notes.append(f"Chinese text on screen ({script.screen_text}); nothing was covered")
+        self._stage(session, row, fence, Stage.SCRIPTED, stats)
+        if self._cost(session, row) > self.settings.studio_localization_max_cost_micro_usd:
+            return plain("over_budget", "The cost limit for one video was reached")
+
+        # ---- voiced
+        lines = [line.strip() for line in script.lines]
+        clips = [self._speak(session, row, fence, line, folder) for line in lines]
+        placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms)
+        long = voice.overruns(placed)
+        stats["shortened"] = len(long)
+        if long:
+            shorter = self._script(
+                session,
+                row,
+                p.ScriptRequest(
+                    phrases=phrases,
+                    budgets=tuple(
+                        max(6, b * 2 // 3) if n in long else b for n, b in enumerate(budgets, 1)
+                    ),
+                    title=ask.title,
+                    description=ask.description,
+                    hashtags=ask.hashtags,
+                    shorten=tuple(long),
+                    previous=tuple(lines),
+                    job=ask.job,
+                ),
+                key_of("script-shorter", script_key, long),
+            )
+            if shorter is not None:
+                kept = [
+                    new.strip() if n in long else old
+                    for n, (old, new) in enumerate(zip(lines, shorter.lines, strict=True), 1)
+                ]
+                lines = kept
+                clips = [self._speak(session, row, fence, line, folder) for line in lines]
+                placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms)
+                long = voice.overruns(placed)
+        stats.update(
+            lines=len(lines),
+            sped_up=sum(item.speed > 1.0 for item in placed),
+            fastest=max((item.speed for item in placed), default=1.0),
+            borrowed=sum(item.borrowed_ms > 0 for item in placed),
+            voice=self.settings.studio_voice,
+        )
+        self._stage(session, row, fence, Stage.VOICED, stats)
+        style = {"font": font}
+        if long:
+            # Even shorter words do not fit: the source keeps its sound and gets subtitles.
+            recipe = load_recipe(
+                {"schema_version": 1, "engine": "translate-reel@1", **base, "subtitles": style}
+            )
+            track = subtitle_track(
+                lines, [(s.start_ms, s.end_ms) for s in slots], recipe.subtitles, total_ms
+            )
+            note = f"{len(long)} line(s) could not be spoken in time; subtitles instead"
+            return self._request_edit(
+                session,
+                row,
+                fence,
+                recipe,
+                track,
+                None,
+                "subs",
+                "voice_fallback",
+                [*notes, note],
+                stats,
+            )
+
+        # ---- mixed
+        track_key = key_of(
+            "voice-track",
+            [storage.sha256(c, lambda: None) for c in clips],
+            [(i.start_ms, i.speed) for i in placed],
+            total_ms,
+        )
+        voice_row = self._artifact(session, row, StudioArtifactKind.VOICE_TRACK, track_key)
+        if voice_row is None:
+            mixed = folder / "voice.wav"
+            self._run(voice.mix_args(self.settings, clips, placed, total_ms, mixed), fence)
+            voice_row = self._put_file(
+                session,
+                row,
+                StudioArtifactKind.VOICE_TRACK,
+                track_key,
+                mixed,
+                ".wav",
+                {"lines": len(clips), "duration_ms": total_ms},
+            )
+        self._stage(session, row, fence, Stage.MIXED, stats)
+
+        # ---- requested
+        recipe = load_recipe(
+            {
+                "schema_version": 2,
+                "engine": "translate-reel@2",
+                **base,
+                "subtitles": style,
+                "audio": {"original": "mute", "voice": {"mode": "track"}},
+            }
+        )
+        spans = [(item.start_ms, item.start_ms + item.length_ms) for item in placed]
+        track = subtitle_track(lines, spans, recipe.subtitles, total_ms)
+        self._request_edit(session, row, fence, recipe, track, voice_row, "dub", None, notes, stats)
+        return None
+
+    # ------------------------------------------------------------------- pieces
+    def _frames(self, path: Path, total_ms: int, folder: Path) -> tuple[bytes, ...]:
+        """A few small frames for the script writer to see what is on screen."""
+        frames = []
+        for index in range(FRAMES):
+            at = total_ms * (index + 1) / (FRAMES + 1) / 1000
+            target = folder / f"frame-{index}.jpg"
+            done = subprocess.run(  # noqa: S603 - fixed argv
+                [
+                    self.settings.media_ffmpeg_path,
+                    *("-nostdin", "-hide_banner", "-loglevel", "error", "-y"),
+                    *("-ss", f"{at:.2f}", "-i", str(path), "-frames:v", "1"),
+                    *("-vf", "scale=512:-2", "-q:v", "6", str(target)),
+                ],
+                capture_output=True,
+                timeout=120,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            )
+            if done.returncode == 0 and target.is_file():
+                frames.append(target.read_bytes())
+        return tuple(frames)
+
+    def _script(
+        self, session: Session, row: StudioLocalization, ask: p.ScriptRequest, key: str
+    ) -> p.Script | None:
+        """The script for this request, from its artifact or the writer. A script that breaks
+        the rules is asked for once more, then given up (None)."""
+        data = self._json(session, row, StudioArtifactKind.SCRIPT, key)
+        if data is not None:
+            return p.Script.from_json(data)
+        writer = self.providers.writer
+        for attempt in (1, 2):
+            with self._call(row, "script", writer.name, writer.model, key) as call:
+                script = writer.write(ask)
+                call["units"] = {
+                    "input_tokens": script.input_tokens,
+                    "output_tokens": script.output_tokens,
+                }
+                call["cost_micro_usd"] = round(
+                    script.input_tokens * self.settings.studio_script_input_micro_usd_per_token
+                    + script.output_tokens * self.settings.studio_script_output_micro_usd_per_token
+                )
+            problems = p.check_script(script, ask)
+            if not problems:
+                self._put_json(session, row, StudioArtifactKind.SCRIPT, key, script.to_json())
+                return script
+            log.warning("studio.localize.script_refused", attempt=attempt, problems=problems[:5])
+        return None
+
+    def _speak(
+        self, session: Session, row: StudioLocalization, fence: _Fence, line: str, folder: Path
+    ) -> Path:
+        """One spoken line. The same words in the same voice are spoken once per workspace:
+        the voice does not say a line the same way twice, so what exists is what is used."""
+        speaker = self.providers.speaker
+        name = self.settings.studio_voice
+        key = key_of("voice-line", line, name, speaker.name, speaker.model, p.ADAPTER_VERSION)
+        found = self._artifact(session, row, StudioArtifactKind.VOICE_LINE, key)
+        if found is None:
+            local = folder / f"line-{key[:16]}.wav"
+            with self._call(row, "voice", speaker.name, speaker.model, key) as call:
+                speaker.speak(line, name, local)
+                call["units"] = {"characters": len(line)}
+            found = self._put_file(
+                session, row, StudioArtifactKind.VOICE_LINE, key, local, ".wav", {"voice": name}
+            )
+        self._beat(fence)
+        return self.registry.studio.resolve(found.relative_path)
+
+    def _request_edit(
+        self,
+        session: Session,
+        row: StudioLocalization,
+        fence: _Fence,
+        recipe,
+        track: SubtitleTrack | None,
+        voice_row: StudioArtifact | None,
+        kind: str,
+        reason: str | None,
+        notes: list[str],
+        stats: dict[str, Any],
+    ) -> None:
+        if track is not None and not track.cues:
+            track = None
+        if track is None and recipe.subtitles.enabled and voice_row is None and kind == "subs":
+            raise LocalizeError("no_lines", "There was nothing to show or say", retry=False)
+        edit, _ = edits.request(
+            session,
+            self.settings,
+            row.source,
+            recipe,
+            track,
+            origin=StudioEditOrigin.AUTO,
+            request_key=f"loc-{row.id}-{kind}",
+            voice=voice_row,
+        )
+        session.flush()
+        self._fenced(
+            session,
+            fence,
+            stage=Stage.REQUESTED,
+            edit_id=edit.id,
+            reason=reason,
+            notes=[self.redactor.message(note, limit=300) for note in notes][:40],
+            stats=dict(stats),
+            heartbeat_at=func.clock_timestamp(),
+        )
+        session.commit()
+        log.info("studio.localize.requested", id=str(row.id), kind=kind, reason=reason)
+
+    # ---------------------------------------------------------------- artifacts
+    def _artifact(
+        self, session: Session, row: StudioLocalization, kind: StudioArtifactKind, key: str
+    ) -> StudioArtifact | None:
+        found = session.scalar(
+            select(StudioArtifact).where(
+                StudioArtifact.workspace_id == row.workspace_id,
+                StudioArtifact.kind == kind,
+                StudioArtifact.input_key == key,
+            )
+        )
+        if found is None:
+            return None
+        path = self.registry.studio.resolve(found.relative_path)
+        if not path.is_file() or path.stat().st_size != found.file_size:
+            session.delete(found)  # its file is gone: the work is done again
+            session.commit()
+            return None
+        return found
+
+    def _json(self, session, row, kind: StudioArtifactKind, key: str) -> dict[str, Any] | None:
+        found = self._artifact(session, row, kind, key)
+        if found is None:
+            return None
+        return json.loads(self.registry.studio.resolve(found.relative_path).read_text("utf-8"))
+
+    def _put_json(self, session, row, kind: StudioArtifactKind, key: str, data: dict) -> None:
+        local = (
+            edits.work_folder(self.settings, row.id).with_name(f"studio-localize-{row.id.hex}")
+            / f"{kind.value}-{key[:16]}.json"
+        )
+        local.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        self._put_file(session, row, kind, key, local, ".json", {})
+
+    def _put_file(
+        self,
+        session: Session,
+        row: StudioLocalization,
+        kind: StudioArtifactKind,
+        key: str,
+        local: Path,
+        suffix: str,
+        meta: dict[str, Any],
+    ) -> StudioArtifact:
+        relative = artifact_path(row.source_asset_id, kind, key, suffix)
+        digest = storage.sha256(local, lambda: None)
+        storage.publish(
+            local,
+            self.registry.studio.resolve(relative),
+            digest,
+            token=uuid.uuid4().hex[:12],
+            still_ours=lambda: None,
+            beat=lambda: None,
+        )
+        artifact = StudioArtifact(
+            organization_id=row.organization_id,
+            workspace_id=row.workspace_id,
+            kind=kind,
+            input_key=key,
+            relative_path=relative,
+            file_size=local.stat().st_size,
+            content_hash=digest,
+            meta={**meta, "localization_id": str(row.id)},
+        )
+        try:
+            with session.begin_nested():
+                session.add(artifact)
+                session.flush()
+        except IntegrityError:  # another job of this workspace made the same thing meanwhile
+            artifact = session.scalars(
+                select(StudioArtifact).where(
+                    StudioArtifact.workspace_id == row.workspace_id,
+                    StudioArtifact.kind == kind,
+                    StudioArtifact.input_key == key,
+                )
+            ).one()
+        session.commit()
+        return artifact
+
+    # ------------------------------------------------------------ provider calls
+    def _call(self, row: StudioLocalization, stage: str, provider: str, model: str, key: str):
+        return _Call(self, row, stage, provider, model, key)
+
+    def _cost(self, session: Session, row: StudioLocalization) -> int:
+        return int(
+            session.scalar(
+                select(func.coalesce(func.sum(StudioProviderCall.cost_micro_usd), 0)).where(
+                    StudioProviderCall.localization_id == row.id
+                )
+            )
+            or 0
+        )
+
+    # ------------------------------------------------------------------ progress
+    def _run(self, args: list[str], fence: _Fence) -> None:
+        done = subprocess.run(  # noqa: S603 - argv built by voice.mix_args
+            args, capture_output=True, timeout=900, check=False, stdin=subprocess.DEVNULL
+        )
+        if done.returncode != 0:
+            tail = done.stderr.decode("utf-8", "replace").strip()[-400:]
+            raise FfmpegError("ffmpeg_failed", tail or "ffmpeg failed")
+        self._beat(fence)
+
+    def _stage(
+        self, session: Session, row: StudioLocalization, fence: _Fence, stage, stats: dict
+    ) -> None:
+        self._fenced(
+            session, fence, stage=stage, stats=dict(stats), heartbeat_at=func.clock_timestamp()
+        )
+        session.commit()
+        cancelled = session.scalar(
+            select(StudioLocalization.cancel_requested).where(StudioLocalization.id == fence.row_id)
+        )
+        session.commit()
+        if self.after_stage is not None:
+            self.after_stage(stage)
+        if cancelled:
+            raise LocalizeCancelled
+
+    def _beat(self, fence: _Fence) -> None:
+        now = time.monotonic()
+        if now - self._last_try < self.settings.studio_heartbeat_seconds:
+            return
+        self._last_try = now
+        with self.session_factory() as session:
+            self._fenced(session, fence, heartbeat_at=func.clock_timestamp())
+            if self.on_beat is not None:
+                self.on_beat(session)
+            session.commit()
+
+    def _fenced(self, session: Session, fence: _Fence, **values: Any) -> None:
+        done = session.execute(
+            update(StudioLocalization)
+            .where(*fence.clauses())
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        if done.rowcount != 1:
+            raise LocalizeAborted
+
+    def _mine(self, session: Session, fence: _Fence) -> StudioLocalization | None:
+        row = session.get(StudioLocalization, fence.row_id, populate_existing=True)
+        if (
+            row is None
+            or row.worker_id != fence.worker_id
+            or row.attempt != fence.attempt
+            or row.state != State.PROCESSING
+        ):
+            return None
+        return row
+
+    def _end(self, session: Session, fence: _Fence, state, code: str, message: str) -> None:
+        row = self._mine(session, fence)
+        if row is None:
+            return
+        row.state, row.finished_at, row.next_attempt_at = state, db_now(session), None
+        row.error_code, row.error = code, message
+        session.commit()
+
+    def _fail(self, session: Session, fence: _Fence, exc: LocalizeError) -> None:
+        row = self._mine(session, fence)
+        if row is None:
+            return
+        message = self.redactor.message(exc.message, limit=1000)
+        again = exc.retry and row.attempt < row.max_attempts
+        now = db_now(session)
+        row.state = State.WAITING if again else State.FAILED
+        row.next_attempt_at = now + scan_retry_backoff(row.attempt) if again else None
+        row.finished_at = None if again else now
+        row.error_code, row.error = exc.code, message
+        session.commit()
+        log.warning("studio.localize.failed", id=str(row.id), code=exc.code, retry=again)
+
+
+class _Call:
+    """One provider request on record: `started` before it is made, settled after. A crash in
+    between leaves `started`, which reads as "possibly charged"."""
+
+    def __init__(self, owner: Localizer, row, stage: str, provider: str, model: str, key: str):
+        self.owner, self.values = owner, {"units": {}, "cost_micro_usd": 0}
+        with owner.session_factory() as session:
+            call = StudioProviderCall(
+                organization_id=row.organization_id,
+                localization_id=row.id,
+                stage=stage,
+                provider=provider,
+                model=model,
+                input_key=key,
+                status=StudioProviderCallStatus.STARTED,
+            )
+            session.add(call)
+            session.commit()
+            self.call_id, self.row_id = call.id, row.id
+
+    def __enter__(self) -> dict[str, Any]:
+        return self.values
+
+    def __exit__(self, kind, exc, _tb) -> None:
+        with self.owner.session_factory() as session:
+            call = session.get(StudioProviderCall, self.call_id)
+            call.status = (
+                StudioProviderCallStatus.SUCCEEDED
+                if exc is None
+                else StudioProviderCallStatus.FAILED
+            )
+            call.units = dict(self.values.get("units") or {})
+            call.cost_micro_usd = int(self.values.get("cost_micro_usd") or 0)
+            call.error = None if exc is None else f"{kind.__name__}: {exc}"[:500]
+            call.finished_at = db_now(session)
+            if call.cost_micro_usd:
+                session.execute(
+                    update(StudioLocalization)
+                    .where(StudioLocalization.id == self.row_id)
+                    .values(cost_micro_usd=StudioLocalization.cost_micro_usd + call.cost_micro_usd)
+                )
+            session.commit()
+
+
+# ------------------------------------------------- the script, written on the server
+
+
+class ScriptRefused(Exception):  # noqa: N818 - a refusal, not a fault
+    def __init__(self, code: str, message: str, *, retry: bool = False) -> None:
+        super().__init__(message)
+        self.code, self.message, self.retry = code, message, retry
+
+
+def write_script_for(
+    session: Session,
+    row_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    ask: p.ScriptRequest,
+    writer: p.ScriptWriter,
+) -> p.Script:
+    """A worker on another machine asks the server to write its script (ADR 0022). Only for a
+    localization that worker is running now, so the server's key serves claimed work only."""
+    row = session.scalar(
+        select(StudioLocalization).where(
+            StudioLocalization.id == row_id, StudioLocalization.organization_id == organization_id
+        )
+    )
+    if row is None:
+        raise ScriptRefused("localization_not_found", "Localization not found")
+    worker_id, attempt = (ask.job or ("", "", 0))[1:]
+    mine = (row.worker_id, row.attempt) == (worker_id, attempt)
+    if row.state != State.PROCESSING or row.edit_id is not None or not mine:
+        raise ScriptRefused("not_your_localization", "This localization is not yours to script")
+    if not ask.phrases or len(ask.phrases) != len(ask.budgets):
+        raise ScriptRefused("request_invalid", "One budget for each phrase, at least one")
+    try:
+        return writer.write(ask)
+    except p.ProviderError as exc:
+        raise ScriptRefused(exc.code, exc.message, retry=exc.retry) from exc
+
+
+# ---------------------------------------------------------------------------------- reads
+
+
+def get_row(session: Session, actor, row_id: uuid.UUID) -> StudioLocalization:
+    from affilio.modules.studio.service import _get
+
+    return _get(session, actor, StudioLocalization, row_id, "Localization")
+
+
+def list_rows(
+    session: Session,
+    actor,
+    workspace_id: uuid.UUID,
+    *,
+    attention_only: bool = False,
+    limit: int = 100,
+) -> list[StudioLocalization]:
+    from affilio.modules.studio.service import _scoped
+
+    stmt = _scoped(session, actor, StudioLocalization, workspace_id).options(
+        selectinload(StudioLocalization.edit)
+    )
+    if attention_only:
+        stmt = stmt.where(StudioLocalization.state.in_([State.NEEDS_ATTENTION, State.FAILED]))
+    return list(session.scalars(stmt.order_by(StudioLocalization.created_at.desc()).limit(limit)))
+
+
+def response(
+    session: Session, settings: Settings, row: StudioLocalization, *, calls: bool = False
+) -> dict[str, Any]:
+    edit = row.edit
+    out: dict[str, Any] = {
+        "id": row.id,
+        "workspace_id": row.workspace_id,
+        "source_id": row.source_asset_id,
+        "state": row.state.value,
+        "stage": row.stage.value,
+        "reason": row.reason,
+        "notes": list(row.notes or []),
+        "waiting_for_tomorrow": row.state == State.WAITING
+        and row.started_at is None
+        and waiting_for_tomorrow(
+            session, row.organization_id, settings.studio_localization_daily_limit
+        ),
+        "attempt": row.attempt,
+        "error_code": row.error_code,
+        "error": row.error,
+        "stats": dict(row.stats or {}),
+        "cost_micro_usd": row.cost_micro_usd,
+        "edit_id": row.edit_id,
+        "edit_progress": edit.progress if edit is not None else None,
+        "final_asset_id": edit.final_asset_id if edit is not None else None,
+        "created_at": row.created_at,
+        "finished_at": row.finished_at,
+        "calls": [],
+    }
+    if calls:
+        out["calls"] = [
+            {
+                "stage": call.stage,
+                "provider": call.provider,
+                "model": call.model,
+                "status": call.status.value,
+                "cost_micro_usd": call.cost_micro_usd,
+            }
+            for call in session.scalars(
+                select(StudioProviderCall)
+                .where(StudioProviderCall.localization_id == row.id)
+                .order_by(StudioProviderCall.created_at)
+            )
+        ]
+    return out

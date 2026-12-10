@@ -46,7 +46,7 @@ from affilio.modules.media.upload_storage import (
     new_staging_name,
     sanitize_filename,
 )
-from affilio.modules.studio import ingest, reup
+from affilio.modules.studio import ingest, localize, reup
 from affilio.modules.studio import schemas as s
 from affilio.modules.studio.models import StudioAsset
 
@@ -531,6 +531,8 @@ class SourceImporter(Finalizer):
         except AppError as exc:
             raise FinalizationFailedError("import_failed", exc.message) from exc
         ingest.enqueue(self.session, row, max_attempts=self.settings.studio_job_max_attempts)
+        # S1.2: with the switch on, the import itself asks for the Vietnamese version.
+        localize.on_import(self.session, self.settings, row)
         upload.status = UploadStatus.COMPLETED
         upload.media_asset_id = row.media_asset_id
         upload.completed_at = now

@@ -605,3 +605,46 @@ export interface StudioEdit {
   started_at: string | null;
   finished_at: string | null;
 }
+
+// --------------------------------------------------------------- localization (S1.2)
+
+export type StudioLocalizationState =
+  "waiting" | "processing" | "ready" | "needs_attention" | "failed" | "cancelled";
+export type StudioLocalizationStage =
+  "queued" | "prepared" | "transcribed" | "scripted" | "voiced" | "mixed" | "requested";
+
+export interface StudioLocalizationCall {
+  stage: string;
+  provider: string;
+  model: string;
+  status: "started" | "succeeded" | "failed";
+  cost_micro_usd: number;
+}
+
+/** GET /studio/localizations. `calls` is filled on the single-item route only. */
+export interface StudioLocalization {
+  id: string;
+  workspace_id: string;
+  source_id: string;
+  state: StudioLocalizationState;
+  stage: StudioLocalizationStage;
+  /** no_speech, no_audio, already_vietnamese, voice_fallback, script_failed, over_budget */
+  reason: string | null;
+  notes: string[];
+  waiting_for_tomorrow: boolean;
+  attempt: number;
+  error_code: string | null;
+  error: string | null;
+  stats: Record<string, unknown>;
+  cost_micro_usd: number;
+  edit_id: string | null;
+  edit_progress: number | null;
+  final_asset_id: string | null;
+  created_at: string;
+  finished_at: string | null;
+  calls: StudioLocalizationCall[];
+}
+
+export interface StudioLocalizationCreate {
+  source_ids: string[];
+}

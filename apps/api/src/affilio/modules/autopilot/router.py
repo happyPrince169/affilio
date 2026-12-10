@@ -177,6 +177,8 @@ def _switches(settings, organization) -> AutomationSwitches:
         plan_horizon_days=org.plan_horizon_days,
         ai_captions=org.ai_captions_enabled,
         ai_captions_available=settings.anthropic_api_key is not None,
+        auto_localization=org.auto_localization_enabled,
+        auto_localization_allowed=bool(settings.studio_auto_localization_enabled),
     )
 
 
@@ -209,6 +211,7 @@ def put_switches(
         daily_plan_hour=body.daily_plan_hour,
         plan_horizon_days=body.plan_horizon_days,
         ai_captions=body.ai_captions,
+        auto_localization=body.auto_localization,
     )
     if changes:
         record_audit(

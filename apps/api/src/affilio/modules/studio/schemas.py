@@ -1088,3 +1088,75 @@ class RenderRegistration(Body):
     sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
     worker_id: Annotated[str, StringConstraints(min_length=1, max_length=120)]
     attempt: Annotated[int, Field(ge=1, le=100)]
+
+
+# ------------------------------------------------------------------- localization (S1.2)
+
+
+class LocalizationCreate(Body):
+    """An admin asks for the Vietnamese version of sources already in the library."""
+
+    source_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=50)]
+
+
+class LocalizationCall(BaseModel):
+    stage: str
+    provider: str
+    model: str
+    status: Literal["started", "succeeded", "failed"]
+    cost_micro_usd: int
+
+
+class LocalizationResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    source_id: uuid.UUID
+    state: Literal["waiting", "processing", "ready", "needs_attention", "failed", "cancelled"]
+    stage: Literal["queued", "prepared", "transcribed", "scripted", "voiced", "mixed", "requested"]
+    reason: str | None
+    notes: list[str]
+    waiting_for_tomorrow: bool = False
+    attempt: int
+    error_code: str | None
+    error: str | None
+    stats: dict[str, Any]
+    cost_micro_usd: int
+    edit_id: uuid.UUID | None
+    edit_progress: int | None
+    final_asset_id: uuid.UUID | None
+    created_at: datetime
+    finished_at: datetime | None
+    calls: list[LocalizationCall] = []
+
+
+class ScriptAsk(Body):
+    """A worker on another machine asks the server to write a localization's script."""
+
+    worker_id: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    attempt: Annotated[int, Field(ge=1, le=100)]
+    phrases: Annotated[
+        list[tuple[int, int, Annotated[str, StringConstraints(min_length=1, max_length=400)]]],
+        Field(min_length=1, max_length=400),
+    ]
+    budgets: Annotated[list[Annotated[int, Field(ge=1, le=2000)]], Field(max_length=400)]
+    title: Annotated[str | None, StringConstraints(max_length=500)] = None
+    description: Annotated[str | None, StringConstraints(max_length=5000)] = None
+    hashtags: Annotated[
+        list[Annotated[str, StringConstraints(max_length=100)]], Field(max_length=60)
+    ] = []
+    frames_jpeg: Annotated[
+        list[Annotated[str, StringConstraints(max_length=2_100_000)]], Field(max_length=4)
+    ] = []
+    shorten: Annotated[list[int], Field(max_length=400)] = []
+    previous: Annotated[
+        list[Annotated[str, StringConstraints(max_length=2000)]], Field(max_length=400)
+    ] = []
+
+
+class ScriptAnswer(BaseModel):
+    lines: list[str]
+    omitted: list[str]
+    notes: list[str]
+    screen_text: str
+    input_tokens: int
+    output_tokens: int

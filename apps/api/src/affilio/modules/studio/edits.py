@@ -103,10 +103,22 @@ def track_hash(track: SubtitleTrack) -> str:
     return hashlib.sha256(canonical_json(track).encode("utf-8")).hexdigest()
 
 
-def default_request_key(source: StudioAsset, recipe: Recipe, track: SubtitleTrack | None) -> str:
-    """The same source, recipe and words are the same edit."""
+def default_request_key(
+    source: StudioAsset,
+    recipe: Recipe,
+    track: SubtitleTrack | None,
+    voice: StudioArtifact | None = None,
+) -> str:
+    """The same source, recipe, words and voice are the same edit."""
     parts = f"{source.id}:{recipe_id(recipe)}:{track_hash(track) if track else '-'}"
+    if voice is not None:
+        parts += f":{voice.content_hash}"
     return hashlib.sha256(parts.encode()).hexdigest()
+
+
+def wants_voice(recipe: Recipe) -> bool:
+    voice = getattr(recipe.audio, "voice", None)
+    return voice is not None and voice.mode == "track"
 
 
 def source_info(asset: MediaAsset) -> render.SourceInfo:
@@ -123,7 +135,11 @@ def source_info(asset: MediaAsset) -> render.SourceInfo:
 
 
 def validate(
-    settings: Settings, source: StudioAsset, recipe: Recipe, track: SubtitleTrack | None
+    settings: Settings,
+    source: StudioAsset,
+    recipe: Recipe,
+    track: SubtitleTrack | None,
+    voice: StudioArtifact | None = None,
 ) -> None:
     """Raise `RecipeError` for an edit that cannot be rendered. Nothing is read from disk."""
     media = source.media_asset
@@ -139,7 +155,14 @@ def validate(
         target_path=Path("/target.mp4"),
         subtitles_path=Path("/subtitles.ass") if track is not None else None,
         track=track,
+        voice_path=Path("/voice.wav") if voice is not None else None,
     )
+    if (voice is not None) != wants_voice(recipe):
+        raise RecipeError("voice_mismatch", "A voice track goes with a recipe that asks for one")
+    if voice is not None and (
+        voice.kind != StudioArtifactKind.VOICE_TRACK or voice.workspace_id != source.workspace_id
+    ):
+        raise RecipeError("voice_refused", "That is not a voice track of this workspace")
 
 
 def _get_or_create(session: Session, model, where: tuple, make: Callable[[], Any]):
@@ -167,12 +190,13 @@ def request(
     origin: StudioEditOrigin = StudioEditOrigin.MANUAL,
     request_key: str | None = None,
     user_id: uuid.UUID | None = None,
+    voice: StudioArtifact | None = None,
 ) -> tuple[StudioEdit, bool]:
     """Ask for a render. Returns (edit, created). The same `request_key` returns the edit that
     exists, whatever its state: asking again never renders again. Needs no signed-in user, so a
     worker can call it (S1.2). Flushes, never commits."""
-    validate(settings, source, recipe, track)
-    key = request_key or default_request_key(source, recipe, track)
+    validate(settings, source, recipe, track, voice)
+    key = request_key or default_request_key(source, recipe, track, voice)
     if not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
         raise RecipeError("request_key_invalid", "The request key is 8-128 plain characters")
     organization_id = source.organization_id
@@ -227,6 +251,7 @@ def request(
             source_asset_id=source.id,
             recipe_row_id=recipe_row.id,
             subtitle_track_id=track_row.id if track_row is not None else None,
+            voice_artifact_id=voice.id if voice is not None else None,
             origin=origin,
             request_key=key,
             requested_by_user_id=user_id,
@@ -845,6 +870,7 @@ class EditRenderer:
             subtitles_path=ass_path,
             track=track,
             fonts_dir=self.settings.studio_fonts_path if ass_path is not None else None,
+            voice_path=self._voice(session, edit),
         )
         timeout = max(
             float(self.settings.studio_edit_timeout_min_seconds),
@@ -856,6 +882,7 @@ class EditRenderer:
                 str(part): "<target>",
                 str(ass_path): "<subtitles>",
                 str(self.settings.studio_fonts_path): "<fonts>",
+                str(self._voice(session, edit)): "<voice>",
             }
             described = plan.describe()
             described["args"] = [_replace_all(arg, names) for arg in described["args"]]
@@ -904,6 +931,19 @@ class EditRenderer:
             raise EditError("source_missing", "The source file is not there", retry=False)
         if path.stat().st_size != variant.file_size:
             raise EditError("source_changed", "The source file changed", retry=False)
+        return path
+
+    def _voice(self, session: Session, edit: StudioEdit) -> Path | None:
+        """The voice track of a version 2 recipe, read where it lies in the Studio folder."""
+        if edit.voice_artifact_id is None:
+            return None
+        artifact = session.get(StudioArtifact, edit.voice_artifact_id)
+        binding = self.registry.studio
+        if artifact is None or binding is None:
+            raise EditError("voice_missing", "The voice track's record is gone", retry=False)
+        path = binding.resolve(artifact.relative_path)
+        if not path.is_file() or path.stat().st_size != artifact.file_size:
+            raise EditError("voice_missing", "The voice track file is not there", retry=True)
         return path
 
     @staticmethod

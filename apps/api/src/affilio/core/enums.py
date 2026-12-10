@@ -655,3 +655,39 @@ class StudioTrackKind(StrEnum):
 class StudioArtifactKind(StrEnum):
     SUBTITLES = "subtitles"  # the .ass file of an edit
     RENDER = "render"  # the rendered video before it is registered
+    TRANSCRIPT = "transcript"  # what was said in the source, timed (S1.2)
+    SCRIPT = "script"  # the Vietnamese lines written for it
+    VOICE_LINE = "voice_line"  # one spoken line
+    VOICE_TRACK = "voice_track"  # all lines on the video's timeline
+
+
+# ---------------------------------------------------------- Studio localization (S1.2)
+
+
+class StudioLocalizationState(StrEnum):
+    """What the operator sees."""
+
+    WAITING = "waiting"
+    PROCESSING = "processing"
+    READY = "ready"  # a final awaits review
+    NEEDS_ATTENTION = "needs_attention"  # a final awaits review, with a reason to look closer
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class StudioLocalizationStage(StrEnum):
+    """Last completed stage; a resumed job continues after it."""
+
+    QUEUED = "queued"
+    PREPARED = "prepared"
+    TRANSCRIBED = "transcribed"
+    SCRIPTED = "scripted"
+    VOICED = "voiced"
+    MIXED = "mixed"
+    REQUESTED = "requested"  # the render was asked for; the edit carries on from here
+
+
+class StudioProviderCallStatus(StrEnum):
+    STARTED = "started"  # asked, not yet settled: possibly charged if nothing follows
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
