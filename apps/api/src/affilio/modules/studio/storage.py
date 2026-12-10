@@ -81,7 +81,9 @@ def problem(
     """Why this machine must not start (or must suspend) work on the shared storage. A dropped
     mount leaves an ordinary empty folder behind: never mistake it for the storage."""
     originals, studio = registry.originals, registry.studio
-    if originals is None or studio is None:
+    # Something to read and the Studio folder to write: footage (originals), Reup sources, or
+    # both. A machine that only localizes and renders mounts no footage at all.
+    if studio is None or (originals is None and registry.get("sources") is None):
         return "roots_not_configured"
     if not settings.studio_dedicated:
         return None

@@ -687,3 +687,37 @@ def test_a_studio_final_plays_in_the_browser_like_any_other(api: TestClient, wor
     assert part.status_code == 206 and len(part.content) == 100
     page = api.get(f"/api/v1/media/assets/{done.final_asset_id}")
     assert page.status_code == 200 and page.json()["handoff_status"] == "pending_review"
+
+
+def test_a_machine_with_sources_and_the_studio_folder_may_work(media_dirs, tmp_path) -> None:
+    """The PC that only localizes and renders mounts no footage (found at its first --check)."""
+    from affilio.modules.studio import storage
+    from affilio.modules.studio.storage import Mount
+
+    sources, studio = tmp_path / "sources", tmp_path / "studio"
+    for folder in (sources, studio):
+        folder.mkdir()
+    (studio / storage.MARKER).touch()
+
+    def problem(**change):
+        values = {
+            "media_originals_path": None,
+            "media_proxies_path": None,
+            "media_sources_path": sources,
+            "media_studio_path": studio,
+            **change,
+        }
+        settings = build_settings(media_dirs, **values)
+        mounts = [
+            Mount(str(sources), "cifs", read_only=True),
+            Mount(str(studio), "cifs", read_only=False),
+        ]
+        return storage.problem(settings, MediaRootRegistry.from_settings(settings), mounts=mounts)
+
+    assert problem() is None
+    assert problem(studio_dedicated=True) is None
+    assert problem(media_sources_path=None) == "roots_not_configured"  # nothing to read
+    assert problem(media_studio_path=None) == "roots_not_configured"  # nowhere to write
+    assert problem(media_originals_path=media_dirs.originals, media_sources_path=None) is None
+    (studio / storage.MARKER).unlink()
+    assert problem(studio_dedicated=True) == "studio_marker_missing"

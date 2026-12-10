@@ -2,8 +2,16 @@
 
 Status: **stage A deployed 2026-12-10 07:45 UTC at `17859a76aff5`** (images
 `affilio-api@9f64d64edaf2`, `affilio-web@157e7746f9f6`), by the operator with
-`pnpm nas:deploy deploy` after the source was synced from a clean clone. Section 4 checks are
-still open. Stages B–D: prepared in part, awaiting approval; nothing of them has been run.
+`pnpm nas:deploy deploy` after the source was synced from a clean clone. **Stage B deployed
+2026-12-10 09:08 UTC at `6368633e7036`** (same image ids: only the compose file changed).
+Stages C–D: awaiting approval; nothing of them has been run.
+
+Stage B checks (operator, 2026-12-10): six containers healthy; PostgreSQL and the api listen on
+`127.0.0.1:15432` and `127.0.0.1:18000` only (`netstat`), and neither answers over Tailscale;
+`/health` 200 on the loopback port; `/data/studio` shows the marker file and refuses a write
+("Read-only file system"); schema `0036`, 6 sources (one imported today), nothing lost when the
+PostgreSQL container was recreated. `sshd -T`: **`allowtcpforwarding no`**, so the tunnel of
+stage C needs that changed for one account (see stage C).
 
 Before the deploy (operator, read-only): five services and postgres healthy, schema
 `0034_source_categories`, no import in flight, 5 sources. Live publishing was on for the one
