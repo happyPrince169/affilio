@@ -694,7 +694,20 @@ def test_worker_machines_are_admin_business(env, organization, db_session, monke
 
 def test_deployment_files_expose_nothing() -> None:
     nas = yaml.safe_load(NAS_COMPOSE.read_text())
-    assert "ports" not in nas["services"]["postgres"]
+    # Nothing of the NAS project listens on the network except the web port. PostgreSQL and
+    # the api publish one port each on the NAS's own loopback, for the PC's SSH tunnel (ADR 0022).
+    for name, config in nas["services"].items():
+        for port in config.get("ports", []):
+            if name != "web":
+                assert str(port).startswith("127.0.0.1:"), (name, port)
+    assert nas["services"]["postgres"]["ports"] == [
+        "127.0.0.1:${AFFILIO_PG_LOOPBACK_PORT:-15432}:5432"
+    ]
+    assert nas["services"]["api"]["ports"] == ["127.0.0.1:${AFFILIO_API_LOOPBACK_PORT:-18000}:8000"]
+    # The Studio folder is read-only wherever AFFILIO mounts it.
+    for name in ("api", "worker", "publisher", "exporter"):
+        studio = [v for v in nas["services"][name]["volumes"] if v.get("target") == "/data/studio"]
+        assert len(studio) == 1 and studio[0]["read_only"] is True, name
     assert not any("redis" in name for name in nas["services"])  # AFFILIO has none
     pc = yaml.safe_load((PC / "docker-compose.yml").read_text())
     [worker] = pc["services"].values()

@@ -45,17 +45,63 @@ Each stage leaves production working if the next one never happens.
 | `.env`, compose, mounts | no change |
 | Rollback | redeploy the previous images **after** `alembic downgrade 0034_source_categories` (both downgrades drop only the new tables and columns; they refuse if a Studio final exists, which cannot be the case in stage A). Or restore the pre-deploy dump |
 
-### Stage B: what is **not written yet**
+### Stage B in detail (prepared on branch `studio-s1-stage-b`, not merged, not deployed)
 
-The Synology compose file is unchanged in this branch. It needs, once 6.1 is decided:
+| | |
+|--|--|
+| Compose | the Studio folder mounted **read-only** at `/data/studio` in api, worker, publisher and exporter, `MEDIA_STUDIO_PATH` set; the cap `STUDIO_AUTO_LOCALIZATION_ENABLED` (default `false`), the script model and the two limits passed to the containers; PostgreSQL and the api each publish one port on **`127.0.0.1` only** (`15432`, `18000`) |
+| `.env` (operator) | one new required line, `AFFILIO_STUDIO_HOST_PATH=/volume1/AffilioStudio`. Without it `nas:deploy check` refuses and nothing changes |
+| What changes the day it is deployed | **PostgreSQL is recreated** (its container gains a port): every service is down for about a minute, the data folder is untouched. Studio's footage functions (the Studio tab: add footage) stop answering "no working folder configured"; footage added there waits until a Studio worker runs. Still nothing is localized: the cap is off |
+| Guard test | `test_deployment_files_expose_nothing`: no service except web may publish a port that is not bound to `127.0.0.1`; the Studio folder is read-only wherever AFFILIO mounts it |
+| Rollback | remove the `.env` line, sync the previous `main`, redeploy. The share and its files stay |
 
-1. `AFFILIO_STUDIO_HOST_PATH` and a `studio` mount: read-only in `api`, `exporter`, `publisher`
-   (they read finals from it), with `MEDIA_STUDIO_PATH=/data/studio`.
-2. `STUDIO_AUTO_LOCALIZATION_ENABLED` passed to the containers (default `false`).
-3. The reach for the PC (6.1).
+#### B.1 [NAS] The shared folder (operator, DSM)
 
-The deploy script uses one compose file and stops when a required variable is missing, so the
-share and the `.env` line come first, then the deploy.
+1. Control Panel → Shared Folder → Create: name `AffilioStudio`, volume 1. No encryption needed.
+2. Permissions: the account AFFILIO's containers run as needs **read**; nobody needs write yet
+   (the worker's own account comes in stage C). To see which account that is and that it can
+   read:
+
+```
+sudo docker exec affilio-api id
+ls -ldn /volume1/AffilioStudio
+```
+
+3. An empty marker file, so a worker can tell the real folder from an empty mount point:
+
+```
+sudo touch /volume1/AffilioStudio/.affilio-studio-root
+ls -la /volume1/AffilioStudio/
+```
+
+#### B.2 [NAS] `.env` (operator)
+
+```
+sudo sh -c 'printf "\n# S1 stage B: Studio folder (read-only for AFFILIO)\nAFFILIO_STUDIO_HOST_PATH=/volume1/AffilioStudio\n" >> /volume1/docker/affilio/infrastructure/docker/synology/.env'
+sudo grep -n "AFFILIO_STUDIO_HOST_PATH\|STUDIO_AUTO" /volume1/docker/affilio/infrastructure/docker/synology/.env
+```
+
+One line with the path; no `STUDIO_AUTO_LOCALIZATION_ENABLED` line (the default is `false`).
+
+#### B.3 Merge, sync, deploy
+
+Claude: merge `studio-s1-stage-b` into `main`, checks, `nas:sync` from a clean clone. Operator:
+live publishing off, `docker tag … :pre-s1b`, `pnpm nas:deploy check`, `pnpm nas:deploy deploy`,
+live publishing on again.
+
+#### B.4 Checks after stage B (operator)
+
+```
+sudo docker ps --filter label=com.docker.compose.project=affilio --format '{{.Names}}\t{{.Status}}\t{{.Ports}}'
+sudo netstat -tlnp 2>/dev/null | grep -E ':(15432|18000) '
+curl -s -o /dev/null -w 'api on loopback: %{http_code}\n' http://127.0.0.1:18000/health
+sudo docker exec affilio-api ls -la /data/studio/
+sudo docker exec affilio-api sh -c 'touch /data/studio/x 2>&1 | tail -1'
+```
+
+Expected: six containers healthy; the two ports listed with `127.0.0.1:` and never `0.0.0.0:`
+or `:::`; `200`; the marker file listed; the `touch` refused ("Read-only file system"). From the
+PC, `nc -zv 192.168.1.3 15432` and `nc -zv 192.168.1.3 18000` must be refused.
 
 ### Stage C: prepared in the repository
 
@@ -73,6 +119,25 @@ present and accepted by Studio's font check. No job was run in the container.
 Models (Whisper large-v3, VieNeu-TTS v3 Turbo and its audio tokenizer) are fetched into the
 mounted models folder on the first run, then `HF_HUB_OFFLINE=1`. The PC already holds them in
 `~/.cache/huggingface` from the trials.
+
+#### Stage C, the part on the NAS (operator; each step needs approval)
+
+To be confirmed before stage C, read-only: does this DSM allow SSH port forwarding at all?
+
+```
+sudo sshd -T 2>/dev/null | grep -iE 'allowtcpforwarding|permitopen'
+```
+
+DSM lets only administrators sign in over SSH, and often ships `AllowTcpForwarding no`. If
+so, either that one setting is changed, or the tunnel uses a key added to an administrator's
+`authorized_keys` and restricted **in the key itself**
+(`restrict,port-forwarding,permitopen="127.0.0.1:15432",permitopen="127.0.0.1:18000"`), so that
+key can open those two forwards and nothing else: no shell, no other port. This is the one
+part of option A that depends on what DSM allows; it is not verified yet.
+
+Then: the share account for the worker (read `ContentFactory`, read-write `AffilioStudio`),
+`worker-role.sql` and its password, the `studio:register` key. The steps are in
+`docs/deployment/studio-pc-worker.md`.
 
 ## 3. Steps
 
