@@ -366,17 +366,28 @@ def wav_ms(path: Path) -> int:
 def subtitle_cues(text: str, start_ms: int, end_ms: int, style) -> list[dict[str, Any]]:
     """A spoken line as subtitle cues: one when it fits on the screen, else split at word
     boundaries with the time shared out by length. Nothing is shrunk or dropped."""
-    capacity = style.max_chars_per_line * style.max_lines
-    parts: list[str] = []
-    for line in subtitles.wrap(text, capacity):
-        if len(subtitles.wrap(line, style.max_chars_per_line)) <= style.max_lines:
-            parts.append(line)
-        else:  # greedy wrapping wasted room: go line by line
-            rows = subtitles.wrap(line, style.max_chars_per_line)
-            parts += [
-                " ".join(rows[i : i + style.max_lines])
-                for i in range(0, len(rows), style.max_lines)
-            ]
+
+    def fits(part: str) -> bool:
+        return len(subtitles.wrap(part, style.max_chars_per_line)) <= style.max_lines
+
+    words = " ".join(subtitles.normalise_text(text).split()).split(" ")
+    parts = [" ".join(words)]
+    count = 1
+    while not all(fits(part) for part in parts) and count < len(words):
+        # One more cue, the words shared out evenly: no cue is left with a single word
+        # while another is full.
+        count += 1
+        goal = len(" ".join(words)) / count
+        parts, current = [], ""
+        for word in words:
+            longer = f"{current} {word}".strip()
+            remaining = count - len(parts) - 1
+            if current and remaining and len(longer) > goal and len(current) >= goal * 0.6:
+                parts.append(current)
+                current = word
+            else:
+                current = longer
+        parts.append(current)
     total = sum(len(part) for part in parts) or 1
     span = max(end_ms - start_ms, 100 * len(parts))
     cues, at = [], start_ms

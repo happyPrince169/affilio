@@ -477,6 +477,10 @@ def test_spoken_lines_become_cues_that_fit_the_screen() -> None:
     assert len(cues) == 2 and " ".join(c["text"] for c in cues) == long
     assert cues[0]["start_ms"] == 0 and cues[-1]["end_ms"] == 6000
     assert cues[0]["end_ms"] == cues[1]["start_ms"]
+    # One character over the screen (seen in the first real run): two even cues, no orphan.
+    over = localize.subtitle_cues("Một vòng là tim phổi hoạt động hết công suất.", 0, 2000, style)
+    assert [c["text"] for c in over] == ["Một vòng là tim phổi", "hoạt động hết công suất."]
+    assert min(c["end_ms"] - c["start_ms"] for c in over) > 700
     track = localize.subtitle_track([long, "Hết"], [(0, 6000), (5000, 7000)], style, 6500)
     assert [c.start_ms for c in track.cues][-1] >= 6000 and track.cues[-1].end_ms == 6500
     from affilio.modules.studio import subtitles
@@ -493,7 +497,8 @@ def test_the_script_is_checked_like_anyones() -> None:
     assert providers.budget_for(Phrase(0, 1000, "x"), 1000, 1.3) == 22
     content = providers.script_user_content(ask)
     assert content[-1]["type"] == "text" and '"max_characters": 20' in content[-1]["text"]
-    assert providers.script_schema(2)["properties"]["lines"]["maxItems"] == 2
+    lines = providers.script_schema(2)["properties"]["lines"]
+    assert "Exactly 2 lines" in lines["description"] and "maxItems" not in lines
     with pytest.raises(ProviderError):
         providers.parse_script("not json")
     assert edits.wants_voice(

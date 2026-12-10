@@ -275,11 +275,12 @@ def script_schema(count: int) -> dict:
     return {
         "type": "object",
         "properties": {
+            # The API's structured output does not take a fixed length for an array (refused
+            # with 400 on 2026-12-10); the count is said in words and checked by `check_script`.
             "lines": {
                 "type": "array",
                 "items": {"type": "string"},
-                "minItems": count,
-                "maxItems": count,
+                "description": f"Exactly {count} lines, one per phrase, in order.",
             },
             "omitted": {"type": "array", "items": {"type": "string"}},
             "notes": {"type": "array", "items": {"type": "string"}},
