@@ -82,8 +82,9 @@ export const LOCALIZATION_STAGE_NAMES: Record<StudioLocalizationStage, string> =
 };
 
 const REASONS: Record<string, string> = {
-  no_speech: "Nobody speaks in this video. It was only reframed; it has no Vietnamese voice.",
-  no_audio: "This video has no sound. It was only reframed.",
+  no_speech:
+    "Nobody speaks in this video. It was reframed and Chinese text on it blurred; there is no Vietnamese voice.",
+  no_audio: "This video has no sound. It was reframed and Chinese text on it blurred.",
   already_vietnamese: "The speech is already Vietnamese. It was only reframed.",
   voice_fallback:
     "Some lines could not be spoken in time. The original sound was kept and Vietnamese subtitles added.",

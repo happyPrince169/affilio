@@ -353,17 +353,24 @@ def test_a_call_that_never_came_back_stays_on_record(bench: Bench) -> None:
 
 
 @needs_font
-def test_videos_without_speech_are_reframed_and_shown_to_someone(bench: Bench) -> None:
+def test_a_video_nobody_speaks_in_is_reframed_its_text_blurred_and_done(bench: Bench) -> None:
+    """Owner, 2026-12-11: nothing to translate is not something to look into. The short way:
+    no script, no voice; the Chinese text on the picture is blurred like on any video."""
     bench.asr.transcript = Transcript(None, (), 0, 4000)
+    bench.ocr.on_screen = [("动作一：准备姿势", 15, 10, 85, 18)]
     row = bench.ask()
     done = bench.step()
     assert (done.reason, done.stage) == ("no_speech", Stage.REQUESTED)
     edit = bench.world.session.get(StudioEdit, done.edit_id)
     assert edit.recipe.schema_version == 4 and edit.voice_artifact_id is None
-    assert load_recipe(edit.recipe.body).audio.original == "keep"
+    recipe = load_recipe(edit.recipe.body)
+    assert recipe.audio.original == "keep" and not recipe.subtitles.enabled
+    assert len(recipe.blur_rects) == 1 and edit.subtitle_track is None
     assert not bench.llm.requests and not bench.tts.spoken  # nothing is written or said
+    assert len(bench.llm.looks) == 1  # only what the text on screen is
+    assert any("1 place(s) blurred" in n for n in done.notes)
     bench.render()
-    assert bench.fresh(row.id).state == State.NEEDS_ATTENTION
+    assert bench.fresh(row.id).state == State.READY
 
 
 def test_vietnamese_speech_and_silent_files_are_left_as_they_are(bench: Bench) -> None:

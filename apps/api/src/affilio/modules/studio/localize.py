@@ -84,9 +84,11 @@ POLICY_VERSION = 1  # what "a localization" means; a new policy makes new reques
 STAGES = list(StudioLocalizationStage)
 _CLAIM_LOCK = 0x5D12
 # Reasons a finished localization still wants a person's eye before anything else.
-ATTENTION = frozenset(
-    {"no_speech", "no_audio", "voice_fallback", "script_failed", "over_budget", "speech_unclear"}
-)
+# A video nobody speaks in is not one of them (owner, 2026-12-11): it is reframed, the
+# Chinese text on it blurred, and it is a final like any other.
+ATTENTION = frozenset({"voice_fallback", "script_failed", "over_budget", "speech_unclear"})
+# Results without a Vietnamese voice that are complete as they are.
+NOTHING_SAID = frozenset({"no_speech", "no_audio"})
 FRAMES = 3
 MAX_REWRITES = 3  # rounds of shorter words for lines that do not fit, then the fallback
 MAX_UNSPOKEN_PCT = 10  # of the lines (one at least) may stay unspoken before the fallback
@@ -721,11 +723,36 @@ class Localizer:
         }
         font = self.settings.studio_localization_font
 
+        def blur() -> tuple[list[tuple[Region, tuple]], list[str]]:
+            """Chinese text laid over the picture, as the rectangles to blur (written into
+            `base`) and what to tell the reviewer."""
+            regions = self._look(session, row, fence, path, total_ms, folder, variant.content_hash)
+            rects = []
+            # The places that hold text longest, if there are more than a recipe takes.
+            for region in sorted(regions, key=shown_ms, reverse=True)[:MAX_BLUR_RECTS]:
+                rect = output_rect(region, shown.width, shown.height, profile, base["crop"]["mode"])
+                if rect is not None:
+                    rects.append((region, rect))
+            if not rects:
+                return [], []
+            names = ("left_pct", "top_pct", "right_pct", "bottom_pct")
+            base["blur_rects"] = [
+                {**dict(zip(names, box, strict=True)), "spans": [list(s) for s in region.spans]}
+                for region, (_kind, *box) in rects
+            ]
+            return rects, [f"Chinese text on screen: {len(rects)} place(s) blurred"]
+
+        def shown_ms(region: Region) -> int:
+            return sum(end - start for start, end in region.spans) or total_ms
+
         def plain(reason: str, note: str) -> None:
-            """No Vietnamese voice can be made: the source reframed, its own sound kept."""
+            """No Vietnamese voice is made: the source reframed, its own sound kept. When
+            that is because nothing is said, the Chinese text on it is blurred all the same
+            and the result is complete; otherwise someone should look."""
+            said = blur()[1] if reason in NOTHING_SAID else []
             recipe = load_recipe({**base, "subtitles": {"enabled": False}})
             self._request_edit(
-                session, row, fence, recipe, None, None, "plain", reason, [note], stats
+                session, row, fence, recipe, None, None, "plain", reason, [note, *said], stats
             )
 
         # ---- prepared
@@ -813,39 +840,17 @@ class Localizer:
         # the final and takes it only if it is one of them.
         stats["content_type"] = script.content_type
         style: dict[str, Any] = {"font": font, **SUBTITLE_STYLE}
-        regions = self._look(session, row, fence, path, total_ms, folder, variant.content_hash)
-
-        def shown_ms(region: Region) -> int:
-            return sum(end - start for start, end in region.spans) or total_ms
-
-        rects = []
-        # The places that hold text longest, if there are more than a recipe takes.
-        for region in sorted(regions, key=shown_ms, reverse=True)[:MAX_BLUR_RECTS]:
-            rect = output_rect(region, shown.width, shown.height, profile, base["crop"]["mode"])
-            if rect is not None:
-                rects.append((region, rect))
-        if rects:
-            # Chinese text laid over the picture is blurred while it shows, and the
-            # Vietnamese subtitles go where the captions are (owner, 2026-12-10; ADR 0023).
-            base["blur_rects"] = [
-                {
-                    **dict(
-                        zip(("left_pct", "top_pct", "right_pct", "bottom_pct"), box, strict=True)
-                    ),
-                    "spans": [list(span) for span in region.spans],
-                }
-                for region, (_kind, *box) in rects
-            ]
-            spoken = [(region, rect) for region, rect in rects if region.kind == "captions"]
-            if spoken:
-                _region, (_kind, _left, top, _right, bottom) = max(
-                    spoken, key=lambda pair: shown_ms(pair[0])
-                )
-                style["centre_pct"] = min(95.0, max(5.0, (top + bottom) / 2))
-            notes.append(
-                f"Chinese text on screen: {len(rects)} place(s) blurred"
-                + (", the Vietnamese subtitles over the captions" if spoken else "")
+        # Chinese text laid over the picture is blurred while it shows, and the Vietnamese
+        # subtitles go where the captions are (owner, 2026-12-10; ADR 0023).
+        rects, said = blur()
+        spoken = [(region, rect) for region, rect in rects if region.kind == "captions"]
+        if spoken:
+            _region, (_kind, _left, top, _right, bottom) = max(
+                spoken, key=lambda pair: shown_ms(pair[0])
             )
+            style["centre_pct"] = min(95.0, max(5.0, (top + bottom) / 2))
+            said = [said[0] + ", the Vietnamese subtitles over the captions"]
+        notes += said
         if speed != 1.0:
             notes.append(f"Output speed {speed:g} times the source's")
         if mode == "subtitles":
