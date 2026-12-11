@@ -86,7 +86,7 @@ def test_a_recipe_cannot_be_changed_after_loading() -> None:
 @pytest.mark.parametrize(
     ("data", "code"),
     [
-        ({**BASE, "schema_version": 4}, "unsupported_version"),
+        ({**BASE, "schema_version": 5}, "unsupported_version"),
         ({**BASE, "schema_version": 3}, "unsupported_engine"),  # version 3 has its own too
         ({**BASE, "schema_version": 2}, "unsupported_engine"),  # version 2 has its own engine
         ({"schema_version": 1, "engine": "translate-reel@2"}, "unsupported_engine"),
@@ -621,6 +621,47 @@ def test_the_sources_captions_are_blurred_in_a_strip(settings) -> None:
             load_recipe({**V3, "blur": wrong})
     with pytest.raises(RecipeError):  # not a thing of earlier versions
         load_recipe({**V2, "blur": {"top_pct": 70, "bottom_pct": 80}})
+
+
+V4 = {"schema_version": 4, "engine": "translate-reel@4"}
+
+
+def test_version_4_blurs_rectangles_where_text_is(settings) -> None:
+    rects = [
+        {"left_pct": 13.5, "top_pct": 8.5, "right_pct": 86.5, "bottom_pct": 19.5},
+        {
+            "left_pct": 8.5,
+            "top_pct": 68.5,
+            "right_pct": 91.5,
+            "bottom_pct": 79.5,
+            "spans": [[1500, 6500], [9000, 12250]],
+        },
+    ]
+    made = load_recipe({**V4, "blur_rects": rects})
+    golden("recipe_v4_blur_rects.json", recipes.canonical_json(made) + "\n")
+    done = plan(settings, made, subtitles_path=Path("/media/studio/ab/out.ass"))
+    golden("render_v4_blur_rects.json", args_text(done))
+    # Each is cut out, blurred and laid back, one after the other, before the subtitles.
+    blur = "gblur=sigma=44.0:steps=2"
+    first = f"split[m0][s0];[s0]crop=788:210:144:162,{blur}[b0];[m0][b0]overlay=144:162"
+    # The second only while its text shows, by the source's clock.
+    second = (
+        f"split[m1][s1];[s1]crop=896:210:90:1314,{blur}[b1];[m1][b1]overlay=90:1314"
+        ":enable='between(t,1.500,6.500)+between(t,9.000,12.250)'"
+    )
+    assert f"fps=30,{first},{second},ass=filename=" in done.video_filter
+    small = plan(settings, made, preview=True).video_filter
+    assert "crop=394:104:72:80,gblur=sigma=15.6:steps=2" in small  # the same place, half the size
+    # Version 3 recipes keep their names and know nothing of rectangles.
+    assert recipes.recipe_id(load_recipe(V3)) != recipes.recipe_id(load_recipe(V4))
+    with pytest.raises(RecipeError):
+        load_recipe({**V3, "blur_rects": rects})
+    sliver = {"left_pct": 10, "top_pct": 10, "right_pct": 11, "bottom_pct": 50}
+    backwards = {**rects[0], "spans": [[5000, 9000], [1000, 2000]]}
+    brief = {**rects[0], "spans": [[5000, 5050]]}
+    for wrong in ([sliver], rects * 7, [{**rects[0], "right_pct": 120}], [backwards], [brief]):
+        with pytest.raises(RecipeError):
+            load_recipe({**V4, "blur_rects": wrong})
 
 
 def test_lines_are_sped_up_within_the_bound_and_never_cut() -> None:

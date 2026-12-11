@@ -36,6 +36,7 @@ from affilio.modules.studio import (
     providers,
     recipes,
     reup,
+    screen_text,
     service,
     workers,
 )
@@ -1284,3 +1285,40 @@ def write_localization_script(
         ) from exc
     session.commit()
     return script.to_json()
+
+
+@router.post(
+    "/localizations/{localization_id}/look",
+    response_model=s.LookAnswer,
+    summary="Find text burned into a localization's source (workers)",
+)
+def look_at_localization(
+    localization_id: uuid.UUID,
+    body: s.LookAsk,
+    session: DbSession,
+    identity: RenderRegistrar,
+    writer: Annotated[providers.ScriptWriter, Depends(get_script_writer)],
+):
+    """As the script route: the server's key, for a localization that worker is running."""
+    import base64
+    import binascii
+
+    try:
+        frames = tuple(base64.b64decode(frame, validate=True) for frame in body.frames_jpeg)
+    except (binascii.Error, ValueError) as exc:
+        raise service.StudioError("frames are not base64") from exc
+    ask = providers.LookRequest(
+        tuple(screen_text.Place.from_json(place.model_dump()) for place in body.places),
+        frames,
+        job=(str(localization_id), body.worker_id, body.attempt),
+    )
+    try:
+        look = localize.look_for(session, localization_id, identity.organization.id, ask, writer)
+    except localize.ScriptRefused as exc:
+        if exc.code == "localization_not_found":
+            raise NotFoundError(exc.message) from exc
+        raise service.StudioConflictError(
+            exc.message, details={"code": exc.code, "retry": exc.retry}
+        ) from exc
+    session.commit()
+    return look.to_json()

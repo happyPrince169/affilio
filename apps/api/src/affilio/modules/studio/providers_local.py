@@ -20,6 +20,7 @@ from affilio.modules.studio.providers import (
     language_of,
     tidy_phrases,
 )
+from affilio.modules.studio.screen_text import Found
 
 SAMPLE_RATE = 16_000
 WINDOW_SECONDS = 28  # Whisper hears 30 s at a time
@@ -194,3 +195,48 @@ def extract_audio(settings: Settings, source: Path, target: Path, *, timeout: fl
         stdin=subprocess.DEVNULL,
     )
     return done.returncode == 0 and target.is_file() and target.stat().st_size > 1000
+
+
+class RapidOcrReader:
+    """PP-OCR through RapidOCR on ONNX Runtime, on the CPU: about 0.2 s a frame on the Studio
+    PC (2026-12-11), its models inside the package, nothing fetched. Loaded on first use."""
+
+    name = "rapidocr"
+    model = "ppocr-onnx-1.4"
+
+    def __init__(self) -> None:
+        self._engine: Any = None
+
+    def read(self, frames: list[Path]) -> list[list[Found]]:
+        try:
+            import cv2
+            from rapidocr_onnxruntime import RapidOCR
+        except ImportError as exc:
+            raise ProviderError(
+                "not_configured", f"OCR is not installed: {exc}", retry=False
+            ) from exc
+        if self._engine is None:
+            self._engine = RapidOCR()
+        out: list[list[Found]] = []
+        for path in frames:
+            image = cv2.imread(str(path))
+            if image is None:
+                out.append([])
+                continue
+            height, width = image.shape[:2]
+            result, _elapsed = self._engine(image)
+            found = []
+            for box, text, score in result or []:
+                xs, ys = [point[0] for point in box], [point[1] for point in box]
+                found.append(
+                    Found(
+                        str(text),
+                        float(score),
+                        min(xs) / width * 100,
+                        min(ys) / height * 100,
+                        max(xs) / width * 100,
+                        max(ys) / height * 100,
+                    )
+                )
+            out.append(found)
+        return out

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from affilio.core.config import Settings
+from affilio.modules.studio.screen_text import KINDS, Found, Place
 
 ADAPTER_VERSION = 1  # part of every artifact key: raise it when an adapter's output changes
 SCRIPT_FORMAT = 2  # part of a script's key: 2 says where the source's captions are
@@ -142,32 +143,12 @@ class ScriptRequest:
     job: tuple[str, str, int] | None = None
 
 
-def _band(data: dict[str, Any]) -> tuple[int, int] | None:
-    """Where a writer says the captions are, or None for "none" and for nonsense. Read from a
-    stored script (`screen_text_band`) or a model's answer (`..._top`, `..._bottom`)."""
-    stored = data.get("screen_text_band")
-    if isinstance(stored, list | tuple) and len(stored) == 2:
-        top, bottom = stored
-    else:
-        top, bottom = data.get("screen_text_top"), data.get("screen_text_bottom")
-    for value in (top, bottom):
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            return None
-    top, bottom = round(top), round(bottom)
-    if not (0 <= top < bottom <= 100) or not 2 <= bottom - top <= 30:
-        return None
-    return top, bottom
-
-
 @dataclass(frozen=True, slots=True)
 class Script:
     lines: tuple[str, ...]  # one per phrase, in order
     omitted: tuple[str, ...] = ()  # claims left out, for the reviewer
     notes: tuple[str, ...] = ()
     screen_text: str = "unknown"  # none | subtitles | overlay | unknown
-    # Where the source's own captions are: (top, bottom) in percent of the frame height from
-    # the top. None when there are none or the writer could not tell.
-    screen_text_band: tuple[int, int] | None = None
     input_tokens: int = 0
     output_tokens: int = 0
 
@@ -177,7 +158,6 @@ class Script:
             "omitted": list(self.omitted),
             "notes": list(self.notes),
             "screen_text": self.screen_text,
-            "screen_text_band": list(self.screen_text_band) if self.screen_text_band else None,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
         }
@@ -189,10 +169,115 @@ class Script:
             omitted=tuple(str(x) for x in data.get("omitted", [])),
             notes=tuple(str(x) for x in data.get("notes", [])),
             screen_text=str(data.get("screen_text", "unknown")),
-            screen_text_band=_band(data),
             input_tokens=int(data.get("input_tokens", 0)),
             output_tokens=int(data.get("output_tokens", 0)),
         )
+
+
+# ------------------------------------------------------------ text burned into the picture
+
+LOOK_VERSION = 2  # part of a look's key: raise it when the question or the answer changes
+MAX_LOOK_FRAMES = 4  # shown to the writer beside the list of places
+
+
+class Reader(Protocol):
+    """Finds text in pictures (OCR). Runs where the frames are: on the worker."""
+
+    name: str
+    model: str
+
+    def read(self, frames: list[Path]) -> list[list[Found]]:
+        """What text is where in each frame, in the frames' order. Positions are percent of
+        the frame's width and height."""
+
+
+@dataclass(frozen=True, slots=True)
+class LookRequest:
+    """The places where Chinese text was found, for a writer to say what each one is."""
+
+    places: tuple[Place, ...]
+    frames_jpeg: tuple[bytes, ...] = ()
+    job: tuple[str, str, int] | None = None  # as `ScriptRequest.job`
+
+
+@dataclass(frozen=True, slots=True)
+class Look:
+    kinds: tuple[str, ...] = ()  # one per place: captions | text | keep
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "kinds": list(self.kinds),
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Look:
+        return cls(
+            kinds=tuple(str(kind) for kind in data.get("kinds", [])),
+            input_tokens=int(data.get("input_tokens", 0)),
+            output_tokens=int(data.get("output_tokens", 0)),
+        )
+
+
+def check_look(look: Look, request: LookRequest) -> list[str]:
+    if len(look.kinds) != len(request.places):
+        return [f"{len(look.kinds)} kinds for {len(request.places)} places"]
+    return [f"place {n}: {kind!r}" for n, kind in enumerate(look.kinds, 1) if kind not in KINDS]
+
+
+LOOK_PROMPT = """You get a numbered list of places in one short Chinese video where Chinese \
+text was found by OCR in sampled frames, and a few of those frames. For each place: where it \
+is (left, top, right, bottom, in percent of the frame), in how many of the sampled frames it \
+held text, and samples of the text seen there.
+
+A Vietnamese version of the video is being made, and Chinese text laid over the picture will \
+be blurred. Say what each place is:
+
+- "captions": captions of what is being said. They change as the speech goes on.
+- "text": other text laid over the picture by whoever made the video: titles, headings, \
+labels, notes, disclaimers, stickers.
+- "keep": text that must not be blurred. A logo, a watermark, the name or handle of a channel, \
+account, studio or platform, a credit; and text that belongs to the scene itself (signs, \
+packaging, clothing, screens, documents being filmed).
+
+When a place names who made or published the video, it is "keep". Answer with exactly one \
+kind for every place, in the list's order."""
+
+
+def look_schema(count: int) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "kinds": {
+                "type": "array",
+                "items": {"type": "string", "enum": list(KINDS)},
+                "description": f"Exactly {count} kinds, one per place, in order.",
+            }
+        },
+        "required": ["kinds"],
+        "additionalProperties": False,
+    }
+
+
+def look_content(request: LookRequest) -> list[dict]:
+    content: list[dict] = [
+        {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/jpeg",
+                "data": base64.b64encode(frame).decode(),
+            },
+        }
+        for frame in request.frames_jpeg[:MAX_LOOK_FRAMES]
+        if len(frame) <= MAX_FRAME_BYTES
+    ]
+    places = [{"n": n, **place.to_json()} for n, place in enumerate(request.places, 1)]
+    content.append({"type": "text", "text": json.dumps({"places": places}, ensure_ascii=False)})
+    return content
 
 
 class ScriptWriter(Protocol):
@@ -200,6 +285,8 @@ class ScriptWriter(Protocol):
     model: str
 
     def write(self, request: ScriptRequest) -> Script: ...
+
+    def look(self, request: LookRequest) -> Look: ...
 
 
 def budget_for(phrase: Phrase, room_ms: int, max_speed: float) -> int:
@@ -248,10 +335,6 @@ neutral line that fits what is happening.
 
 "screen_text": whether the frames show Chinese text: "none", "subtitles" (captions of the \
 speech), "overlay" (titles, stickers, text over the product), or "unknown" without frames.
-"screen_text_top", "screen_text_bottom": with "subtitles" only, where those captions are \
-in the frames: the top edge of the highest caption line and the bottom edge of the lowest, \
-across all frames, as whole numbers of percent of the frame's height from the top (captions \
-near the bottom may be 76 and 86). 0 and 0 in every other case.
 "notes": anything a reviewer should know, in English, briefly; usually empty."""
 
 SHORTEN_NOTE = """Some lines were too long to speak in time. Rewrite ONLY the numbered lines \
@@ -315,17 +398,12 @@ def script_schema(count: int) -> dict:
             "omitted": {"type": "array", "items": {"type": "string"}},
             "notes": {"type": "array", "items": {"type": "string"}},
             "screen_text": {"type": "string", "enum": ["none", "subtitles", "overlay", "unknown"]},
-            # No bounds in the schema (the API takes none); read by `_band`.
-            "screen_text_top": {"type": "integer"},
-            "screen_text_bottom": {"type": "integer"},
         },
         "required": [
             "lines",
             "omitted",
             "notes",
             "screen_text",
-            "screen_text_top",
-            "screen_text_bottom",
         ],
         "additionalProperties": False,
     }
@@ -393,7 +471,43 @@ class ClaudeScriptWriter:
             omitted=script.omitted,
             notes=script.notes,
             screen_text=script.screen_text,
-            screen_text_band=script.screen_text_band,
+            input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
+            output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+        )
+
+    def look(self, request: LookRequest) -> Look:
+        import anthropic
+
+        try:
+            response = self._client.beta.messages.create(
+                model=self.model,
+                max_tokens=2_000,
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+                system=LOOK_PROMPT,
+                output_config={
+                    "effort": "low",
+                    "format": {"type": "json_schema", "schema": look_schema(len(request.places))},
+                },
+                messages=[{"role": "user", "content": look_content(request)}],
+            )
+        except anthropic.APIStatusError as exc:
+            retry = exc.status_code >= 500 or exc.status_code in (408, 409, 429)
+            message = f"{type(exc).__name__}: {str(exc)[:200]}"
+            raise ProviderError("look_failed", message, retry=retry) from exc
+        except anthropic.APIError as exc:
+            message = f"{type(exc).__name__}: {str(exc)[:200]}"
+            raise ProviderError("look_failed", message, retry=True) from exc
+        if response.stop_reason == "refusal":
+            raise ProviderError("look_declined", "the model declined", retry=False)
+        text = next((b.text for b in response.content if b.type == "text"), "")
+        try:
+            kinds = tuple(str(kind) for kind in json.loads(text)["kinds"])
+        except (ValueError, KeyError, TypeError):
+            raise ProviderError("look_unreadable", "not a list of kinds", retry=True) from None
+        usage = response.usage
+        return Look(
+            kinds=kinds,
             input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
             output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
         )
@@ -435,17 +549,31 @@ class ApiScriptWriter:
             "shorten": list(request.shorten),
             "previous": list(request.previous),
         }
-        try:
-            answer = self._post(
-                self.url.format(row_id),
-                json=body,
-                headers={"Authorization": f"Bearer {self._key}"},
+        return Script.from_json(self._ask(self.url.format(row_id), body))
+
+    def look(self, request: LookRequest) -> Look:
+        if request.job is None:
+            raise ProviderError(
+                "not_configured", "the request does not say whose it is", retry=False
             )
+        row_id, worker_id, attempt = request.job
+        body = {
+            "worker_id": worker_id,
+            "attempt": attempt,
+            "places": [place.to_json() for place in request.places],
+            "frames_jpeg": [base64.b64encode(f).decode() for f in request.frames_jpeg],
+        }
+        url = self.url.format(row_id).removesuffix("/script") + "/look"
+        return Look.from_json(self._ask(url, body))
+
+    def _ask(self, url: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            answer = self._post(url, json=body, headers={"Authorization": f"Bearer {self._key}"})
         except Exception as exc:  # the network, whatever the client calls it
             message = f"AFFILIO did not answer ({exc.__class__.__name__})"
             raise ProviderError("script_unavailable", message, retry=True) from None
         if answer.status_code == 200:
-            return Script.from_json(answer.json())
+            return answer.json()
         try:
             error = answer.json().get("error") or {}
         except ValueError:
@@ -476,6 +604,7 @@ class Providers:
     transcriber: Transcriber
     writer: ScriptWriter
     speaker: Speaker
+    reader: Reader | None = None  # without one, no text in the picture is looked for
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -505,4 +634,5 @@ def from_settings(settings: Settings, post: Any = None) -> Providers:
         transcriber=providers_local.WhisperTranscriber(settings),
         writer=ApiScriptWriter(settings, post) if remote else ClaudeScriptWriter(settings),
         speaker=providers_local.VieneuSpeaker(settings),
+        reader=providers_local.RapidOcrReader(),
     )

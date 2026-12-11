@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001 - Chinese punctuation in what a reader finds on screen
 """Automatic Vietnamese localization (S1.2): trigger, stages, artifacts, fitting, fallbacks.
 Providers are stand-ins: no model and no network is used here."""
 
@@ -21,7 +22,7 @@ from affilio.core.enums import (
 )
 from affilio.modules.media.models import MediaAsset
 from affilio.modules.media.probe import FFprobe
-from affilio.modules.studio import edits, localize, providers, service, voice
+from affilio.modules.studio import edits, localize, providers, screen_text, service, voice
 from affilio.modules.studio import schemas as s
 from affilio.modules.studio.models import (
     StudioArtifact,
@@ -32,6 +33,7 @@ from affilio.modules.studio.models import (
 from affilio.modules.studio.providers import Phrase, ProviderError, Script, Transcript
 from affilio.modules.studio.providers_local import phrases_from_words
 from affilio.modules.studio.recipes import load_recipe
+from affilio.modules.studio.screen_text import Found, Place, Region, places_of, regions_of
 from tests.media_helpers import FFPROBE, requires_ffmpeg
 from tests.test_studio_edits import Crash, World, needs_font, restricted  # noqa: F401
 
@@ -65,7 +67,8 @@ class FakeWriter:
 
     def __init__(self, lines=None, *, tokens=(1000, 200), bad: int = 0) -> None:
         self.lines, self.tokens, self.bad = lines, tokens, bad
-        self.band: tuple[int, int] | None = None  # where it says the source's captions are
+        self.kinds: tuple[str, ...] | None = None  # what it says each place is
+        self.looks: list[providers.LookRequest] = []
         self.requests: list[providers.ScriptRequest] = []
 
     def write(self, request: providers.ScriptRequest) -> Script:
@@ -84,10 +87,32 @@ class FakeWriter:
             lines=lines,
             omitted=("giá 99 tệ",),
             screen_text="subtitles",
-            screen_text_band=self.band,
             input_tokens=self.tokens[0],
             output_tokens=self.tokens[1],
         )
+
+
+def _look(self, request: providers.LookRequest) -> providers.Look:
+    self.looks.append(request)
+    kinds = self.kinds if self.kinds is not None else ("text",) * len(request.places)
+    return providers.Look(kinds=tuple(kinds), input_tokens=500, output_tokens=50)
+
+
+FakeWriter.look = _look
+
+
+class FakeReader:
+    """Finds, in every frame it is shown, the text a test put on the screen."""
+
+    name, model = "fake-ocr", "v1"
+
+    def __init__(self) -> None:
+        self.on_screen: list[tuple] = []  # (text, left, top, right, bottom)
+        self.read_frames = 0
+
+    def read(self, frames):
+        self.read_frames += len(frames)
+        return [[Found(text, 0.97, *box) for text, *box in self.on_screen] for _ in frames]
 
 
 class FakeSpeaker:
@@ -123,6 +148,7 @@ class Bench:
             }
         )
         self.asr, self.llm, self.tts = FakeTranscriber(), FakeWriter(), FakeSpeaker()
+        self.ocr = FakeReader()
 
     def ask(self, source=None, *, mode=None, speed=None, **kw) -> StudioLocalization:
         source = source or self.world.source(**kw)
@@ -135,7 +161,7 @@ class Bench:
             self.settings,
             self.world.registry,
             self.world.factory,
-            providers.Providers(self.asr, self.llm, self.tts),
+            providers.Providers(self.asr, self.llm, self.tts, self.ocr),
             worker_id="gpu/1/x",
             **kw,
         )
@@ -232,7 +258,7 @@ def test_a_source_becomes_a_voiced_over_final_awaiting_review(bench: Bench) -> N
     recipe = load_recipe(edit.recipe.body)
     # The owner's default (2026-12-10): the Vietnamese voice over the source's own sound,
     # which stays, quieter. Larger subtitles on a plate of one colour.
-    assert localize.options_of(done) == ("voiceover", 1.0) and recipe.schema_version == 3
+    assert localize.options_of(done) == ("voiceover", 1.0) and recipe.schema_version == 4
     assert recipe.audio.original == "keep" and recipe.audio.voice.mode == "track"
     assert recipe.audio.original_gain_db == localize.ORIGINAL_UNDER_DB < 0 and recipe.speed == 1
     assert (recipe.subtitles.background, recipe.subtitles.box_colour) == ("box", "#FFD60A")
@@ -249,14 +275,16 @@ def test_a_source_becomes_a_voiced_over_final_awaiting_review(bench: Bench) -> N
     assert stages == [
         ("transcribe", ok, 0),
         ("script", ok, 4000),
+        ("read", ok, 0),  # the picture read for Chinese text: none, so nobody is asked
         ("voice", ok, 0),
         ("voice", ok, 0),
     ]
     assert done.cost_micro_usd == 4000
     assert done.stats["language"] == "zh" and done.stats["lines"] == 2
     assert any("left out: giá 99 tệ" in n for n in done.notes)
-    assert any("Chinese text on screen" in n for n in done.notes)
-    for kind, n in (("TRANSCRIPT", 1), ("SCRIPT", 1), ("VOICE_LINE", 2), ("VOICE_TRACK", 1)):
+    assert recipe.blur_rects == ()  # no Chinese text was found on the picture
+    # Two kept with the scripts: the script, and what was found in the picture.
+    for kind, n in (("TRANSCRIPT", 1), ("SCRIPT", 2), ("VOICE_LINE", 2), ("VOICE_TRACK", 1)):
         assert bench.count(StudioArtifactKind[kind]) == n
     # The render is an ordinary edit; its outcome settles the localization.
     bench.render()
@@ -323,7 +351,7 @@ def test_videos_without_speech_are_reframed_and_shown_to_someone(bench: Bench) -
     done = bench.step()
     assert (done.reason, done.stage) == ("no_speech", Stage.REQUESTED)
     edit = bench.world.session.get(StudioEdit, done.edit_id)
-    assert edit.recipe.schema_version == 3 and edit.voice_artifact_id is None
+    assert edit.recipe.schema_version == 4 and edit.voice_artifact_id is None
     assert load_recipe(edit.recipe.body).audio.original == "keep"
     assert not bench.llm.requests and not bench.tts.spoken  # nothing is written or said
     bench.render()
@@ -374,7 +402,7 @@ def test_lines_that_never_fit_fall_back_to_subtitles_on_the_original_sound(bench
     done = bench.step()
     assert (done.reason, done.stage) == ("voice_fallback", Stage.REQUESTED)
     edit = done.edit
-    assert edit.recipe.schema_version == 3 and edit.voice_artifact_id is None
+    assert edit.recipe.schema_version == 4 and edit.voice_artifact_id is None
     assert load_recipe(edit.recipe.body).audio.original == "keep"
     assert len(edit.subtitle_track.body["cues"]) == 2 and edit.request_key == f"loc-{row.id}-subs"
     assert any("could not be spoken in time" in n for n in done.notes)
@@ -425,33 +453,134 @@ def test_the_output_may_run_faster_or_slower_than_the_source(bench: Bench) -> No
 
 
 @needs_font
-def test_the_sources_captions_are_blurred_under_the_vietnamese_subtitles(bench: Bench) -> None:
-    bench.llm.band = (76, 86)
-    row = bench.ask()
+def test_chinese_text_on_the_picture_is_blurred_where_it_is(bench: Bench) -> None:
+    bench.ocr.on_screen = [
+        ("动作一：准备姿势", 15, 10, 85, 18),
+        ("在完全不感觉到疼痛的", 20, 70, 80, 78),
+        ("某某工作室", 80, 2, 98, 6),  # a studio's name in the corner
+        ("@handle_01", 2, 2, 20, 6),  # not Chinese: never a reason to blur
+    ]
+    bench.llm.kinds = ("keep", "text", "captions")  # in reading order: top to bottom
+    row = bench.ask()  # a landscape source: kept whole in the middle of the portrait frame
     done = bench.step()
     recipe = load_recipe(done.edit.recipe.body)
-    # A little more than the writer saw, and the Vietnamese subtitles in its middle.
-    assert (recipe.blur.top_pct, recipe.blur.bottom_pct) == (74.5, 87.5)
-    assert recipe.subtitles.centre_pct == 81 and recipe.subtitles.background == "box"
-    assert any("blurred, with the Vietnamese subtitles over them" in n for n in done.notes)
-    assert not any("nothing was covered" in n for n in done.notes)
-    bench.render()  # the strip is a real filter: the render runs and passes its checks
+    assert recipe.schema_version == 4 and len(recipe.blur_rects) == 2
+    media = row.source.media_asset
+    assert media.width > media.height
+    # Found in the source's frame, blurred in the output frame: the picture is a band in the
+    # middle of it, so both rectangles are inside that band.
+    band = 1080 * media.height / media.width / 1920 * 100
+    low, high = 50 - band / 2, 50 + band / 2
+    title, spoken = recipe.blur_rects
+    assert (
+        low - 2 < title.top_pct < title.bottom_pct < spoken.top_pct < spoken.bottom_pct < high + 2
+    )
+    assert title.top_pct == pytest.approx(low + band * 0.10 - localize.BLUR_MARGIN, abs=0.1)
+    assert (title.left_pct, title.right_pct) == (13.5, 86.5)
+    # Captions are centred and change length: a little wider than the line that was seen.
+    assert (spoken.left_pct, spoken.right_pct) == (14.5, 85.5)
+    # The Vietnamese subtitles sit over the captions, not over the title.
+    assert spoken.top_pct < recipe.subtitles.centre_pct < spoken.bottom_pct
+    assert any("2 place(s) blurred" in n for n in done.notes)
+    # The writer was asked about the three Chinese places only, with a few frames to see.
+    [seen] = bench.llm.looks
+    assert [p.samples[0] for p in seen.places] == [
+        "某某工作室",
+        "动作一：准备姿势",
+        "在完全不感觉到疼痛的",
+    ]
+    assert 1 <= len(seen.frames_jpeg) <= providers.MAX_LOOK_FRAMES
+    assert bench.ocr.read_frames == localize.LOOK_FRAMES[0]  # a 4 s video: the fewest frames
+    assert [c.cost_micro_usd for c in bench.calls("look")] == [1500]
+    assert [c.cost_micro_usd for c in bench.calls("read")] == [0] and done.cost_micro_usd == 5500
+    bench.render()  # the rectangles are real filters: the render runs and passes its checks
     assert bench.fresh(row.id).state == State.READY, bench.fresh(row.id).error
-    # No captions, or a writer that cannot say where they are: nothing is blurred.
-    read = providers.Script.from_json
-    assert (
-        read({"lines": [], "screen_text_top": 0, "screen_text_bottom": 0}).screen_text_band is None
+    # Made again: the picture is not read and the writer not asked a second time.
+    localize.rework(bench.world.session, bench.fresh(row.id), mode="subtitles")
+    bench.world.session.commit()
+    again = bench.step()
+    assert len(bench.llm.looks) == 1 and bench.ocr.read_frames == localize.LOOK_FRAMES[0]
+    assert len(load_recipe(again.edit.recipe.body).blur_rects) == 2
+
+
+def test_no_text_no_question_and_a_writer_that_cannot_sort_it_is_asked_again(bench: Bench) -> None:
+    bench.ask()
+    done = bench.step()  # nothing on screen: the writer is not asked, nothing is blurred
+    recipe = load_recipe(done.edit.recipe.body)
+    assert bench.llm.looks == [] and recipe.blur_rects == ()
+    assert recipe.subtitles.centre_pct is None and not bench.calls("look")
+    # A wrong count, twice: the video waits for another try instead of going out unblurred.
+    bench.ocr.on_screen = [("动作一：准备姿势", 15, 10, 85, 18)]
+    bench.llm.kinds = ("text", "text")
+    bench.ask(seconds=5.0)
+    stuck = bench.step()
+    assert (stuck.state, stuck.error_code) == (State.WAITING, "look_failed")
+    assert len(bench.llm.looks) == 2
+
+
+def test_findings_become_places_and_places_become_regions() -> None:
+    """The findings of a real video (production, 2026-12-11): a title that changes, captions
+    at two heights, a four-line disclaimer; and a symbol that is not text."""
+    note = [
+        ("仅为个案效果建议线下就医", 31, 92, 69, 94),
+        ("结合舌诊，脉象，问诊等详细辨证后得出", 23, 94, 77, 96),
+        ("代茶饮、食疗、穴位推拿不能代替药物治疗、只能起到辅助作用", 8, 96, 92, 98),
+        ("如有不适，请及时线下就医，中医需专业辨证，一人一方", 12, 98, 88, 100),
+    ]
+    frames = [
+        [("动作一：准备姿势", 21, 12, 79, 16), *note],
+        [("动作二：手肘支撑", 20, 12, 80, 16), ("在完全不感觉到疼痛的", 14, 34, 86, 38), *note],
+        [("动作三：手掌支撑", 21, 12, 79, 16), ("尽可能的将我们上半身推高", 7, 25, 93, 28), *note],
+        [("动作四：仰面环抱双腿", 13, 12, 87, 16), ("®", 46, 28, 49, 32), *note],
+        [("动作四：仰面环抱双腿", 13, 12, 87, 16), ("轻柔的牵拉我们的腰椎", 14, 25, 86, 28), *note],
+        [("动作四：仰面环抱双腿", 13, 12, 87, 16), ("可以舒缓久坐劳损", 21, 24, 79, 29), *note],
+    ]
+    frames += [[("香", 44, 14, 53, 29)]] + [[]] * 5  # a character on a wall, once; then nothing
+    places = places_of([[Found(text, 0.98, *box) for text, *box in frame] for frame in frames])
+    boxes = [(p.left, p.top, p.right, p.bottom, p.frames) for p in places]
+    assert boxes == [
+        (13, 12, 87, 16, 6),  # the title, as wide as its longest wording
+        (7, 24, 93, 29, 3),  # captions, upper line
+        (14, 34, 86, 38, 1),  # captions, lower line
+        (31, 92, 69, 94, 6),
+        (23, 94, 77, 96, 6),
+        (8, 96, 92, 98, 6),
+        (12, 98, 88, 100, 6),
+    ]
+    assert places[0].samples[0] == "动作四：仰面环抱双腿" and places[0].of == 12
+    assert places[1].seen == (2, 4, 5)
+    told = Place.from_json(places[1].to_json())  # what a writer is told: not when
+    assert (told.samples, told.frames, told.seen) == (places[1].samples, 3, ())
+    # 12 frames of a 12 s video: one a second. Text that is there in half the frames or more
+    # is blurred all the time; the rest while it shows, a second before and after.
+    regions = regions_of(places, ["text", "captions", "captions", *["text"] * 4], 12_000)
+    assert regions == (
+        Region("text", 13, 12, 87, 16),
+        Region("captions", 3, 24, 97, 29, ((1500, 6500),)),
+        Region("captions", 10, 34, 90, 38, ((500, 2500),)),
+        Region("text", 8, 92, 92, 100),  # four steady lines that touch: one block
     )
-    assert (
-        read({"lines": [], "screen_text_top": 90, "screen_text_bottom": 40}).screen_text_band
-        is None
-    )
-    assert (
-        read({"lines": [], "screen_text_top": 5, "screen_text_bottom": 95}).screen_text_band is None
-    )
-    assert read({"lines": []}).screen_text_band is None
-    kept = read(providers.Script(lines=(), screen_text_band=(76, 86)).to_json())
-    assert kept.screen_text_band == (76, 86)
+    assert Region.from_json(regions[1].to_json()) == regions[1]
+    assert Region.from_json(["text", 1, 2, 3, 4]).spans == ()  # as stored before there were times
+    # What a writer holds back is not blurred, whatever else it calls it.
+    kept = regions_of(places, ["keep", "captions", "logo", *["keep"] * 4], 12_000)
+    assert [r.kind for r in kept] == ["captions"]
+    with pytest.raises(ValueError):
+        regions_of(places, ["text"], 12_000)
+    # Many short appearances are joined, the nearest first, to what a recipe takes.
+    often = Place(10, 10, 90, 20, 60, 600, ("字幕",), tuple(range(0, 600, 10)))
+    spans = screen_text.spans_of(often, 600_000)
+    assert len(spans) == screen_text.MAX_SPANS and spans[0][0] == 0 and spans[-1][1] <= 600_000
+    # A weak reading and text that is not Chinese are no places at all.
+    assert places_of([[Found("动作", 0.3, 1, 1, 9, 9), Found("SALE 50%", 0.99, 1, 1, 9, 9)]]) == []
+    # Outside the picture after reframing: nothing to blur.
+    profile = localize.PROFILES["reels-1080x1920-h264-v1"]
+    edge = Region("text", 0, 40, 3, 60)  # the left edge of a landscape source
+    assert localize.output_rect(edge, 1920, 1080, profile, "fill") is None
+    assert localize.output_rect(edge, 1920, 1080, profile, "fit") is not None
+    # A portrait source of the frame's own shape: the same place, a little larger.
+    same = localize.output_rect(Region("captions", 10, 70, 90, 78), 1080, 1920, profile, "fill")
+    assert same == ("captions", 8.5, 68.5, 91.5, 79.5)
 
 
 @needs_font
@@ -814,6 +943,7 @@ def test_another_machine_asks_the_server_for_its_script(
 
     world = bench.world
     row = bench.ask()
+    bench.ocr.on_screen = [("动作一：准备姿势", 15, 10, 85, 18)]
     engine_env(monkeypatch, media_dirs, world.organization)
     get_settings.cache_clear()
     _, secret = identity_service.create_api_key(
@@ -837,7 +967,21 @@ def test_another_machine_asks_the_server_for_its_script(
             [asked] = server_writer.requests
             assert [p.text for p in asked.phrases] == [p.text for p in ZH.phrases]
             assert len(asked.frames_jpeg) == 3 and asked.frames_jpeg[0][:2] == b"\xff\xd8"
-            assert done.cost_micro_usd == 4000  # tokens came back and were costed by the worker
+            # Tokens came back and were costed by the worker: the script and the look.
+            assert done.cost_micro_usd == 5500
+            [looked] = server_writer.looks
+            assert [p.samples for p in looked.places] == [("动作一：准备姿势",)]
+            assert looked.places[0].of == localize.LOOK_FRAMES[0]
+            assert looked.frames_jpeg and looked.frames_jpeg[0][:2] == b"\xff\xd8"
+            look_url = f"/api/v1/studio/localizations/{row.id}/look"
+            place = {"box": [15, 10, 85, 18], "frames": 3, "of": 12, "samples": ["动作"]}
+            ask = {"worker_id": "gpu/1/x", "attempt": 1, "places": [place]}
+            key = {"Authorization": f"Bearer {secret}"}
+            # As the script: only for a localization its worker is running now.
+            assert server.post(look_url, json=ask, headers=key).status_code == 409
+            assert server.post(look_url, json=ask).status_code == 401
+            none = server.post(look_url, json={**ask, "places": []}, headers=key)
+            assert none.status_code == 422
             [call] = bench.calls("script")
             assert (call.provider, call.status.value) == ("affilio-api", "succeeded")
             # The key writes scripts only for a localization its worker is running now.

@@ -23,6 +23,7 @@ SCHEMA_VERSION = 1
 ENGINE = "translate-reel@1"
 ENGINE_V2 = "translate-reel@2"
 ENGINE_V3 = "translate-reel@3"
+ENGINE_V4 = "translate-reel@4"
 MAX_RECIPE_BYTES = 16 * 1024
 MAX_TRACK_BYTES = 512 * 1024
 MAX_CUES = 2000
@@ -96,6 +97,10 @@ FontFamily = Literal["Be Vietnam Pro", "Noto Sans", "DejaVu Sans"]
 _Frozen = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 Colour = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$")]
 Fraction01 = Annotated[float, Field(ge=0.0, le=1.0)]
+Fraction100 = Annotated[float, Field(ge=0.0, le=100.0)]
+MAX_BLUR_RECTS = 12
+MAX_BLUR_SPANS = 40
+Ms = Annotated[int, Field(ge=0, le=10 * 60 * 1000)]
 
 
 class CropRect(BaseModel):
@@ -274,12 +279,47 @@ class RecipeV3(RecipeV2):
     blur: BlurBand | None = None
 
 
+class BlurRect(BaseModel):
+    """A rectangle of the output frame, blurred for the whole video: where the source has text
+    burned in (ADR 0023). Percent of the frame's width and height, from its top left."""
+
+    model_config = _Frozen
+
+    left_pct: Fraction100
+    top_pct: Fraction100
+    right_pct: Fraction100
+    bottom_pct: Fraction100
+    # When, in milliseconds of the source (before `speed`), as [start, end] in order. Empty:
+    # for the whole video.
+    spans: Annotated[tuple[tuple[Ms, Ms], ...], Field(max_length=MAX_BLUR_SPANS)] = ()
+
+    @model_validator(mode="after")
+    def _a_rectangle(self) -> BlurRect:
+        if self.right_pct - self.left_pct < 2.0 or self.bottom_pct - self.top_pct < 2.0:
+            raise ValueError("a blurred rectangle is at least 2 percent wide and high")
+        before = -1
+        for start, end in self.spans:
+            if start <= before or end - start < 100:
+                raise ValueError("blur times are in order, apart, and at least 0.1 s long")
+            before = end
+        return self
+
+
+class RecipeV4(RecipeV3):
+    """Schema version 4: version 3 plus rectangles to blur, each where it is and no wider."""
+
+    schema_version: Literal[4]  # type: ignore[assignment]
+    engine: Literal["translate-reel@4"]  # type: ignore[assignment]
+    blur_rects: Annotated[tuple[BlurRect, ...], Field(max_length=MAX_BLUR_RECTS)] = ()
+
+
 # Every version that can be loaded. A stored recipe keeps the version it was written in: it
 # is never rewritten, and its `recipe_id` never changes.
 VERSIONS: dict[int, tuple[str, type[Recipe]]] = {
     1: (ENGINE, Recipe),
     2: (ENGINE_V2, RecipeV2),
     3: (ENGINE_V3, RecipeV3),
+    4: (ENGINE_V4, RecipeV4),
 }
 
 

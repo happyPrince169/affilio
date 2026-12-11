@@ -30,6 +30,7 @@ LOUDNESS_RANGE = 11
 MIN_SOURCE_EDGE = 240
 BLUR_RADIUS = 28  # at 1920 high; with BLUR_POWER passes no letter can be read
 BLUR_POWER = 3
+BLUR_SIGMA = (16.0, 44.0)  # at 1920 high; 0.3 of a rectangle's height between these
 # A path that needs no escaping inside a filter description. Studio names these files itself.
 _FILTER_SAFE = re.compile(r"^/[A-Za-z0-9_./-]+$")
 
@@ -173,6 +174,21 @@ def video_filter(
         steps.append(
             f"split[m][s];[s]crop={w}:{strip}:0:{y},"
             f"boxblur={luma}:{BLUR_POWER}:{max(1, luma // 2)}:{BLUR_POWER}[b];[m][b]overlay=0:{y}"
+        )
+    for index, rect in enumerate(getattr(recipe, "blur_rects", ())):
+        # Each rectangle is cut out, blurred until no stroke is left and laid back in place.
+        x = int(w * rect.left_pct / 100) // 2 * 2
+        y = int(h * rect.top_pct / 100) // 2 * 2
+        rw = min(_even(w * (rect.right_pct - rect.left_pct) / 100), w - x)
+        rh = min(_even(h * (rect.bottom_pct - rect.top_pct) / 100), h - y)
+        sigma = max(BLUR_SIGMA[0], min(BLUR_SIGMA[1], rh * 0.3)) * h / 1920
+        # Only while text is there: the times are the source's, and nothing has changed
+        # the clock yet at this point of the chain.
+        when = "+".join(f"between(t,{a / 1000:.3f},{b / 1000:.3f})" for a, b in rect.spans)
+        steps.append(
+            f"split[m{index}][s{index}];[s{index}]crop={rw}:{rh}:{x}:{y},"
+            f"gblur=sigma={sigma:.1f}:steps=2[b{index}];[m{index}][b{index}]overlay={x}:{y}"
+            + (f":enable='{when}'" if when else "")
         )
     if subtitles is not None:
         # After scaling: the .ass file is laid out in output pixels.

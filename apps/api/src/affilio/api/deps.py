@@ -72,7 +72,7 @@ INTEGRATION_KEY_ALLOWED: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     (frozenset({"GET"}), re.compile(r"^/products/ingest/[^/]+$")),
     (frozenset({"GET"}), re.compile(r"^/integrations/me$")),
     (frozenset({"POST"}), re.compile(r"^/studio/edits/[0-9a-f-]{36}/render$")),
-    (frozenset({"POST"}), re.compile(r"^/studio/localizations/[0-9a-f-]{36}/script$")),
+    (frozenset({"POST"}), re.compile(r"^/studio/localizations/[0-9a-f-]{36}/(script|look)$")),
 )
 BEARER_PREFIX = "bearer "
 

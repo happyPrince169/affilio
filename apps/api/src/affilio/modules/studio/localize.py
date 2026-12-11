@@ -51,7 +51,7 @@ from affilio.modules.media.models import MediaAsset, MediaFileVariant
 from affilio.modules.media.probe import FFprobe, ProbeError
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.media.service import scan_retry_backoff
-from affilio.modules.studio import edits, storage, subtitles, voice
+from affilio.modules.studio import edits, screen_text, storage, subtitles, voice
 from affilio.modules.studio import providers as p
 from affilio.modules.studio.models import (
     StudioArtifact,
@@ -62,11 +62,15 @@ from affilio.modules.studio.models import (
 )
 from affilio.modules.studio.providers_local import extract_audio
 from affilio.modules.studio.recipes import (
+    MAX_BLUR_RECTS,
+    PROFILES,
+    OutputProfile,
     RecipeError,
     SubtitleTrack,
     load_recipe,
     load_track,
 )
+from affilio.modules.studio.screen_text import Region
 from affilio.modules.studio.video import FfmpegError
 from affilio.modules.studio.workers import db_now
 
@@ -91,7 +95,9 @@ SPEED_BOUNDS = (0.75, 1.5)
 ORIGINAL_UNDER_DB = -16.0  # the source's sound under a voice-over
 # Vietnamese subtitles: larger, dark on a plate of one colour that hides what is under it.
 SUBTITLE_STYLE = {"background": "box", "colour": "#111111", "box_colour": "#FFD60A"}
-BLUR_MARGIN = 1.5  # percent of the frame added above and below where the captions were seen
+BLUR_MARGIN = 1.5  # percent of the output frame added around where text was seen
+LOOK_FRAMES = (12, 300)  # frames read to find text burned into the picture: fewest, most
+LOOK_PER_SECOND = 1.0  # and how many for each second of the video in between
 # A Vietnamese version in one of these states may be made again.
 REWORKABLE = frozenset({State.READY, State.NEEDS_ATTENTION, State.FAILED, State.CANCELLED})
 
@@ -437,6 +443,26 @@ def edit_key(row: StudioLocalization, kind: str) -> str:
     return f"loc-{row.id}-{kind}{again}"
 
 
+def output_rect(
+    region: Region, width: int, height: int, profile: OutputProfile, crop: str
+) -> tuple[str, float, float, float, float] | None:
+    """A place in the source's frame as (kind, left, top, right, bottom) in percent of the
+    output frame, a little larger, cut to the frame. None when the reframing leaves it outside
+    the picture. `fit` keeps the whole source inside the frame, `fill` covers the frame."""
+    fw, fh = profile.width, profile.height
+    scale = min(fw / width, fh / height) if crop == "fit" else max(fw / width, fh / height)
+    x0, y0 = (fw - width * scale) / 2, (fh - height * scale) / 2  # the source's corner
+    left = (x0 + region.left / 100 * width * scale) / fw * 100 - BLUR_MARGIN
+    right = (x0 + region.right / 100 * width * scale) / fw * 100 + BLUR_MARGIN
+    top = (y0 + region.top / 100 * height * scale) / fh * 100 - BLUR_MARGIN
+    bottom = (y0 + region.bottom / 100 * height * scale) / fh * 100 + BLUR_MARGIN
+    left, top = round(max(0.0, left), 2), round(max(0.0, top), 2)
+    right, bottom = round(min(100.0, right), 2), round(min(100.0, bottom), 2)
+    if right - left < 2.0 or bottom - top < 2.0:
+        return None
+    return region.kind, left, top, right, bottom
+
+
 def wav_ms(path: Path) -> int:
     with wave.open(str(path), "rb") as handle:
         return round(handle.getnframes() * 1000 / handle.getframerate())
@@ -633,9 +659,11 @@ class Localizer:
         portrait = (media.height or 0) > (media.width or 0)
         mode, speed = options_of(row)
         stats.update(mode=mode, speed=speed)
-        base = {
-            "schema_version": 3,
-            "engine": "translate-reel@3",
+        shown = edits.source_info(media)  # as it is shown: rotation applied
+        profile = PROFILES["reels-1080x1920-h264-v1"]
+        base: dict[str, Any] = {
+            "schema_version": 4,
+            "engine": "translate-reel@4",
             "crop": {"mode": "fill" if portrait else "fit"},
             "speed": speed,
         }
@@ -720,25 +748,45 @@ class Localizer:
                 f"{total_ms / 1000:.0f} s long: more than a Reel ({reel:.0f} s). It can be "
                 "reviewed and downloaded, not posted as a Reel by AFFILIO"
             )
-        style: dict[str, Any] = {"font": font, **SUBTITLE_STYLE}
-        if script.screen_text == "subtitles" and script.screen_text_band is not None:
-            # The source's captions are blurred for the whole video and the Vietnamese
-            # subtitles go over them (owner, 2026-12-10; ADR 0023). Nothing else is touched.
-            top, bottom = script.screen_text_band
-            top, bottom = max(0.0, top - BLUR_MARGIN), min(100.0, bottom + BLUR_MARGIN)
-            base["blur"] = {"top_pct": top, "bottom_pct": max(bottom, top + 3.0)}
-            style["centre_pct"] = min(95.0, max(5.0, (top + bottom) / 2))
-            notes.append(
-                "Chinese captions on screen: blurred, with the Vietnamese subtitles over them "
-                f"({top:.0f}-{bottom:.0f}% down the frame)"
-            )
-        elif script.screen_text in ("subtitles", "overlay"):
-            notes.append(f"Chinese text on screen ({script.screen_text}); nothing was covered")
-        if speed != 1.0:
-            notes.append(f"Output speed {speed:g} times the source's")
         self._stage(session, row, fence, Stage.SCRIPTED, stats)
         if self._cost(session, row) > self.settings.studio_localization_max_cost_micro_usd:
             return plain("over_budget", "The cost limit for one video was reached")
+        style: dict[str, Any] = {"font": font, **SUBTITLE_STYLE}
+        regions = self._look(session, row, fence, path, total_ms, folder, variant.content_hash)
+
+        def shown_ms(region: Region) -> int:
+            return sum(end - start for start, end in region.spans) or total_ms
+
+        rects = []
+        # The places that hold text longest, if there are more than a recipe takes.
+        for region in sorted(regions, key=shown_ms, reverse=True)[:MAX_BLUR_RECTS]:
+            rect = output_rect(region, shown.width, shown.height, profile, base["crop"]["mode"])
+            if rect is not None:
+                rects.append((region, rect))
+        if rects:
+            # Chinese text laid over the picture is blurred while it shows, and the
+            # Vietnamese subtitles go where the captions are (owner, 2026-12-10; ADR 0023).
+            base["blur_rects"] = [
+                {
+                    **dict(
+                        zip(("left_pct", "top_pct", "right_pct", "bottom_pct"), box, strict=True)
+                    ),
+                    "spans": [list(span) for span in region.spans],
+                }
+                for region, (_kind, *box) in rects
+            ]
+            spoken = [(region, rect) for region, rect in rects if region.kind == "captions"]
+            if spoken:
+                _region, (_kind, _left, top, _right, bottom) = max(
+                    spoken, key=lambda pair: shown_ms(pair[0])
+                )
+                style["centre_pct"] = min(95.0, max(5.0, (top + bottom) / 2))
+            notes.append(
+                f"Chinese text on screen: {len(rects)} place(s) blurred"
+                + (", the Vietnamese subtitles over the captions" if spoken else "")
+            )
+        if speed != 1.0:
+            notes.append(f"Output speed {speed:g} times the source's")
         if mode == "subtitles":
             # Asked for: the source's sound, Vietnamese subtitles, no voice at all.
             recipe = load_recipe({**base, "subtitles": style})
@@ -864,16 +912,17 @@ class Localizer:
     # ------------------------------------------------------------------- pieces
     def _frames(self, path: Path, total_ms: int, folder: Path) -> tuple[bytes, ...]:
         """A few small frames for the script writer to see what is on screen."""
+        count, name, size = FRAMES, "frame", "scale=512:-2"
         frames = []
-        for index in range(FRAMES):
-            at = total_ms * (index + 1) / (FRAMES + 1) / 1000
-            target = folder / f"frame-{index}.jpg"
+        for index in range(count):
+            at = total_ms * (index + 1) / (count + 1) / 1000
+            target = folder / f"{name}-{index}.jpg"
             done = subprocess.run(  # noqa: S603 - fixed argv
                 [
                     self.settings.media_ffmpeg_path,
                     *("-nostdin", "-hide_banner", "-loglevel", "error", "-y"),
                     *("-ss", f"{at:.2f}", "-i", str(path), "-frames:v", "1"),
-                    *("-vf", "scale=512:-2", "-q:v", "6", str(target)),
+                    *("-vf", size, "-q:v", "6", str(target)),
                 ],
                 capture_output=True,
                 timeout=120,
@@ -883,6 +932,112 @@ class Localizer:
             if done.returncode == 0 and target.is_file():
                 frames.append(target.read_bytes())
         return tuple(frames)
+
+    def _look(
+        self,
+        session: Session,
+        row: StudioLocalization,
+        fence: _Fence,
+        path: Path,
+        total_ms: int,
+        folder: Path,
+        content_hash: str,
+    ) -> tuple[Region, ...]:
+        """The places of the source's frame to blur, from their artifact or found now: the
+        reader finds Chinese text in sampled frames, the writer says what each place is."""
+        reader, writer = self.providers.reader, self.providers.writer
+        if reader is None:
+            return ()
+        key = key_of(
+            "look",
+            content_hash,
+            reader.name,
+            reader.model,
+            writer.name,
+            writer.model,
+            p.LOOK_VERSION,
+        )
+        # Kept with the scripts: it is the same writer's reading of the same video.
+        data = self._json(session, row, StudioArtifactKind.SCRIPT, key)
+        if data is not None:
+            return tuple(Region.from_json(item) for item in data.get("regions", []))
+        frames = self._samples(path, total_ms, folder)
+        with self._call(row, "read", reader.name, reader.model, key) as call:
+            found = reader.read(frames)
+            call["units"] = {"frames": len(frames)}
+        self._beat(fence)
+        places = screen_text.places_of(found)
+        regions: tuple[Region, ...] = ()
+        if places:
+            # A few frames in which the busiest places show, for the writer to see them.
+            shown = [f for f, items in zip(frames, found, strict=True) if items] or frames
+            picked = shown[:: max(1, len(shown) // p.MAX_LOOK_FRAMES)][: p.MAX_LOOK_FRAMES]
+            ask = p.LookRequest(
+                tuple(places),
+                tuple(f.read_bytes() for f in picked),
+                job=(str(row.id), fence.worker_id, fence.attempt),
+            )
+            look = None
+            for attempt in (1, 2):
+                with self._call(row, "look", writer.name, writer.model, key) as call:
+                    look = writer.look(ask)
+                    call["units"] = {
+                        "input_tokens": look.input_tokens,
+                        "output_tokens": look.output_tokens,
+                    }
+                    call["cost_micro_usd"] = round(
+                        look.input_tokens * self.settings.studio_script_input_micro_usd_per_token
+                        + look.output_tokens
+                        * self.settings.studio_script_output_micro_usd_per_token
+                    )
+                problems = p.check_look(look, ask)
+                if not problems:
+                    break
+                log.warning("studio.localize.look_refused", attempt=attempt, problems=problems[:5])
+                look = None
+            if look is None:
+                raise LocalizeError(
+                    "look_failed", "The text on screen could not be sorted", retry=True
+                )
+            regions = screen_text.regions_of(places, list(look.kinds), total_ms)
+        self._put_json(
+            session,
+            row,
+            StudioArtifactKind.SCRIPT,
+            key,
+            {
+                "places": [place.to_json() for place in places],
+                "regions": [region.to_json() for region in regions],
+            },
+        )
+        return regions
+
+    def _samples(self, path: Path, total_ms: int, folder: Path) -> list[Path]:
+        """Frames spread over the whole video, in one pass, for the reader."""
+        seconds = total_ms / 1000
+        count = int(min(LOOK_FRAMES[1], max(LOOK_FRAMES[0], seconds * LOOK_PER_SECOND)))
+        target = folder / "look"
+        target.mkdir(exist_ok=True)
+        done = subprocess.run(  # noqa: S603 - fixed argv
+            [
+                self.settings.media_ffmpeg_path,
+                *("-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(path)),
+                *(
+                    "-an",
+                    "-vf",
+                    f"fps={count}/{seconds:.3f},scale=960:960:force_original_aspect_ratio=decrease",
+                ),
+                *("-frames:v", str(count), "-q:v", "4", str(target / "%04d.jpg")),
+            ],
+            capture_output=True,
+            timeout=900,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+        if done.returncode != 0:
+            tail = done.stderr.decode("utf-8", "replace").strip()[-400:]
+            raise FfmpegError("ffmpeg_failed", tail or "ffmpeg failed")
+        return sorted(target.glob("*.jpg"))
 
     def _script(
         self, session: Session, row: StudioLocalization, ask: p.ScriptRequest, key: str
@@ -1197,6 +1352,34 @@ class ScriptRefused(Exception):  # noqa: N818 - a refusal, not a fault
     def __init__(self, code: str, message: str, *, retry: bool = False) -> None:
         super().__init__(message)
         self.code, self.message, self.retry = code, message, retry
+
+
+def look_for(
+    session: Session,
+    row_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    ask: p.LookRequest,
+    writer: p.ScriptWriter,
+) -> p.Look:
+    """As `write_script_for`: the server looks at frames only for a localization the asking
+    worker is running now."""
+    row = session.scalar(
+        select(StudioLocalization).where(
+            StudioLocalization.id == row_id, StudioLocalization.organization_id == organization_id
+        )
+    )
+    if row is None:
+        raise ScriptRefused("localization_not_found", "Localization not found")
+    worker_id, attempt = (ask.job or ("", "", 0))[1:]
+    mine = (row.worker_id, row.attempt) == (worker_id, attempt)
+    if row.state != State.PROCESSING or row.edit_id is not None or not mine:
+        raise ScriptRefused("not_your_localization", "This localization is not yours to look at")
+    if not ask.places:
+        raise ScriptRefused("request_invalid", "At least one place")
+    try:
+        return writer.look(ask)
+    except p.ProviderError as exc:
+        raise ScriptRefused(exc.code, exc.message, retry=exc.retry) from exc
 
 
 def write_script_for(

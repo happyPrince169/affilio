@@ -1095,6 +1095,7 @@ class RenderRegistration(Body):
 # ------------------------------------------------------------------- localization (S1.2)
 
 
+Pct = Annotated[float, Field(ge=0.0, le=100.0)]
 # voiceover: Vietnamese voice over the quieter original; dub: Vietnamese voice alone;
 # subtitles: the original sound with Vietnamese subtitles.
 LocalizationMode = Literal["voiceover", "dub", "subtitles"]
@@ -1176,11 +1177,37 @@ class ScriptAsk(Body):
     ] = []
 
 
+class LookPlace(Body):
+    box: tuple[Pct, Pct, Pct, Pct]
+    frames: Annotated[int, Field(ge=1, le=1000)]
+    of: Annotated[int, Field(ge=1, le=1000)]
+    samples: Annotated[
+        list[Annotated[str, StringConstraints(max_length=200)]], Field(max_length=8)
+    ] = []
+
+
+class LookAsk(Body):
+    """A worker on another machine asks the server what the places are where it found text
+    in a source's picture."""
+
+    worker_id: Annotated[str, StringConstraints(min_length=1, max_length=120)]
+    attempt: Annotated[int, Field(ge=1, le=100)]
+    places: Annotated[list[LookPlace], Field(min_length=1, max_length=24)]
+    frames_jpeg: Annotated[
+        list[Annotated[str, StringConstraints(max_length=2_100_000)]], Field(max_length=4)
+    ] = []
+
+
+class LookAnswer(BaseModel):
+    kinds: list[str]
+    input_tokens: int
+    output_tokens: int
+
+
 class ScriptAnswer(BaseModel):
     lines: list[str]
     omitted: list[str]
     notes: list[str]
     screen_text: str
-    screen_text_band: tuple[int, int] | None = None
     input_tokens: int
     output_tokens: int

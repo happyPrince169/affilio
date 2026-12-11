@@ -22,7 +22,7 @@ RUN fc-cache -f && fc-list "Be Vietnam Pro" | grep -q Bold
 RUN uv pip install --no-cache --python /opt/venv/bin/python \
       torch==2.15.0 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cu132
 RUN uv pip install --no-cache --python /opt/venv/bin/python \
-      "transformers==4.57.6" "silero-vad" "vieneu==3.8.7" \
+      "transformers==4.57.6" "silero-vad" "vieneu==3.8.7" "rapidocr-onnxruntime==1.4.4" \
  && /opt/venv/bin/python -c "import affilio.main, affilio.worker.studio"
 ENV HF_HOME=/models/hf \
     TORCH_HOME=/models/torch \
