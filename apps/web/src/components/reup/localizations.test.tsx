@@ -73,7 +73,7 @@ describe("Vietnamese versions", () => {
   it("shows each video with one plain sentence and the right next step", async () => {
     show([
       row(),
-      row({ id: "l2", source_title: "Music only", state: "needs_attention", reason: "no_speech" }),
+      row({ id: "l2", source_title: "Music only", state: "ready", reason: "no_speech" }),
       row({
         id: "l3",
         source_title: "Being made",
