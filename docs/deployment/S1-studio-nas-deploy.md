@@ -203,6 +203,48 @@ the full local checks are not green on the exact commit that is synced.
 | Verified on the PC | recognition and voice on the GPU with AFFILIO's own adapters; one real source end to end (recognition, script by Claude through the server route, voice, render, hand-off) with a pilot database on the laptop and files on the PC's SSD |
 | **Not verified** | the worker loop on the PC with real models; anything over the SMB share; the tunnel; the restricted database account outside tests; the publisher and exporter reading the Studio folder in their containers; the GPU image beyond a build and an import check; the 20-video pilot; Vietnamese quality by ear |
 
+## 5b. What was deployed, and what was seen (2026-12-10 and 2026-12-11)
+
+All four stages are live. Each row is a revision that reached production; the NAS part was
+run by the operator (`pnpm nas:deploy check`, then `deploy`), the PC part by Claude (image
+built in `~/affilio-worker/build`, `AFFILIO_GPU_IMAGE` in `.env`, `docker compose up -d`).
+
+| When (UTC) | Revision | NAS | PC worker | What it brought |
+|------------|----------|-----|-----------|-----------------|
+| 12-10 13:11 | `7e68edb` | deployed | `7e68edb` | long videos kept as finals; rewrite rounds |
+| 12-10 16:00 | `14574f3` | deployed (migration 0037) | `14574f3` | voice-over, dub, subtitles only; speed; Rework; voice-fit fixes |
+| 12-11 05:53 | `234d3bd` | deployed | `234d3bd` (06:00) | Chinese on-screen text found by OCR and blurred; recipe version 4 |
+| 12-11 06:08 | `378d1ae` | source synced, not deployed | `378d1ae` | a few unfittable lines left unspoken, the voice kept |
+| 12-11 06:50 | `e539558` | source synced, not deployed | `e539558` | original set 10 dB under the voice by measured loudness |
+
+The last two change only what the worker executes (`localize.py`), so the API on the NAS still
+runs `234d3bd`; its source folder is at `e539558` and the next deploy carries it.
+
+Seen on production:
+
+- Stage C: the tunnel service (`affilio-tunnel.service`, user unit with linger) carries
+  PostgreSQL and the API to the PC's loopback; the machine `leosun-pc` was allowed in the
+  screen; renders written over SMB are read, hashed and registered by the NAS.
+- Stage D: the organization's switch is on. Videos asked for from the Library and by Rework
+  were taken by the PC within seconds. Results watched by the owner: a 50 s and a 312 s
+  video voiced over; Chinese titles, captions and a disclaimer blurred where they are; the
+  original sound under the voice judged right after the loudness fix (owner, 2026-12-11).
+- Cost recorded: 3 to 15 cents a video, the higher figures after several reworks (the cost
+  of a localization adds up over its reworks; the limit is 20 cents).
+- Faults found by these runs and fixed: the Reel-length refusal, the 1 ms rounding in the
+  voice fit, a blur strip placed in output coordinates from source coordinates, one
+  exclamation costing a video its voice, a fixed cut leaving a loud source as loud as the
+  voice. Each is described in `docs/milestones/S1.2-auto-vietnamese-dubbing.md` or ADR 0023.
+
+Rolling the PC back: `.env.bak-7e68edb` and `.env.bak-14574f3` in `~/affilio-worker` hold the
+earlier image names; the images themselves are still on the PC.
+
+Not verified: whether `STUDIO_AUTO_LOCALIZATION_ENABLED=true` is written in the NAS `.env`
+(the behaviour says so: requests run); that live publishing was switched back on after each
+deploy; the publisher and exporter reading a final from the Studio folder (no Studio final
+has been approved and posted yet); the 20-video pilot; the recorded cost against the
+Anthropic invoice.
+
 ## 6. Decisions
 
 ### 6.1 How the PC reaches PostgreSQL and the API: option A (owner, 2026-12-10)
@@ -225,7 +267,7 @@ key today is the internal `affilio-ingest` network used by the MeoScout bridge.
    `infrastructure/docker/studio-worker/fonts/` (SIL OFL 1.1, from the Google Fonts
    repository) and are copied into the GPU image; Noto Sans stays as the fallback.
 3. **Daily limit and cost limit** for production: defaults are 50 videos a day and 0.20 USD a
-   video. Still open.
+   video. Still open; a long video reworked several times came to 15 cents (2026-12-11).
 4. **Who may see the PC's key**: it is created on the NAS by the operator and typed into the
    PC's `.env`.
 
