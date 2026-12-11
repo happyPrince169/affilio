@@ -781,6 +781,22 @@ def test_cancel_and_retry(bench: Bench) -> None:
 # ------------------------------------------------------------------------ small pieces
 
 
+def test_a_window_of_speech_comes_back_as_no_more_than_could_be_said() -> None:
+    from affilio.modules.studio import providers_local
+
+    # 0.6 s of noise answered with 448 tokens of "G-g-g-g" took the whole GPU (production,
+    # 2026-12-11): a window is bounded by its length, and a video with next to no speech is
+    # not transcribed at all.
+    assert providers_local.token_cap(0.6) == 31
+    assert providers_local.token_cap(10) == 144
+    assert providers_local.token_cap(28) == 360
+    assert providers_local.token_cap(600) == 440  # never past the model's own limit
+    assert providers_local.MIN_SPEECH_MS == 1500
+    body = Path(providers_local.__file__).read_text()
+    assert "if speech_ms < MIN_SPEECH_MS:" in body
+    assert body.count("torch.cuda.empty_cache()") >= 3  # also after a failure
+
+
 def test_recognised_phrases_are_made_safe_to_build_on() -> None:
     speech = [(1000, 2500), (5000, 6000), (9000, 9800)]
     raw = [

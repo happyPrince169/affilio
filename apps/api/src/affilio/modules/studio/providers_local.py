@@ -24,6 +24,18 @@ from affilio.modules.studio.screen_text import Found
 
 SAMPLE_RATE = 16_000
 WINDOW_SECONDS = 28  # Whisper hears 30 s at a time
+# Less speech than this in the whole video is a noise, not something said: Whisper makes up
+# words for it ("G-g-g-g…", production 2026-12-11) and the video is treated as having none.
+MIN_SPEECH_MS = 1500
+
+
+def token_cap(seconds: float) -> int:
+    """Most tokens a window of speech may come back as. Nobody says more than about twelve
+    a second; without a bound, a made-up answer runs to the model's limit, and the word
+    timestamps of 448 tokens of nothing took 15 GB (production, 2026-12-11)."""
+    return int(min(440, 24 + 12 * max(seconds, 0.0)))
+
+
 PAUSE_MS = 250  # a silence this long ends a phrase
 MAX_PHRASE_CHARS = 16
 MAX_PHRASE_MS = 3000
@@ -111,7 +123,7 @@ class WhisperTranscriber:
             for s in spans
         ]
         speech_ms = sum(b - a for a, b in speech)
-        if not spans:
+        if speech_ms < MIN_SPEECH_MS:
             return Transcript(None, (), 0, duration_ms)
         windows: list[list[int]] = []
         for span in spans:
@@ -120,25 +132,30 @@ class WhisperTranscriber:
             else:
                 windows.append([span["start"], span["end"]])
         words: list[tuple[int, int, str]] = []
-        try:
-            for start, end in windows:  # one at a time: word timestamps need the memory
-                out = self._asr(
-                    {"raw": samples[start:end], "sampling_rate": SAMPLE_RATE},
-                    return_timestamps="word",
-                    generate_kwargs={"task": "transcribe"},
-                )
-                offset = start * 1000 / SAMPLE_RATE
-                for chunk in out.get("chunks", []):
-                    begin, finish = chunk.get("timestamp") or (None, None)
-                    if begin is None:
-                        continue
-                    finish = begin if finish is None else finish
-                    words.append(
-                        (round(offset + begin * 1000), round(offset + finish * 1000), chunk["text"])
-                    )
+        for start, end in windows:  # one at a time: word timestamps need the memory
+            clip = {"raw": samples[start:end], "sampling_rate": SAMPLE_RATE}
+            bound = {"task": "transcribe", "max_new_tokens": token_cap((end - start) / SAMPLE_RATE)}
+            try:
+                out = self._asr(clip, return_timestamps="word", generate_kwargs=bound)
+            except torch.OutOfMemoryError:
+                # Word timestamps did not fit: the same window with a time for each sentence,
+                # which takes a fraction of the memory. Coarser phrases beat no video.
                 torch.cuda.empty_cache()
-        except torch.OutOfMemoryError as exc:
-            raise ProviderError("gpu_out_of_memory", str(exc)[:200], retry=True) from exc
+                try:
+                    out = self._asr(clip, return_timestamps=True, generate_kwargs=bound)
+                except torch.OutOfMemoryError as exc:
+                    torch.cuda.empty_cache()  # an idle worker does not sit on the whole card
+                    raise ProviderError("gpu_out_of_memory", str(exc)[:200], retry=True) from exc
+            offset = start * 1000 / SAMPLE_RATE
+            for chunk in out.get("chunks", []):
+                begin, finish = chunk.get("timestamp") or (None, None)
+                if begin is None:
+                    continue
+                finish = begin if finish is None else finish
+                words.append(
+                    (round(offset + begin * 1000), round(offset + finish * 1000), chunk["text"])
+                )
+            torch.cuda.empty_cache()
         language = language_of("".join(word for _a, _b, word in words))
         phrases = tidy_phrases(phrases_from_words(words), speech, duration_ms)
         return Transcript(language, phrases, speech_ms, duration_ms)
