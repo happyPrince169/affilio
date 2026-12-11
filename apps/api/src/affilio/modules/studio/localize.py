@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -93,7 +94,10 @@ State, Stage = StudioLocalizationState, StudioLocalizationStage
 MODES = ("voiceover", "dub", "subtitles")
 DEFAULT_MODE = "voiceover"
 SPEED_BOUNDS = (0.75, 1.5)
-ORIGINAL_UNDER_DB = -16.0  # the source's sound under a voice-over
+# Under a voice-over the source's sound sits this far below the Vietnamese voice, measured
+# (owner, 2026-12-11: a fixed cut left a loud source as loud as the voice).
+UNDER_VOICE_DB = 10.0
+ORIGINAL_UNDER_DB = -16.0  # the cut used when the loudness cannot be measured
 # Vietnamese subtitles: larger, dark on a plate of one colour that hides what is under it.
 SUBTITLE_STYLE = {"background": "box", "colour": "#111111", "box_colour": "#FFD60A"}
 BLUR_MARGIN = 1.5  # percent of the output frame added around where text was seen
@@ -462,6 +466,39 @@ def output_rect(
     if right - left < 2.0 or bottom - top < 2.0:
         return None
     return region.kind, left, top, right, bottom
+
+
+def loudness(settings: Settings, path: Path) -> float | None:
+    """Integrated loudness of a file's sound in LUFS, as ffmpeg's loudnorm measures it. None
+    when there is nothing to measure (silence, no sound, ffmpeg's refusal)."""
+    done = subprocess.run(  # noqa: S603 - fixed argv
+        [
+            settings.media_ffmpeg_path,
+            *("-nostdin", "-hide_banner", "-i", str(path), "-vn"),
+            *("-af", "loudnorm=print_format=json", "-f", "null", "-"),
+        ],
+        capture_output=True,
+        timeout=900,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    found = re.search(rb'"input_i"\s*:\s*"(-?[0-9.]+)"', done.stderr)
+    if done.returncode != 0 or found is None:
+        return None
+    value = float(found.group(1))
+    return value if -70.0 < value < 0.0 else None
+
+
+def balance(original_lufs: float | None, voice_lufs: float | None) -> tuple[float, float]:
+    """(gain of the original, gain of the voice) in dB that put the original at least
+    `UNDER_VOICE_DB` below the voice, inside what a recipe takes. Only their difference
+    matters: the render sets the loudness of the whole afterwards."""
+    if original_lufs is None or voice_lufs is None:
+        return ORIGINAL_UNDER_DB, 0.0
+    cut = voice_lufs - UNDER_VOICE_DB - original_lufs  # what the original must change by
+    original = max(-30.0, min(0.0, cut))  # never raised: quieter than asked is fine
+    voice = max(0.0, min(6.0, original - cut))  # what a cut of 30 dB could not do
+    return round(original, 1), round(voice, 1)
 
 
 def wav_ms(path: Path) -> int:
@@ -918,7 +955,17 @@ class Localizer:
         sound: dict[str, Any] = {"original": "mute", "voice": {"mode": "track"}}
         if mode == "voiceover":
             # The source keeps its sound, quieter, and the Vietnamese voice is laid over it.
-            sound = {**sound, "original": "keep", "original_gain_db": ORIGINAL_UNDER_DB}
+            measured = (
+                loudness(self.settings, path),
+                loudness(self.settings, self.registry.studio.resolve(voice_row.relative_path)),
+            )
+            under, over = balance(*measured)
+            stats.update(original_lufs=measured[0], voice_lufs=measured[1])
+            sound = {
+                "original": "keep",
+                "original_gain_db": under,
+                "voice": {"mode": "track", "gain_db": over},
+            }
         recipe = load_recipe({**base, "subtitles": style, "audio": sound})
         spans = [
             # An unspoken line's subtitle shows for as long as the source said it.

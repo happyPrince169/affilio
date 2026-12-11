@@ -260,7 +260,13 @@ def test_a_source_becomes_a_voiced_over_final_awaiting_review(bench: Bench) -> N
     # which stays, quieter. Larger subtitles on a plate of one colour.
     assert localize.options_of(done) == ("voiceover", 1.0) and recipe.schema_version == 4
     assert recipe.audio.original == "keep" and recipe.audio.voice.mode == "track"
-    assert recipe.audio.original_gain_db == localize.ORIGINAL_UNDER_DB < 0 and recipe.speed == 1
+    # How much quieter is measured: the original ends up 10 dB under the voice, however
+    # loud each of them was.
+    quiet, loud = done.stats["original_lufs"], done.stats["voice_lufs"]
+    assert quiet is not None and loud is not None and recipe.speed == 1
+    after = (quiet + recipe.audio.original_gain_db) - (loud + recipe.audio.voice.gain_db)
+    assert after <= -localize.UNDER_VOICE_DB + 0.11
+    assert -30 <= recipe.audio.original_gain_db <= 0
     assert (recipe.subtitles.background, recipe.subtitles.box_colour) == ("box", "#FFD60A")
     assert recipe.subtitles.size_pct > 3.6 and recipe.subtitles.centre_pct is None
     assert [c["text"] for c in edit.subtitle_track.body["cues"]] == ["Câu số 1", "Câu số 2"]
@@ -447,6 +453,21 @@ def test_a_line_no_words_can_fit_is_left_unspoken_and_the_voice_is_kept(bench: B
     assert len(cues) == 3 and (cues[1]["start_ms"], cues[1]["end_ms"]) == (1600, 1900)
     # More than a tenth of the lines (and more than one): the voice would have holes.
     assert localize.MAX_UNSPOKEN_PCT == 10
+
+
+def test_the_original_is_set_under_the_voice_by_what_was_measured() -> None:
+    # Production, 2026-12-11: a source at -6.4 LUFS under a voice at -20: a fixed cut of
+    # 16 dB left them 2.4 dB apart.
+    assert localize.balance(-6.43, -19.99) == (-23.6, 0.0)
+    assert localize.balance(-13.58, -19.77) == (-16.2, 0.0)
+    # A source already quieter than that is left as it is, and the voice too.
+    assert localize.balance(-35.0, -20.0) == (0.0, 0.0)
+    assert localize.balance(-60.0, -15.0) == (0.0, 0.0)
+    # Louder than a recipe's 30 dB can cut: the voice is raised for the rest, by 6 at most.
+    assert localize.balance(-2.0, -25.0) == (-30.0, 3.0)
+    assert localize.balance(-2.0, -40.0) == (-30.0, 6.0)
+    # Nothing measured: the fixed cut.
+    assert localize.balance(None, -20.0) == (localize.ORIGINAL_UNDER_DB, 0.0)
 
 
 # ------------------------------------------------- how it is made, and making it again
