@@ -395,10 +395,22 @@ class CategoryAssignmentSource(StrEnum):
     FOLDER = "folder"
     MANUAL = "manual"
     IMPORT = "import"
-    AI_FUTURE = "ai_future"  # reserved; no AI classification exists yet
+    # Chosen by AI from the organization's own list (P1: a Studio final's content type).
+    # The stored value keeps the name it was reserved under.
+    AI_FUTURE = "ai_future"
     PATH = "path"  # derived from the structured finals path (facet classification)
     UPLOAD = "upload"  # derived from the taxonomy the editor chose at upload (fast track F1)
     OVERRIDE = "override"  # facet value set by a person; wins over folder-derived facets (F2)
+    LINEAGE = "lineage"  # taken from the source a Studio final was made from (P1)
+
+
+class PageGoal(StrEnum):
+    """What a Page is run for (P1). Shown to whoever places videos; not scored yet."""
+
+    AFFILIATE_SALES = "affiliate_sales"  # clicks and orders through affiliate links
+    GROW_AUDIENCE = "grow_audience"  # followers and reach
+    ENGAGEMENT = "engagement"  # keep a community talking
+    BRAND = "brand"  # build a name
 
 
 class CategoryFacet(StrEnum):

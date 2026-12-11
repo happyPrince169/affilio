@@ -15,6 +15,7 @@ Scoring (documented in docs/architecture/channel-routing.md):
     PREFER on a secondary     +25 each
     ALLOW  on a secondary     +15 each
     profile.primary_category in the primary's lineage  +10
+    the Page's type is the video's content type        +30   (P1, ADR 0024)
 BLOCK on the primary or any secondary → ineligible (BLOCK beats ALLOW/PREFER regardless of
 depth). Routing disabled / account disabled → ineligible. Score 0 → "not recommended" but
 still selectable with a warning (low relevance). Recommended threshold: score ≥ 70.
@@ -34,8 +35,9 @@ SCORE_ALLOW_PRIMARY = 70
 SCORE_PREFER_SECONDARY = 25
 SCORE_ALLOW_SECONDARY = 15
 SCORE_PROFILE_PRIMARY = 10
+SCORE_TYPE = 30
 RECOMMEND_THRESHOLD = 70
-ENGINE_VERSION = "rules-v1"
+ENGINE_VERSION = "rules-v2"
 
 
 @dataclass(slots=True)
@@ -58,12 +60,31 @@ def _nearest_rule(account: SocialAccount, lineage: list[uuid.UUID]):
     return None, None
 
 
+def _score_type(
+    rec: Recommendation, profile, content_type_ids: list[uuid.UUID], tree: CategoryTree
+) -> None:
+    """The Page's type against the video's content type (both values of the content-type
+    facet): points when the video's is the Page's or under it, a line for the person when it
+    is another, nothing when either is unknown. Never blocks."""
+    page_type = profile.page_type_id if profile is not None else None
+    if page_type is None or page_type not in tree.by_id or not content_type_ids:
+        return
+    name = tree.by_id[page_type].name
+    if any(page_type in tree.lineage(cid) for cid in content_type_ids):
+        rec.score += SCORE_TYPE
+        rec.reasons.append(f"Page type matches the video: {name} (+{SCORE_TYPE})")
+    else:
+        theirs = ", ".join(tree.by_id[c].name for c in content_type_ids if c in tree.by_id)
+        rec.reasons.append(f"Page is for {name}; this video is {theirs}")
+
+
 def evaluate_account(
     account: SocialAccount,
     *,
     primary_id: uuid.UUID | None,
     secondary_ids: list[uuid.UUID],
     tree: CategoryTree,
+    content_type_ids: list[uuid.UUID] | None = None,
 ) -> Recommendation:
     rec = Recommendation(account_id=account.id, eligible=True, score=0, recommended=False)
     profile = account.channel_profile
@@ -77,6 +98,7 @@ def evaluate_account(
         return rec
     if primary_id is None and not secondary_ids:
         rec.reasons.append("Video has no category")
+        _score_type(rec, profile, content_type_ids or [], tree)
         return rec
 
     def name(cid: uuid.UUID) -> str:
@@ -134,6 +156,7 @@ def evaluate_account(
 
     if rec.score == 0:
         rec.reasons.append("No category rule matches this video")
+    _score_type(rec, profile, content_type_ids or [], tree)
     rec.recommended = rec.score >= RECOMMEND_THRESHOLD
     return rec
 
@@ -144,9 +167,16 @@ def rank(
     primary_id: uuid.UUID | None,
     secondary_ids: list[uuid.UUID],
     tree: CategoryTree,
+    content_type_ids: list[uuid.UUID] | None = None,
 ) -> list[Recommendation]:
     results = [
-        evaluate_account(a, primary_id=primary_id, secondary_ids=secondary_ids, tree=tree)
+        evaluate_account(
+            a,
+            primary_id=primary_id,
+            secondary_ids=secondary_ids,
+            tree=tree,
+            content_type_ids=content_type_ids,
+        )
         for a in accounts
     ]
     order = {a.id: i for i, a in enumerate(accounts)}  # stable: accounts come sorted by name

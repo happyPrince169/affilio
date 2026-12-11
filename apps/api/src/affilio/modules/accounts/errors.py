@@ -12,3 +12,10 @@ class AutopilotSettingsError(AppError):
 
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
     code = "autopilot_settings_invalid"
+
+
+class ChannelProfileError(AppError):
+    """A Page's profile names something it cannot (P1)."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "channel_profile_invalid"

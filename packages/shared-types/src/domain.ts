@@ -158,6 +158,7 @@ export const CATEGORY_ASSIGNMENT_SOURCES = [
   "path",
   "upload",
   "override",
+  "lineage",
 ] as const;
 export type CategoryAssignmentSource = (typeof CATEGORY_ASSIGNMENT_SOURCES)[number];
 
@@ -170,3 +171,7 @@ export type CategorySuggestionStatus = (typeof CATEGORY_SUGGESTION_STATUSES)[num
 
 export const CHANNEL_MATCH_POLICIES = ["allow", "prefer", "block"] as const;
 export type ChannelMatchPolicy = (typeof CHANNEL_MATCH_POLICIES)[number];
+
+/** What a Page is run for (P1). Shown to people; not scored. */
+export const PAGE_GOALS = ["affiliate_sales", "grow_audience", "engagement", "brand"] as const;
+export type PageGoal = (typeof PAGE_GOALS)[number];

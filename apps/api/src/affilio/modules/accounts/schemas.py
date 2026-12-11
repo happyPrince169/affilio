@@ -16,6 +16,7 @@ from affilio.core.enums import (
     CredentialStatus,
     LinkPlacement,
     OAuthAttemptStatus,
+    PageGoal,
     Platform,
     SocialAccountSource,
     SocialAccountStatus,
@@ -336,6 +337,10 @@ class ChannelProfileUpdate(BaseModel):
     language: str | None = Field(default=None, max_length=16)
     country: str | None = Field(default=None, min_length=2, max_length=2)
     routing_enabled: bool = True
+    # A value of the content-type facet: what kind of videos the Page is for.
+    page_type_id: uuid.UUID | None = None
+    goal: PageGoal | None = None
+    concept: str | None = Field(default=None, max_length=2_000)
     rules: list[ChannelCategoryRuleInput] = Field(default_factory=list, max_length=200)
 
     @field_validator("country")
@@ -367,5 +372,8 @@ class ChannelProfileResponse(AccountModel):
     language: str | None
     country: str | None
     routing_enabled: bool
+    page_type: CategoryRef | None = None
+    goal: PageGoal | None = None
+    concept: str | None = None
     rules: list[ChannelCategoryRuleResponse]
     updated_at: datetime | None

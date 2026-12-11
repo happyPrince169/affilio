@@ -1209,5 +1209,6 @@ class ScriptAnswer(BaseModel):
     omitted: list[str]
     notes: list[str]
     screen_text: str
+    content_type: str | None = None
     input_tokens: int
     output_tokens: int

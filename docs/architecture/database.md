@@ -240,8 +240,11 @@ publication_jobs                                publication_snapshots (immutable
 content_categories                              channel_profiles (1:1 social_accounts)
   id, organization_id, parent_id FK RESTRICT,     id, organization_id, social_account_id UNIQUE,
   slug, name, description, status active|archived, primary_category_id FK SET NULL, description,
-  sort_order; UNIQUE(org, coalesce(parent,0), slug) target_audience, language, country(2), routing_enabled
+  sort_order; UNIQUE(org, coalesce(parent,0), slug) target_audience, language, country(2), routing_enabled,
+                                                  page_type_id FK SET NULL (a content type), goal, concept (P1, ADR 0024)
 media_assets += classification_changed_at      channel_category_rules
+media_content_categories.assignment_source += lineage (a Studio final's source category);
+  ai_future now used: a content type named by the script writer   (P1, ADR 0024)
 media_content_categories                          id, organization_id, social_account_id, category_id
   id, organization_id, media_asset_id, category_id  FK RESTRICT, match_policy allow|prefer|block, priority
   FK RESTRICT, is_primary, assignment_source        UNIQUE(account, category)

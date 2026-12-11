@@ -13,6 +13,7 @@ before it is made.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import json
 import re
@@ -34,6 +35,7 @@ from sqlalchemy.orm import Session, aliased, selectinload
 
 from affilio.core.config import Settings
 from affilio.core.enums import (
+    CategoryFacet,
     MediaAssetKind,
     MediaVariantKind,
     StudioArtifactKind,
@@ -74,6 +76,7 @@ from affilio.modules.studio.recipes import (
 from affilio.modules.studio.screen_text import Region
 from affilio.modules.studio.video import FfmpegError
 from affilio.modules.studio.workers import db_now
+from affilio.modules.taxonomy import service as taxonomy_service
 
 log = structlog.get_logger("affilio.studio.localize")
 
@@ -442,6 +445,17 @@ def artifact_path(source_id: uuid.UUID, kind: StudioArtifactKind, key: str, suff
     return f"localize/{source_id.hex[:2]}/{source_id}/{kind.value}-{key[:20]}{suffix}"
 
 
+def content_type_names(session: Session, organization_id: uuid.UUID) -> tuple[str, ...]:
+    """The organization's content types by name, for a writer to choose from. An account
+    that may not read the category tree (a worker's) gets none: its server adds them."""
+    try:
+        with session.begin_nested():
+            tree = taxonomy_service.load_tree(session, organization_id)
+    except DBAPIError:
+        return ()
+    return tuple(sorted(c.name for c in tree.facet_values(CategoryFacet.CONTENT_TYPE)))[:40]
+
+
 def edit_key(row: StudioLocalization, kind: str) -> str:
     """The request key of a localization's edit: one per kind, and per time it is made again."""
     again = f"-r{row.revision}" if row.revision else ""
@@ -770,6 +784,11 @@ class Localizer:
             hashtags=tuple(details.get("hashtags") or ()),
             frames_jpeg=self._frames(path, total_ms, folder),
             job=(str(row.id), fence.worker_id, fence.attempt),
+            # A worker elsewhere may not read the category tree: the server adds the
+            # list when it writes the script for it.
+            content_types=()
+            if self.settings.studio_api_url
+            else content_type_names(session, row.organization_id),
         )
         writer = self.providers.writer
         script_key = key_of(
@@ -789,6 +808,10 @@ class Localizer:
         self._stage(session, row, fence, Stage.SCRIPTED, stats)
         if self._cost(session, row) > self.settings.studio_localization_max_cost_micro_usd:
             return plain("over_budget", "The cost limit for one video was reached")
+        # What kind of video it is, for choosing its Pages (P1): a name from the
+        # organization's content types. The server reads it from here when it registers
+        # the final and takes it only if it is one of them.
+        stats["content_type"] = script.content_type
         style: dict[str, Any] = {"font": font, **SUBTITLE_STYLE}
         regions = self._look(session, row, fence, path, total_ms, folder, variant.content_hash)
 
@@ -1474,6 +1497,8 @@ def write_script_for(
         raise ScriptRefused("not_your_localization", "This localization is not yours to script")
     if not ask.phrases or len(ask.phrases) != len(ask.budgets):
         raise ScriptRefused("request_invalid", "One budget for each phrase, at least one")
+    if not ask.shorten:
+        ask = dataclasses.replace(ask, content_types=content_type_names(session, organization_id))
     try:
         return writer.write(ask)
     except p.ProviderError as exc:

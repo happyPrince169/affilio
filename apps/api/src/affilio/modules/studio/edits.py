@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from affilio.core.config import Settings
 from affilio.core.enums import (
+    CategoryFacet,
     MediaAssetKind,
     MediaVariantKind,
     StudioArtifactKind,
@@ -42,8 +43,8 @@ from affilio.core.enums import (
     StudioTrackKind,
 )
 from affilio.core.redaction import Redactor
+from affilio.modules.media import classification, usage
 from affilio.modules.media import ingest as media_ingest
-from affilio.modules.media import usage
 from affilio.modules.media.errors import InvalidMediaPathError, MediaRootNotConfiguredError
 from affilio.modules.media.export_profile import has_audio, profile_problems
 from affilio.modules.media.models import MediaAsset, MediaFileVariant
@@ -56,6 +57,7 @@ from affilio.modules.studio.models import (
     StudioAsset,
     StudioEdit,
     StudioEditRun,
+    StudioLocalization,
     StudioRecipe,
     StudioTrack,
 )
@@ -70,6 +72,7 @@ from affilio.modules.studio.recipes import (
 )
 from affilio.modules.studio.video import FfmpegError
 from affilio.modules.studio.workers import db_now
+from affilio.modules.taxonomy import service as taxonomy_service
 
 log = structlog.get_logger("affilio.studio.edits")
 
@@ -633,6 +636,19 @@ def register_render(
         now=now,
     )
     usage.record_render(session, final, source)
+    # For choosing its Pages (P1): the source's category, and the content type the script
+    # writer named, when it is one of the organization's. Both give way to a person's choice.
+    classification.inherit_category(session, final, edit.source.category_id)
+    said = session.scalar(
+        select(StudioLocalization.stats["content_type"].astext).where(
+            StudioLocalization.edit_id == edit.id
+        )
+    )
+    if said:
+        tree = taxonomy_service.load_tree(session, edit.organization_id)
+        named = tree.find_facet_value(CategoryFacet.CONTENT_TYPE, said)
+        if named is not None:
+            classification.suggest_facet(session, final, CategoryFacet.CONTENT_TYPE, named.id)
     if not session.scalar(
         select(StudioArtifact.id).where(
             StudioArtifact.workspace_id == edit.workspace_id,

@@ -43,12 +43,13 @@ more specific Pickleball rule exists for the same account.
 | `prefer` on a secondary category | +25 each |
 | `allow` on a secondary category | +15 each |
 | profile `primary_category` is in the primary's lineage | +10 |
+| the video's content type (facet value) is the Page's `page_type` or under it (P1, ADR 0024; engine `rules-v2`) | +30 |
 
 `recommended = score ≥ 70` (`RECOMMEND_THRESHOLD`). Score 0 means "no rule matches": the
 account stays eligible but is listed under *low relevance* and can only be chosen explicitly
 with a warning. Ordering: eligible first, then score descending, then account name.
 
-`ENGINE_VERSION = "rules-v1"` is returned with every response so future rankers (M4
+`ENGINE_VERSION = "rules-v2"` (`rules-v1` until the Page type was scored, ADR 0024) is returned with every response so future rankers (M4
 analytics, M5 agents) can be introduced behind the same `rank()` signature and compared.
 
 ## API

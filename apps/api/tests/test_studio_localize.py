@@ -68,6 +68,7 @@ class FakeWriter:
     def __init__(self, lines=None, *, tokens=(1000, 200), bad: int = 0) -> None:
         self.lines, self.tokens, self.bad = lines, tokens, bad
         self.kinds: tuple[str, ...] | None = None  # what it says each place is
+        self.content_type: str | None = None  # the content type it names
         self.looks: list[providers.LookRequest] = []
         self.requests: list[providers.ScriptRequest] = []
 
@@ -87,6 +88,7 @@ class FakeWriter:
             lines=lines,
             omitted=("giá 99 tệ",),
             screen_text="subtitles",
+            content_type=self.content_type,
             input_tokens=self.tokens[0],
             output_tokens=self.tokens[1],
         )
@@ -468,6 +470,82 @@ def test_the_original_is_set_under_the_voice_by_what_was_measured() -> None:
     assert localize.balance(-2.0, -40.0) == (-30.0, 6.0)
     # Nothing measured: the fixed cut.
     assert localize.balance(None, -20.0) == (localize.ORIGINAL_UNDER_DB, 0.0)
+
+
+# ------------------------------------------------- for choosing its Pages (P1, ADR 0024)
+
+
+@needs_font
+def test_a_final_takes_its_sources_category_and_the_content_type_the_writer_names(
+    bench: Bench,
+) -> None:
+    from affilio.core.enums import CategoryAssignmentSource, CategoryFacet
+    from affilio.modules.media import classification
+    from affilio.modules.taxonomy import service as taxonomy
+    from affilio.modules.taxonomy.schemas import CategoryCreate
+
+    session, org = bench.world.session, bench.world.organization
+
+    def new(name: str, **more):
+        return taxonomy.create_category(session, org.id, CategoryCreate(name=name, **more))
+
+    pets, toys = new("Pets"), new("Toys")
+    types = new("Content type", facet=CategoryFacet.CONTENT_TYPE)
+    fun = new("Entertainment", parent_id=types.id)
+    review = new("Review", parent_id=types.id)
+    source = bench.world.source()
+    source.category_id = pets.id
+    session.commit()
+    bench.llm.content_type = "Entertainment"
+    row = bench.ask(source)
+    done = bench.step()
+    # The writer was offered the organization's own content types, by name, and named one.
+    assert bench.llm.requests[0].content_types == ("Entertainment", "Review")
+    assert done.stats["content_type"] == "Entertainment"
+    bench.render()
+    ready = bench.fresh(row.id)
+    assert ready.state == State.READY, ready.error
+    final = session.get(MediaAsset, ready.edit.final_asset_id)
+    klass = classification.classification_of(final)
+    assert klass.primary.category_id == pets.id
+    assert klass.primary.assignment_source == CategoryAssignmentSource.LINEAGE
+    assert classification.facet_ids(final, CategoryFacet.CONTENT_TYPE) == [fun.id]
+    [named] = [a for a in klass.secondary if a.category_id == fun.id]
+    assert named.assignment_source == CategoryAssignmentSource.AI_FUTURE
+    # A person's choices stand: over the inherited category and over the writer's type.
+    classification.set_manual_categories(
+        session, org.id, final, primary_category_id=toys.id, secondary_category_ids=[]
+    )
+    assert classification.classification_of(final).primary.category_id == toys.id
+    assert classification.facet_ids(final, CategoryFacet.CONTENT_TYPE) == [fun.id]  # kept
+    classification.set_facets(
+        session, org.id, final, changes={CategoryFacet.CONTENT_TYPE: review.id}
+    )
+    assert classification.facet_ids(final, CategoryFacet.CONTENT_TYPE) == [review.id]
+    assert not classification.suggest_facet(session, final, CategoryFacet.CONTENT_TYPE, fun.id)
+    assert not classification.inherit_category(session, final, pets.id)
+    session.commit()
+    # Primacy handed back: the source's category again.
+    classification.set_manual_categories(
+        session, org.id, final, primary_category_id=None, secondary_category_ids=[]
+    )
+    assert classification.classification_of(final).primary.category_id == pets.id
+
+
+def test_a_content_type_that_is_not_the_organizations_is_not_taken(bench: Bench) -> None:
+    # No content types in the organization: the writer is not asked for one at all.
+    bench.ask()
+    bench.step()
+    assert bench.llm.requests[0].content_types == ()
+    asked = providers.ScriptRequest(ZH.phrases, (20, 20), content_types=("Review", "Tutorial"))
+    schema = providers.script_schema(2, asked.content_types)
+    assert schema["properties"]["content_type"]["enum"] == ["Review", "Tutorial", "none"]
+    assert "content_type" in schema["required"]
+    assert "content_type" not in providers.script_schema(2)["properties"]
+    # What it names is used only when it was on the list it was given.
+    assert providers.named_type(Script(lines=(), content_type="Review"), asked) == "Review"
+    assert providers.named_type(Script(lines=(), content_type="none"), asked) is None
+    assert providers.named_type(Script(lines=(), content_type="Memes"), asked) is None
 
 
 # ------------------------------------------------- how it is made, and making it again
@@ -1010,12 +1088,23 @@ def test_another_machine_asks_the_server_for_its_script(
 
     from affilio.app import create_app
     from affilio.core.config import get_settings
+    from affilio.core.enums import CategoryFacet
     from affilio.db.session import dispose_engine
     from affilio.modules.identity import service as identity_service
     from affilio.modules.studio import router as studio_router
+    from affilio.modules.taxonomy import service as taxonomy
+    from affilio.modules.taxonomy.schemas import CategoryCreate
     from tests.engine_helpers import engine_env
 
     world = bench.world
+    types = taxonomy.create_category(
+        world.session,
+        world.organization.id,
+        CategoryCreate(name="Content type", facet=CategoryFacet.CONTENT_TYPE),
+    )
+    taxonomy.create_category(
+        world.session, world.organization.id, CategoryCreate(name="Tutorial", parent_id=types.id)
+    )
     row = bench.ask()
     bench.ocr.on_screen = [("动作一：准备姿势", 15, 10, 85, 18)]
     engine_env(monkeypatch, media_dirs, world.organization)
@@ -1040,6 +1129,8 @@ def test_another_machine_asks_the_server_for_its_script(
             # The server's writer got the same request the worker built, frames included.
             [asked] = server_writer.requests
             assert [p.text for p in asked.phrases] == [p.text for p in ZH.phrases]
+            # The worker may not read the category tree: the server added the content types.
+            assert asked.content_types == ("Tutorial",)
             assert len(asked.frames_jpeg) == 3 and asked.frames_jpeg[0][:2] == b"\xff\xd8"
             # Tokens came back and were costed by the worker: the script and the look.
             assert done.cost_micro_usd == 5500

@@ -522,7 +522,7 @@ def test_channel_rules_inheritance_block_and_disabled(
     assert blocked["Mom & Baby Page"]["blocking_reason"].startswith("Kitchen is blocked")
     assert blocked["Routing Off Page"]["blocking_reason"] == "Routing is disabled for this account"
     assert blocked["Disabled Page"]["blocking_reason"] == "Account is disabled"
-    assert rec["engine_version"] == "rules-v1" and rec["recommend_threshold"] == 70
+    assert rec["engine_version"] == "rules-v2" and rec["recommend_threshold"] == 70
 
     # BLOCK precedence on the primary: Women's fashion video never reaches ANTOR
     rec2 = api.get(
@@ -576,6 +576,69 @@ def test_channel_rules_inheritance_block_and_disabled(
 
 
 # ---------------------------------------------------------------- composer integration
+
+
+def test_a_pages_type_is_scored_against_the_videos_content_type(
+    api: TestClient, taxonomy: dict, db_session: Session, organization, media_dirs
+) -> None:
+    """P1 (ADR 0024): two Pages of the same category and different types are told apart. The
+    types are the organization's own content types, the same ones videos are filed under."""
+    types = cat(api, "Content type", facet="content_type")
+    tutorial = cat(api, "Tutorial", types["id"])
+    fun = cat(api, "Entertainment", types["id"])
+    root = finals_root_id(api)
+    rule(api, root, "kitchen", taxonomy["kitchen"]["id"])
+    drop_final(media_dirs, "kitchen/tips.mp4", seed=21)
+    scan_root(db_session, organization.id, media_dirs, "finals")
+    video = asset_by_path(db_session, organization, "kitchen/tips.mp4")
+    allow = [{"category_id": taxonomy["kitchen"]["id"], "match_policy": "allow"}]
+    how_to = register_page(api, "Kitchen How-To")
+    comedy = register_page(api, "Kitchen Fun")
+    plain = register_page(api, "Kitchen Plain")
+    saved = set_profile(
+        api,
+        how_to["id"],
+        page_type_id=tutorial["id"],
+        goal="affiliate_sales",
+        concept="  Calm, practical kitchen tips with one product in each video.  ",
+        rules=allow,
+    )
+    assert (saved["page_type"]["name"], saved["goal"]) == ("Tutorial", "affiliate_sales")
+    assert saved["concept"] == "Calm, practical kitchen tips with one product in each video."
+    set_profile(api, comedy["id"], page_type_id=fun["id"], goal="grow_audience", rules=allow)
+    set_profile(api, plain["id"], rules=allow)
+    read = api.get(f"/api/v1/accounts/{how_to['id']}/channel-profile").json()
+    assert (read["page_type"]["id"], read["goal"]) == (tutorial["id"], "affiliate_sales")
+    # A Page type is a content type: not any category, and not a goal off the list.
+    for wrong in ({"page_type_id": taxonomy["kitchen"]["id"]}, {"goal": "fame"}):
+        bad = api.put(
+            f"/api/v1/accounts/{comedy['id']}/channel-profile",
+            json={"routing_enabled": True, "rules": [], **wrong},
+        )
+        assert bad.status_code == 422, bad.text
+
+    def ranked() -> dict:
+        rec = api.get(
+            "/api/v1/distribution/recommendations", params={"media_asset_id": str(video.id)}
+        ).json()
+        items = [*rec["recommended"], *rec["low_relevance"], *rec["blocked"]]
+        return {i["display_name"]: i for i in items}
+
+    # Nobody has said what kind of video it is: the three Pages score alike, on the category.
+    before = ranked()
+    assert {before[n]["score"] for n in ("Kitchen How-To", "Kitchen Fun", "Kitchen Plain")} == {70}
+    # A person says it is a tutorial, where content types are always set: the facets.
+    done = api.put(
+        f"/api/v1/media/assets/{video.id}/facets", json={"content_type_id": tutorial["id"]}
+    )
+    assert done.status_code == 200, done.text
+    after = ranked()
+    assert after["Kitchen How-To"]["score"] == 100
+    assert "Page type matches the video: Tutorial (+30)" in after["Kitchen How-To"]["reasons"]
+    # A different type costs nothing and blocks nothing; the person is told.
+    assert after["Kitchen Fun"]["score"] == 70 and after["Kitchen Fun"]["eligible"]
+    assert "Page is for Entertainment; this video is Tutorial" in after["Kitchen Fun"]["reasons"]
+    assert after["Kitchen Plain"]["score"] == 70  # a Page without a type is not judged by it
 
 
 def test_recommendations_to_drafts_preserve_safeguards(

@@ -8,10 +8,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from affilio.core.config import get_settings
-from affilio.core.enums import Platform, SocialAccountSource, SocialAccountStatus
+from affilio.core.enums import CategoryFacet, Platform, SocialAccountSource, SocialAccountStatus
 from affilio.core.errors import ConflictError, NotFoundError
 from affilio.modules.accounts import autopilot, permissions
-from affilio.modules.accounts.errors import AutopilotSettingsError
+from affilio.modules.accounts.errors import AutopilotSettingsError, ChannelProfileError
 from affilio.modules.accounts.models import ChannelCategoryRule, ChannelProfile, SocialAccount
 from affilio.modules.accounts.schemas import (
     ChannelCategoryRuleResponse,
@@ -262,6 +262,13 @@ def profile_response(account: SocialAccount, tree: CategoryTree) -> ChannelProfi
         language=profile.language if profile else None,
         country=profile.country if profile else None,
         routing_enabled=profile.routing_enabled if profile else True,
+        page_type=(
+            tree.ref(profile.page_type_id)
+            if profile and profile.page_type_id and profile.page_type_id in tree.by_id
+            else None
+        ),
+        goal=profile.goal if profile else None,
+        concept=profile.concept if profile else None,
         rules=[
             ChannelCategoryRuleResponse(
                 category=tree.ref(r.category_id), match_policy=r.match_policy, priority=r.priority
@@ -295,6 +302,8 @@ def replace_channel_profile(
     wanted = [r.category_id for r in data.rules]
     if data.primary_category_id is not None:
         wanted.append(data.primary_category_id)
+    if data.page_type_id is not None:
+        wanted.append(data.page_type_id)
     taxonomy_service.get_categories(session, organization_id, wanted)  # 404 on foreign ids
     profile = account.channel_profile
     if profile is None:
@@ -308,6 +317,13 @@ def replace_channel_profile(
     profile.language = (data.language or "").strip() or None
     profile.country = data.country
     profile.routing_enabled = data.routing_enabled
+    if data.page_type_id is not None:
+        kind = tree.by_id.get(data.page_type_id)
+        if kind is None or kind.parent_id is None or kind.facet != CategoryFacet.CONTENT_TYPE:
+            raise ChannelProfileError("The Page type is one of the content types")
+    profile.page_type_id = data.page_type_id
+    profile.goal = data.goal
+    profile.concept = (data.concept or "").strip() or None
     account.category_rules.clear()
     session.flush()
     for rule in data.rules:

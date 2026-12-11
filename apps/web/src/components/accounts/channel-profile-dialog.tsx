@@ -1,9 +1,11 @@
 "use client";
 
-import type {
-  ChannelCategoryRuleInput,
-  ChannelMatchPolicy,
-  SocialAccount,
+import {
+  PAGE_GOALS,
+  type ChannelCategoryRuleInput,
+  type ChannelMatchPolicy,
+  type PageGoal,
+  type SocialAccount,
 } from "@affilio/shared-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, Route, X } from "lucide-react";
@@ -11,6 +13,7 @@ import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { CategorySelect } from "@/components/taxonomy/category-select";
+import { FacetSelect } from "@/components/taxonomy/facet-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,6 +36,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { taxonomyQueries } from "@/lib/api/taxonomy";
+import { PAGE_GOAL_LABELS } from "@/lib/page-goals";
 import { replaceChannelProfile, routingQueries } from "@/lib/api/routing";
 
 const POLICY_LABEL: Record<ChannelMatchPolicy, string> = {
@@ -53,6 +57,10 @@ export function ChannelProfileSummary({ accountId }: { accountId: string }) {
   return (
     <div className="flex flex-wrap gap-1 text-[11px]">
       {!p.routing_enabled ? <Badge variant="secondary">routing off</Badge> : null}
+      {p.page_type ? <Badge variant="outline">type: {p.page_type.name}</Badge> : null}
+      {p.goal ? (
+        <Badge variant="outline">goal: {PAGE_GOAL_LABELS[p.goal].name.toLowerCase()}</Badge>
+      ) : null}
       {p.primary_category ? (
         <Badge variant="outline">focus: {p.primary_category.name}</Badge>
       ) : null}
@@ -86,6 +94,9 @@ export function ChannelProfileDialog({
   const [language, setLanguage] = useState("");
   const [country, setCountry] = useState("");
   const [enabled, setEnabled] = useState(true);
+  const [pageType, setPageType] = useState<string | null>(null);
+  const [goal, setGoal] = useState<PageGoal | null>(null);
+  const [concept, setConcept] = useState("");
   const [rules, setRules] = useState<ChannelCategoryRuleInput[]>([]);
   const [newCategory, setNewCategory] = useState<string | null>(null);
   const [newPolicy, setNewPolicy] = useState<ChannelMatchPolicy>("allow");
@@ -96,6 +107,9 @@ export function ChannelProfileDialog({
     setLanguage(profile.data.language ?? "");
     setCountry(profile.data.country ?? "");
     setEnabled(profile.data.routing_enabled);
+    setPageType(profile.data.page_type?.id ?? null);
+    setGoal(profile.data.goal);
+    setConcept(profile.data.concept ?? "");
     setRules(
       profile.data.rules.map((r) => ({
         category_id: r.category.id,
@@ -115,6 +129,9 @@ export function ChannelProfileDialog({
         language: language.trim() || null,
         country: country.trim() || null,
         routing_enabled: enabled,
+        page_type_id: pageType,
+        goal,
+        concept: concept.trim() || null,
         rules,
       }),
     onSuccess: () => {
@@ -152,6 +169,47 @@ export function ChannelProfileDialog({
             />{" "}
             Routing enabled
           </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Page type (+30 for videos of this content type)</Label>
+              <FacetSelect
+                facet="content_type"
+                value={pageType}
+                onChange={setPageType}
+                placeholder="Page type"
+                noneLabel="Not set"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="cp-goal">Goal</Label>
+              <Select
+                value={goal ?? "none"}
+                onValueChange={(v) => setGoal(v === "none" ? null : (v as PageGoal))}
+              >
+                <SelectTrigger id="cp-goal" aria-label="Goal">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Not set</SelectItem>
+                  {PAGE_GOALS.map((item) => (
+                    <SelectItem key={item} value={item} title={PAGE_GOAL_LABELS[item].hint}>
+                      {PAGE_GOAL_LABELS[item].name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="cp-concept">Concept</Label>
+            <Textarea
+              id="cp-concept"
+              rows={2}
+              value={concept}
+              onChange={(e) => setConcept(e.target.value)}
+              placeholder="The Page's voice and the kind of videos it posts. For people choosing Pages; not scored."
+            />
+          </div>
           <div className="space-y-1.5">
             <Label>Primary focus category (+10 relevance when it matches)</Label>
             <CategorySelect value={primary} onChange={setPrimary} placeholder="Focus category" />

@@ -32,6 +32,7 @@ from affilio.core.enums import (
     CredentialStatus,
     LinkPlacement,
     OAuthAttemptStatus,
+    PageGoal,
     Platform,
     SocialAccountSource,
     SocialAccountStatus,
@@ -247,9 +248,21 @@ class ChannelProfile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     routing_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true()
     )
+    # What the Page is (P1, ADR 0024). `page_type_id` is a value of the content-type
+    # facet, scored against a video's content type; `goal` and `concept` are for the
+    # person choosing, and for what comes later.
+    page_type_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("content_categories.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    goal: Mapped[PageGoal | None] = mapped_column(str_enum(PageGoal, "page_goal"), nullable=True)
+    concept: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     account: Mapped[SocialAccount] = relationship(back_populates="channel_profile")
-    primary_category: Mapped[ContentCategory | None] = relationship()
+    primary_category: Mapped[ContentCategory | None] = relationship(
+        foreign_keys=[primary_category_id]
+    )
 
 
 class ChannelCategoryRule(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

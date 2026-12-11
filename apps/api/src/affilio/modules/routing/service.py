@@ -7,7 +7,12 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from affilio.core.enums import HandoffStatus, MediaAssetKind, PublicationStatus
+from affilio.core.enums import (
+    CategoryFacet,
+    HandoffStatus,
+    MediaAssetKind,
+    PublicationStatus,
+)
 from affilio.modules.accounts import routing_engine as engine
 from affilio.modules.accounts import service as accounts_service
 from affilio.modules.media import classification
@@ -30,7 +35,13 @@ def recommend_for_asset(
     primary_id = klass.primary.category_id if klass.primary else None
     secondary_ids = [a.category_id for a in klass.secondary]
     accounts = accounts_service.list_accounts_with_routing(session, organization_id)
-    results = engine.rank(accounts, primary_id=primary_id, secondary_ids=secondary_ids, tree=tree)
+    results = engine.rank(
+        accounts,
+        primary_id=primary_id,
+        secondary_ids=secondary_ids,
+        tree=tree,
+        content_type_ids=classification.facet_ids(asset, CategoryFacet.CONTENT_TYPE),
+    )
     by_account = {a.id: a for a in accounts}
 
     targeted: set[uuid.UUID] = set()

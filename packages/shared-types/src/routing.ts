@@ -1,6 +1,6 @@
 /** Channel routing (M3A.1). Mirrors accounts (channel profile) and routing schemas. */
 
-import type { ChannelMatchPolicy, Platform } from "./domain";
+import type { ChannelMatchPolicy, PageGoal, Platform } from "./domain";
 import type { CategoryRef } from "./taxonomy";
 
 export interface ChannelCategoryRuleInput {
@@ -16,6 +16,11 @@ export interface ChannelProfileUpdate {
   language?: string | null;
   country?: string | null;
   routing_enabled: boolean;
+  /** A content type (a value of the content-type facet): +30 for videos of that type. */
+  page_type_id?: string | null;
+  goal?: PageGoal | null;
+  /** The Page's concept in words. For people; not scored. */
+  concept?: string | null;
   rules: ChannelCategoryRuleInput[];
 }
 
@@ -33,6 +38,9 @@ export interface ChannelProfile {
   language: string | null;
   country: string | null;
   routing_enabled: boolean;
+  page_type: CategoryRef | null;
+  goal: PageGoal | null;
+  concept: string | null;
   rules: ChannelCategoryRule[];
   updated_at: string | null;
 }

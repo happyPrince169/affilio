@@ -289,6 +289,8 @@ DERIVED_SOURCES = {
     CategoryAssignmentSource.FOLDER,
     CategoryAssignmentSource.PATH,
     CategoryAssignmentSource.UPLOAD,
+    CategoryAssignmentSource.LINEAGE,
+    CategoryAssignmentSource.AI_FUTURE,
 }
 FACET_SOURCES = {CategoryAssignmentSource.PATH, CategoryAssignmentSource.UPLOAD}
 FINAL_ROOT_KINDS = {MediaRootKind.FINAL, MediaRootKind.UPLOAD}
@@ -313,6 +315,12 @@ def derived_primary(assignments: list[MediaContentCategory]) -> MediaContentCate
     )
     if folder is not None:
         return folder
+    lineage = next(
+        (a for a in assignments if a.assignment_source == CategoryAssignmentSource.LINEAGE),
+        None,
+    )
+    if lineage is not None:
+        return lineage
     return next(
         (
             a
@@ -433,6 +441,66 @@ def apply_folder_classification(
         asset.classification_changed_at = now
     session.flush()
     return changed
+
+
+def inherit_category(session: Session, asset: MediaAsset, category_id: uuid.UUID | None) -> bool:
+    """Give a final made from a source the source's category (P1): a derived row, primary
+    unless a person chose a primary, replaced when the source's category is another one. A
+    final in a folder with rules is left to them. Returns True when something was written."""
+    assignments = _assignments(asset)
+    mine = [a for a in assignments if a.assignment_source == CategoryAssignmentSource.LINEAGE]
+    if category_id is None or any(
+        a.assignment_source == CategoryAssignmentSource.FOLDER for a in assignments
+    ):
+        return False
+    if any(a.category_id == category_id for a in assignments):
+        return False
+    for row in mine:
+        asset.category_assignments.remove(row)
+    session.flush()
+    asset.category_assignments.append(
+        MediaContentCategory(
+            id=uuid.uuid4(),
+            organization_id=asset.organization_id,
+            media_asset_id=asset.id,
+            category_id=category_id,
+            is_primary=not any(a.is_primary for a in asset.category_assignments),
+            assignment_source=CategoryAssignmentSource.LINEAGE,
+        )
+    )
+    session.flush()
+    return True
+
+
+def facet_ids(asset: MediaAsset, facet: CategoryFacet) -> list[uuid.UUID]:
+    """The asset's values of one facet (content type, product category, owner)."""
+    return [
+        a.category_id
+        for a in _assignments(asset)
+        if a.category is not None and a.category.facet == facet
+    ]
+
+
+def suggest_facet(
+    session: Session, asset: MediaAsset, facet: CategoryFacet, category_id: uuid.UUID
+) -> bool:
+    """A facet value chosen by AI (P1): written only when the asset has none for that facet,
+    so it never replaces what a folder, an upload or a person said. A person changes it like
+    any facet (`set_facets`). Returns True when it was written."""
+    if facet_ids(asset, facet):
+        return False
+    asset.category_assignments.append(
+        MediaContentCategory(
+            id=uuid.uuid4(),
+            organization_id=asset.organization_id,
+            media_asset_id=asset.id,
+            category_id=category_id,
+            is_primary=False,
+            assignment_source=CategoryAssignmentSource.AI_FUTURE,
+        )
+    )
+    session.flush()
+    return True
 
 
 def set_manual_categories(

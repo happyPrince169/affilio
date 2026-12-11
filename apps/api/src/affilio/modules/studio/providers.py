@@ -24,6 +24,7 @@ MAX_PHRASES = 400
 # script is asked to stay under what fits the slot at the top speed-up, with this pace.
 CHARS_PER_SECOND = 17.0
 MAX_FRAME_BYTES = 1_500_000
+NO_CONTENT_TYPE = "none"
 
 
 class ProviderError(Exception):
@@ -137,6 +138,9 @@ class ScriptRequest:
     hashtags: tuple[str, ...] = ()
     frames_jpeg: tuple[bytes, ...] = ()
     shorten: tuple[int, ...] = ()  # numbers of lines that ran long and must come back shorter
+    # The organization's content types, by name: the writer says which one the video is.
+    # Empty: it is not asked.
+    content_types: tuple[str, ...] = ()
     previous: tuple[str, ...] = ()  # with `shorten`: the lines as written before
     # Whose work this is (localization id, worker id, attempt): a worker on another machine
     # shows it to the server, which writes the script with its own key (ADR 0022).
@@ -149,6 +153,8 @@ class Script:
     omitted: tuple[str, ...] = ()  # claims left out, for the reviewer
     notes: tuple[str, ...] = ()
     screen_text: str = "unknown"  # none | subtitles | overlay | unknown
+    # What kind of video it is: a name from the request's `content_types`, or None.
+    content_type: str | None = None
     input_tokens: int = 0
     output_tokens: int = 0
 
@@ -158,6 +164,7 @@ class Script:
             "omitted": list(self.omitted),
             "notes": list(self.notes),
             "screen_text": self.screen_text,
+            "content_type": self.content_type,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
         }
@@ -169,6 +176,7 @@ class Script:
             omitted=tuple(str(x) for x in data.get("omitted", [])),
             notes=tuple(str(x) for x in data.get("notes", [])),
             screen_text=str(data.get("screen_text", "unknown")),
+            content_type=str(data["content_type"])[:120] if data.get("content_type") else None,
             input_tokens=int(data.get("input_tokens", 0)),
             output_tokens=int(data.get("output_tokens", 0)),
         )
@@ -296,6 +304,11 @@ def budget_for(phrase: Phrase, room_ms: int, max_speed: float) -> int:
     return max(6, int(seconds * CHARS_PER_SECOND * max_speed))
 
 
+def named_type(script: Script, request: ScriptRequest) -> str | None:
+    """The content type the writer named, when it is one it was offered."""
+    return script.content_type if script.content_type in request.content_types else None
+
+
 def check_script(script: Script, request: ScriptRequest) -> list[str]:
     """Why a script may not be used. The same rules for a model's and a person's."""
     problems = []
@@ -362,6 +375,8 @@ def script_user_content(request: ScriptRequest) -> list[dict]:
             )
         ],
     }
+    if request.content_types and not request.shorten:
+        facts["content_types"] = list(request.content_types)
     if request.shorten:
         facts["shorten"] = list(request.shorten)
         facts["previous"] = list(request.previous)
@@ -384,7 +399,20 @@ def script_user_content(request: ScriptRequest) -> list[dict]:
     return content
 
 
-def script_schema(count: int) -> dict:
+def script_schema(count: int, content_types: tuple[str, ...] = ()) -> dict:
+    schema = _script_schema(count)
+    if content_types:
+        schema["properties"]["content_type"] = {
+            "type": "string",
+            "enum": [*content_types, NO_CONTENT_TYPE],
+            "description": "What kind of video this mostly is, from the list; "
+            f"{NO_CONTENT_TYPE!r} when none fits.",
+        }
+        schema["required"].append("content_type")
+    return schema
+
+
+def _script_schema(count: int) -> dict:
     return {
         "type": "object",
         "properties": {
@@ -449,7 +477,10 @@ class ClaudeScriptWriter:
                     "effort": "low",
                     "format": {
                         "type": "json_schema",
-                        "schema": script_schema(len(request.phrases)),
+                        "schema": script_schema(
+                            len(request.phrases),
+                            () if request.shorten else request.content_types,
+                        ),
                     },
                 },
                 messages=[{"role": "user", "content": script_user_content(request)}],
@@ -471,6 +502,7 @@ class ClaudeScriptWriter:
             omitted=script.omitted,
             notes=script.notes,
             screen_text=script.screen_text,
+            content_type=script.content_type,
             input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
             output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
         )

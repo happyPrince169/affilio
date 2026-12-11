@@ -11,7 +11,8 @@ export const SOURCE_LABEL: Record<AssetCategory["assignment_source"], string> = 
   override: "reclassified",
   manual: "manual",
   import: "import",
-  ai_future: "ai",
+  ai_future: "chosen by AI",
+  lineage: "from the source video",
 };
 
 export const FACET_LABEL: Record<NonNullable<AssetCategory["facet"]>, string> = {

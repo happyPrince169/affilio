@@ -40,6 +40,7 @@ from affilio.core.audit import record_audit
 from affilio.core.config import Settings
 from affilio.core.enums import (
     CaptionSource,
+    CategoryFacet,
     ExportTrigger,
     LinkPlacement,
     MembershipRole,
@@ -523,6 +524,7 @@ def _plan(
             primary_id=klass.primary.category_id if klass.primary else None,
             secondary_ids=[a.category_id for a in klass.secondary],
             tree=tree,
+            content_type_ids=classification.facet_ids(asset, CategoryFacet.CONTENT_TYPE),
         )
         choice = next((r for r in ranked if r.eligible), None)
         if choice is None:
@@ -586,6 +588,7 @@ def _plan(
             primary_id=klass.primary.category_id if klass.primary else None,
             secondary_ids=[a.category_id for a in klass.secondary],
             tree=tree,
+            content_type_ids=classification.facet_ids(asset, CategoryFacet.CONTENT_TYPE),
         )
         choice = next((r for r in ranked if r.eligible), None)
         if choice is None:
