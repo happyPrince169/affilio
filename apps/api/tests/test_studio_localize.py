@@ -412,6 +412,43 @@ def test_lines_that_never_fit_fall_back_to_subtitles_on_the_original_sound(bench
     assert [bool(r.shorten) for r in bench.llm.requests] == [False, True, True, True]
 
 
+def test_a_line_no_words_can_fit_is_left_unspoken_and_the_voice_is_kept(bench: Bench) -> None:
+    """Production, 2026-12-11: "什么", a fifth of a second long. The shortest Vietnamese the
+    voice can say takes half a second, and the whole video lost its voice for it."""
+    bench.asr.transcript = Transcript(
+        language="zh",
+        phrases=(
+            Phrase(200, 1500, "从十个俯卧撑开始"),
+            Phrase(1600, 1700, "什么"),
+            Phrase(1750, 3400, "二十个深蹲撑过去"),
+        ),
+        speech_ms=3050,
+        duration_ms=4000,
+    )
+    spoken_ms = FakeSpeaker.speak
+
+    class Floor(FakeSpeaker):  # no voice says anything in under 0.6 s
+        def speak(self, text, voice_name, target):
+            spoken_ms(self, text.ljust(10, "."), voice_name, target)
+
+    bench.tts = Floor()
+    row = bench.ask()
+    done = bench.step()
+    assert (done.reason, done.stage) == (None, Stage.REQUESTED), done.error
+    edit = done.edit
+    assert edit.request_key == f"loc-{row.id}-over" and edit.voice_artifact_id is not None
+    # Asked three times for shorter words first; then left out of the voice, not the video.
+    assert done.stats["rewrite_rounds"] == 3 and done.stats["unspoken"] == 1
+    assert any("1 line(s) left unspoken" in n and "line 2" in n for n in done.notes)
+    voice_track = bench.world.session.get(StudioArtifact, edit.voice_artifact_id)
+    assert voice_track.meta["lines"] == 2
+    # Its subtitle still shows, for as long as the source said it.
+    cues = edit.subtitle_track.body["cues"]
+    assert len(cues) == 3 and (cues[1]["start_ms"], cues[1]["end_ms"]) == (1600, 1900)
+    # More than a tenth of the lines (and more than one): the voice would have holes.
+    assert localize.MAX_UNSPOKEN_PCT == 10
+
+
 # ------------------------------------------------- how it is made, and making it again
 
 

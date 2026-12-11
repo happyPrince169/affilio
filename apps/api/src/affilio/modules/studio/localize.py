@@ -85,6 +85,7 @@ ATTENTION = frozenset(
 )
 FRAMES = 3
 MAX_REWRITES = 3  # rounds of shorter words for lines that do not fit, then the fallback
+MAX_UNSPOKEN_PCT = 10  # of the lines (one at least) may stay unspoken before the fallback
 State, Stage = StudioLocalizationState, StudioLocalizationStage
 # How a Vietnamese version is made (owner, 2026-12-10; ADR 0023). `voiceover`: the Vietnamese
 # voice over the source's own sound made quieter; `dub`: the Vietnamese voice alone;
@@ -847,6 +848,17 @@ class Localizer:
             long = voice.overruns(placed)
         stats["shortened"] = len(rewritten)
         stats["rewrite_rounds"] = rounds
+        # A few lines no words can fit (an exclamation of a fifth of a second) do not cost the
+        # video its voice: they are left unspoken, their subtitles stay (seen on production,
+        # 2026-12-11). Too many, and the voice would have holes: the subtitle fallback.
+        unspoken: set[int] = set()
+        if long and len(long) <= max(1, len(lines) * MAX_UNSPOKEN_PCT // 100):
+            unspoken, long = set(long), []
+            notes.append(
+                f"{len(unspoken)} line(s) left unspoken: no words fit their time "
+                f"(line {', '.join(str(n) for n in sorted(unspoken))}); their subtitles show"
+            )
+        stats["unspoken"] = len(unspoken)
         stats.update(
             lines=len(lines),
             sped_up=sum(item.speed > 1.0 for item in placed),
@@ -876,16 +888,21 @@ class Localizer:
             )
 
         # ---- mixed
+        said = [n for n in range(1, len(lines) + 1) if n not in unspoken]
+        said_clips = [clips[n - 1] for n in said]
+        said_placed = [placed[n - 1] for n in said]
         track_key = key_of(
             "voice-track",
-            [storage.sha256(c, lambda: None) for c in clips],
-            [(i.start_ms, i.speed) for i in placed],
+            [storage.sha256(c, lambda: None) for c in said_clips],
+            [(i.start_ms, i.speed) for i in said_placed],
             total_ms,
         )
         voice_row = self._artifact(session, row, StudioArtifactKind.VOICE_TRACK, track_key)
         if voice_row is None:
             mixed = folder / "voice.wav"
-            self._run(voice.mix_args(self.settings, clips, placed, total_ms, mixed), fence)
+            self._run(
+                voice.mix_args(self.settings, said_clips, said_placed, total_ms, mixed), fence
+            )
             voice_row = self._put_file(
                 session,
                 row,
@@ -893,7 +910,7 @@ class Localizer:
                 track_key,
                 mixed,
                 ".wav",
-                {"lines": len(clips), "duration_ms": total_ms},
+                {"lines": len(said_clips), "duration_ms": total_ms},
             )
         self._stage(session, row, fence, Stage.MIXED, stats)
 
@@ -903,7 +920,13 @@ class Localizer:
             # The source keeps its sound, quieter, and the Vietnamese voice is laid over it.
             sound = {**sound, "original": "keep", "original_gain_db": ORIGINAL_UNDER_DB}
         recipe = load_recipe({**base, "subtitles": style, "audio": sound})
-        spans = [(item.start_ms, item.start_ms + item.length_ms) for item in placed]
+        spans = [
+            # An unspoken line's subtitle shows for as long as the source said it.
+            (slot.start_ms, slot.end_ms)
+            if number in unspoken
+            else (item.start_ms, item.start_ms + item.length_ms)
+            for number, (slot, item) in enumerate(zip(slots, placed, strict=True), 1)
+        ]
         track = subtitle_track(lines, spans, recipe.subtitles, total_ms)
         kind = "over" if mode == "voiceover" else "dub"
         self._request_edit(session, row, fence, recipe, track, voice_row, kind, None, notes, stats)
