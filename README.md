@@ -206,6 +206,7 @@ migration upgrade/downgrade/upgrade cycle, the seed twice, pytest, and a live he
 | GET                   | `/api/v1/system/info`                                                                            | Version, environment, Python, DB readiness, modules                                       |
 | GET                   | `/api/v1/media/roots`                                                                            | Logical roots: configured / readable / writable                                           |
 | GET                   | `/api/v1/media/stats`                                                                            | Library counters                                                                          |
+| GET | `/api/v1/media/storage` | Free space, intake and runway of the media volumes (L1) |
 | GET                   | `/api/v1/media/assets`                                                                           | List + search + filter + paginate                                                         |
 | GET                   | `/api/v1/media/assets/{id}`                                                                      | Detail with every file variant                                                            |
 | GET                   | `/api/v1/media/assets/{id}/thumbnail`                                                            | JPEG thumbnail                                                                            |

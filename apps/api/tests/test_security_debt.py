@@ -115,6 +115,7 @@ def test_oauth_attempts_are_purged_by_maintenance(
     result = run_maintenance(get_settings())
     assert set(result) == {
         "sessions_purged",
+        "storage_samples",
         "oauth_states_purged",
         "uploads_expired",
         "uploads_staging_removed",

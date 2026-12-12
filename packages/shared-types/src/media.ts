@@ -70,6 +70,47 @@ export interface MediaRootStatus {
   last_scan_at: string | null;
 }
 
+/** Free space, intake and runway of the media volumes (L1, ADR 0025). Bytes, never paths. */
+export interface StorageRootUsage {
+  key: string;
+  name: string;
+  configured: boolean;
+  /** The server could read the size of this root's volume. */
+  measured: boolean;
+  tracked_files: number;
+  tracked_bytes: number;
+  /** Indexed in the window and still present. */
+  tracked_intake_bytes: number;
+}
+
+export interface StorageVolume {
+  root_keys: string[];
+  total_bytes: number;
+  free_bytes: number;
+  /** Growth of the used space scaled to the window; null until a week of samples exists. */
+  measured_growth_bytes: number | null;
+  history_days: number;
+  tracked_intake_bytes: number;
+  /** null: the volume is not filling at the moment. */
+  runway_months: number | null;
+  runway_basis: "measured" | "tracked" | null;
+}
+
+export interface StorageIntakeDay {
+  day: string;
+  files: number;
+  added_bytes: number;
+}
+
+export interface StorageReport {
+  measured_at: string;
+  window_days: number;
+  volumes: StorageVolume[];
+  roots: StorageRootUsage[];
+  /** Originals, newest first; the day AFFILIO indexed them. */
+  intake_days: StorageIntakeDay[];
+}
+
 export interface MediaVariant {
   id: string;
   kind: MediaVariantKind;

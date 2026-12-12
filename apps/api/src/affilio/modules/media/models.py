@@ -10,13 +10,14 @@ Design notes
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -90,6 +91,30 @@ class MediaRoot(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<MediaRoot key={self.key!r} kind={self.kind}>"
+
+
+class MediaStorageSample(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """Size and free space of the volume behind a root, once a day (L1, ADR 0025).
+
+    Growth between two samples is what the volume really took, whoever wrote it; file rows
+    only know what AFFILIO indexed. Nothing here names a path."""
+
+    __tablename__ = "media_storage_samples"
+    __table_args__ = (
+        UniqueConstraint("media_root_id", "sampled_on", name="uq_media_storage_samples_root_day"),
+        CheckConstraint("total_bytes >= 0 AND free_bytes >= 0", name="bytes_non_negative"),
+        Index("ix_media_storage_samples_organization_id", "organization_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    media_root_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_roots.id", ondelete="CASCADE"), nullable=False
+    )
+    sampled_on: Mapped[date] = mapped_column(Date, nullable=False)
+    total_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    free_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class MediaAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):

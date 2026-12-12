@@ -725,3 +725,18 @@ organizations          + auto_localization_enabled (off; capped by the server se
 - From stage `requested` on, the edit carries the work; `localize.sync_edits` copies its outcome.
 - A provider call is written as `started` before it is made. `started` with nothing after it
   means the worker died in between: possibly charged.
+
+## Storage samples (migration `0039_media_storage_samples`)
+
+Free space of the media volumes over time (ADR 0025, L1 step 1).
+
+```
+media_storage_samples  organization_id, media_root_id → media_roots (CASCADE), sampled_on DATE,
+                       total_bytes, free_bytes, UNIQUE (media_root_id, sampled_on),
+                       CHECK both >= 0
+```
+
+- Written by the worker's maintenance from a `statvfs` of each configured root; a second
+  sample on the same day replaces the first. No path is stored.
+- Read by `GET /media/storage` to state how fast a volume fills. Dropping the table loses
+  history only.

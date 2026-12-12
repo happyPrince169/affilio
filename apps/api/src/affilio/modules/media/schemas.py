@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -50,6 +50,44 @@ class MediaRootStatus(MediaModel):
     writable: bool
     scan_enabled: bool
     last_scan_at: datetime | None = None
+
+
+class StorageRootUsage(MediaModel):
+    key: str
+    name: str
+    configured: bool
+    measured: bool  # this process could read the volume's size
+    tracked_files: int
+    tracked_bytes: int
+    tracked_intake_bytes: int  # indexed in the window and still present
+
+
+class StorageVolume(MediaModel):
+    """One volume and the roots on it. Bytes only: no path, no device name."""
+
+    root_keys: list[str]
+    total_bytes: int
+    free_bytes: int
+    # Growth of the used space, scaled to the window; None until a week of samples exists.
+    measured_growth_bytes: int | None
+    history_days: int
+    tracked_intake_bytes: int
+    runway_months: float | None  # None: not filling at the moment
+    runway_basis: Literal["measured", "tracked"] | None
+
+
+class StorageIntakeDay(MediaModel):
+    day: date
+    files: int
+    added_bytes: int
+
+
+class StorageReport(MediaModel):
+    measured_at: datetime
+    window_days: int
+    volumes: list[StorageVolume]
+    roots: list[StorageRootUsage]
+    intake_days: list[StorageIntakeDay]  # originals, newest first
 
 
 class MediaVariantResponse(MediaModel):

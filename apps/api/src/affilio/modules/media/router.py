@@ -41,7 +41,14 @@ from affilio.core.enums import (
     UploadStatus,
 )
 from affilio.core.errors import AppError
-from affilio.modules.media import classification, facets, owner_mappings, service, uploads
+from affilio.modules.media import (
+    classification,
+    facets,
+    owner_mappings,
+    service,
+    storage,
+    uploads,
+)
 from affilio.modules.media import exports as exports_module
 from affilio.modules.media.errors import UploadForbiddenError, UploadStorageUnavailableError
 from affilio.modules.media.models import CategorySuggestion, FolderCategoryRule, MediaUpload
@@ -72,6 +79,7 @@ from affilio.modules.media.schemas import (
     ScanJobResponse,
     ScanStatusResponse,
     SortKey,
+    StorageReport,
     SuggestionApprove,
     SuggestionDecisionResponse,
     SuggestionReject,
@@ -101,6 +109,20 @@ def read_roots(
     session: DbSession, organization: CurrentOrganization, registry: MediaRegistry
 ) -> list[MediaRootStatus]:
     return service.root_statuses(session, organization.id, registry)
+
+
+@router.get(
+    "/storage",
+    response_model=StorageReport,
+    summary="Free space, intake and runway of the media volumes",
+)
+def read_storage(
+    session: DbSession, organization: CurrentOrganization, registry: MediaRegistry
+) -> StorageReport:
+    """Sizes and counts only: no path, no device, nothing from the configuration."""
+    report = storage.storage_report(session, organization.id, registry)
+    session.commit()  # the first call for an organization creates its root rows
+    return report
 
 
 @router.get("/stats", response_model=MediaStats, summary="Library counters")

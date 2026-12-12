@@ -10,6 +10,7 @@ import { useAuth } from "@/components/auth/auth-provider";
 import { PageHeader } from "@/components/layout/page-header";
 import { AutomationCard } from "@/components/settings/automation-card";
 import { MemberOwnerMappings } from "@/components/settings/owner-mappings";
+import { StorageCard } from "@/components/settings/storage-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -391,6 +392,7 @@ export function SettingsPanel() {
           <TabsTrigger value="members">Members</TabsTrigger>
           <TabsTrigger value="categories">Categories</TabsTrigger>
           <TabsTrigger value="folders">Folder mapping</TabsTrigger>
+          <TabsTrigger value="storage">Storage</TabsTrigger>
           <TabsTrigger value="password">Password</TabsTrigger>
         </TabsList>
         <TabsContent value="categories" className="pt-4">
@@ -399,6 +401,9 @@ export function SettingsPanel() {
         <TabsContent value="folders" className="space-y-4 pt-4">
           <CategorySuggestions />
           <FolderRulesManager />
+        </TabsContent>
+        <TabsContent value="storage" className="pt-4">
+          <StorageCard />
         </TabsContent>
         <TabsContent value="automation" className="pt-4">
           <AutomationCard />

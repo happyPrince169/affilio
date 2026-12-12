@@ -8,6 +8,7 @@ import type {
   MediaAssetDetail,
   MediaAssetFilters,
   MediaRootStatus,
+  StorageReport,
   MediaStats,
   PaginatedAssets,
   ScanJob,
@@ -65,6 +66,10 @@ export function fetchMediaStats(): Promise<MediaStats> {
 
 export function fetchMediaRoots(): Promise<MediaRootStatus[]> {
   return apiFetch<MediaRootStatus[]>(`${MEDIA}/roots`);
+}
+
+export function fetchStorageReport(): Promise<StorageReport> {
+  return apiFetch<StorageReport>(`${MEDIA}/storage`);
 }
 
 export function fetchScanStatus(): Promise<ScanStatus> {
@@ -158,6 +163,12 @@ export const mediaQueries = {
       queryKey: [...mediaQueries.all(), "roots"] as const,
       queryFn: fetchMediaRoots,
       staleTime: 30_000,
+    }),
+  storage: () =>
+    queryOptions({
+      queryKey: [...mediaQueries.all(), "storage"] as const,
+      queryFn: fetchStorageReport,
+      staleTime: 60_000,
     }),
   scanStatus: () =>
     queryOptions({

@@ -78,6 +78,7 @@ All media routes are organization-scoped: send `X-Organization-Slug: <slug>` or 
 | --- | --- | --- |
 | GET | `/api/v1/media/roots` | `[{key, kind, access, name, configured, exists, readable, writable, scan_enabled, last_scan_at}]`. Never includes paths. |
 | GET | `/api/v1/media/stats` | Counters: total/active/missing/unsupported/duplicates/with_proxy/thumbnails_*/total_bytes/total_duration_seconds |
+| GET | `/api/v1/media/storage` | `{measured_at, window_days, volumes: [{root_keys, total_bytes, free_bytes, measured_growth_bytes, history_days, tracked_intake_bytes, runway_months, runway_basis}], roots: [{key, name, configured, measured, tracked_files, tracked_bytes, tracked_intake_bytes}], intake_days: [{day, files, added_bytes}]}` (L1, ADR 0025). Never includes paths. |
 | GET | `/api/v1/media/assets` | Query: `q`, `status`, `orientation` (vertical\|horizontal\|square), `has_proxy`, `video_codec`, `duplicates_only`, `sort` (newest\|oldest\|title\|duration\|size\|last_seen), `page`, `page_size` (≤100). Returns `{items, page, page_size, total, total_pages}`. |
 | GET | `/api/v1/media/assets/{id}` | Summary + `variants[]` (original/proxy/thumbnail/export with per-file probe data) + `duplicates[]` |
 | GET | `/api/v1/media/assets/{id}/thumbnail` | `image/jpeg`, `Cache-Control: private, max-age=3600`; 404 until the worker renders it |
