@@ -6,17 +6,29 @@ import shutil
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Float, cast, func, select
+from sqlalchemy import Float, Subquery, cast, func, select, union
 from sqlalchemy.orm import Session
 
 from affilio.core.config import Settings
-from affilio.core.enums import MediaVariantKind, MediaVariantStatus, StudioIngestJobStatus
+from affilio.core.enums import (
+    MediaVariantKind,
+    MediaVariantStatus,
+    StudioEditStatus,
+    StudioIngestJobStatus,
+    StudioLocalizationState,
+)
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
 from affilio.modules.media.models import MediaFileVariant
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.studio import schemas as s
-from affilio.modules.studio.models import StudioAsset, StudioIngestJob, StudioIngestRun
+from affilio.modules.studio.models import (
+    StudioAsset,
+    StudioEdit,
+    StudioIngestJob,
+    StudioIngestRun,
+    StudioLocalization,
+)
 
 MEASURED = (
     "transfer_in_seconds",
@@ -171,3 +183,22 @@ def measure(
             free_bytes=free,
         ),
     )
+
+
+def open_work() -> Subquery:
+    """Media assets Studio is still working on: an ingest, an edit or a localization that is
+    queued or running. For callers that must leave such a file alone (storage lifecycle)."""
+    active_ingest = (StudioIngestJobStatus.QUEUED, StudioIngestJobStatus.RUNNING)
+    active_edit = (StudioEditStatus.QUEUED, StudioEditStatus.RUNNING)
+    active_localization = (StudioLocalizationState.WAITING, StudioLocalizationState.PROCESSING)
+    return union(
+        select(StudioAsset.media_asset_id)
+        .join(StudioIngestJob, StudioIngestJob.studio_asset_id == StudioAsset.id)
+        .where(StudioIngestJob.status.in_(active_ingest)),
+        select(StudioAsset.media_asset_id)
+        .join(StudioEdit, StudioEdit.source_asset_id == StudioAsset.id)
+        .where(StudioEdit.status.in_(active_edit)),
+        select(StudioAsset.media_asset_id)
+        .join(StudioLocalization, StudioLocalization.source_asset_id == StudioAsset.id)
+        .where(StudioLocalization.state.in_(active_localization)),
+    ).subquery("studio_open_work")

@@ -16,7 +16,7 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, Subquery, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, object_session, selectinload
 
@@ -2675,3 +2675,20 @@ def upcoming_autopilot_assets(session: Session, *, within: timedelta) -> list[tu
         .distinct()
     )
     return list(rows)
+
+
+def publication_facts() -> Subquery:
+    """Per media asset that was published at least once: when it was last published. For
+    callers that join it into their own query (storage lifecycle, ADR 0025)."""
+    return (
+        select(
+            PublicationJob.media_asset_id.label("media_asset_id"),
+            func.max(PublicationJob.published_at).label("last_published_at"),
+        )
+        .where(
+            PublicationJob.status == PublicationStatus.PUBLISHED,
+            PublicationJob.published_at.is_not(None),
+        )
+        .group_by(PublicationJob.media_asset_id)
+        .subquery("publication_facts")
+    )

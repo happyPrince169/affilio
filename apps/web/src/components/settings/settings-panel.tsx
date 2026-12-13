@@ -10,6 +10,7 @@ import { useAuth } from "@/components/auth/auth-provider";
 import { PageHeader } from "@/components/layout/page-header";
 import { AutomationCard } from "@/components/settings/automation-card";
 import { MemberOwnerMappings } from "@/components/settings/owner-mappings";
+import { RetentionCard } from "@/components/settings/retention-card";
 import { StorageCard } from "@/components/settings/storage-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -379,6 +380,7 @@ function PasswordCard() {
 }
 
 export function SettingsPanel() {
+  const { can } = useAuth();
   return (
     <div className="space-y-6">
       <PageHeader
@@ -402,8 +404,9 @@ export function SettingsPanel() {
           <CategorySuggestions />
           <FolderRulesManager />
         </TabsContent>
-        <TabsContent value="storage" className="pt-4">
+        <TabsContent value="storage" className="space-y-4 pt-4">
           <StorageCard />
+          {can("manage_members") ? <RetentionCard /> : null}
         </TabsContent>
         <TabsContent value="automation" className="pt-4">
           <AutomationCard />

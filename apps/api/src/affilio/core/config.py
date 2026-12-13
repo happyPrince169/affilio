@@ -394,6 +394,14 @@ class Settings(BaseSettings):
     export_poll_interval_seconds: float = 5.0
     exporter_heartbeat_path: Path = Path("/tmp/affilio-exporter-heartbeat")  # noqa: S108
 
+    # --- storage lifecycle (L1, ADR 0025 decision 4) ---
+    # Days a file stays on the NAS before it is proposed to leave it. Starting values, to be
+    # set from measured intake. Proposing only: nothing here removes a file.
+    retention_original_published_days: int = Field(default=90, ge=1, le=3650)
+    retention_original_unused_days: int = Field(default=180, ge=1, le=3650)
+    retention_source_approved_days: int = Field(default=30, ge=1, le=3650)
+    retention_source_unused_days: int = Field(default=90, ge=1, le=3650)
+
     # --- maintenance (M3B.1A) ---
     # Expired/revoked sessions and finished OAuth attempts are deleted after these windows.
     session_retention_days: int = 30
