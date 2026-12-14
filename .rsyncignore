@@ -11,6 +11,7 @@
 .deploy/
 .gitattributes.local
 .claude/
+.github/modernize/
 .vscode/
 .idea/
 *.swp
