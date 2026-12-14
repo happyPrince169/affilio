@@ -3,7 +3,7 @@
 import type { StudioLocalization } from "@affilio/shared-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth/auth-provider";
@@ -11,6 +11,8 @@ import {
   LOCALIZATION_STAGE_NAMES,
   LOCALIZATION_STATES,
   localizationLine,
+  noticeKey,
+  noticeText,
   usd,
 } from "@/components/reup/labels";
 import {
@@ -39,6 +41,36 @@ const TONES = {
 } as const;
 
 const STAGES = Object.keys(LOCALIZATION_STAGE_NAMES) as (keyof typeof LOCALIZATION_STAGE_NAMES)[];
+
+const SEEN_KEY = "affilio.localization-notices";
+
+/** Notices this browser has not shown yet. Storage is a convenience: without it every notice
+ * is simply shown again on the next visit, and the rows say the same thing anyway. */
+function unseenNotices(rows: StudioLocalization[]): { key: string; text: string }[] {
+  let seen: string[] = [];
+  try {
+    seen = JSON.parse(window.localStorage.getItem(SEEN_KEY) ?? "[]") as string[];
+  } catch {
+    seen = [];
+  }
+  const fresh = rows.flatMap((row) =>
+    row.notices
+      .map((notice) => ({
+        key: noticeKey(row, notice.code),
+        text: `${row.source_title}: ${noticeText(notice)}`,
+      }))
+      .filter((item) => !seen.includes(item.key)),
+  );
+  if (fresh.length) {
+    try {
+      const next = [...seen, ...fresh.map((item) => item.key)].slice(-500);
+      window.localStorage.setItem(SEEN_KEY, JSON.stringify(next));
+    } catch {
+      // Not remembered: shown again next time.
+    }
+  }
+  return fresh;
+}
 
 /** Vietnamese versions of this workspace's videos: what is ready, what needs someone. */
 export function Localizations(props: { workspaceId: string }) {
@@ -73,6 +105,12 @@ export function Localizations(props: { workspaceId: string }) {
     onError: (error: Error) => toast.error(error.message),
   });
   const rows = list.data ?? [];
+  const noticed = rows.filter((r) => r.notices.length > 0).length;
+  useEffect(() => {
+    for (const item of unseenNotices(list.data ?? [])) {
+      toast.warning(item.text, { duration: 15_000 });
+    }
+  }, [list.data]);
   const waiting = rows.filter((r) => r.state === "waiting" || r.state === "processing").length;
   const review = rows.filter((r) => r.state === "ready" || r.state === "needs_attention").length;
 
@@ -93,6 +131,12 @@ export function Localizations(props: { workspaceId: string }) {
           Only what needs me
         </Button>
       </div>
+      {noticed > 0 ? (
+        <p role="status" className={cn("rounded-xl px-3 py-2 text-sm", TONES.act)}>
+          {noticed === 1 ? "1 video has" : `${noticed} videos have`} a notice: it cost more than one
+          video is meant to, or it was long. Each says which below.
+        </p>
+      ) : null}
       {list.isPending ? (
         <Skeleton className="h-32 rounded-xl" aria-busy />
       ) : list.isError ? (
@@ -177,6 +221,11 @@ function Row(props: {
       <div className="min-w-0 flex-1 basis-48">
         <p className="truncate font-medium">{row.source_title}</p>
         <p className="text-muted-foreground">{localizationLine(row)}</p>
+        {row.notices.map((notice) => (
+          <p key={notice.code} className="text-xs font-medium text-amber-700 dark:text-amber-300">
+            {noticeText(notice)}
+          </p>
+        ))}
         {row.notes.length ? (
           <p className="text-xs text-muted-foreground">
             {row.notes.length} note{row.notes.length === 1 ? "" : "s"} for the reviewer
@@ -264,6 +313,13 @@ function Details(props: { id: string }) {
           </li>
         ))}
       </ol>
+      {row.notices.length ? (
+        <ul className={cn("space-y-1 rounded-lg px-3 py-2 text-sm", TONES.act)}>
+          {row.notices.map((notice) => (
+            <li key={notice.code}>{noticeText(notice)}</li>
+          ))}
+        </ul>
+      ) : null}
       {row.notes.length ? (
         <div className="space-y-1 text-sm">
           <p className="font-medium">Notes for the reviewer</p>

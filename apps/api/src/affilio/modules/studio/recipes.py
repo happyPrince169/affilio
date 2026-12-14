@@ -25,10 +25,12 @@ ENGINE_V2 = "translate-reel@2"
 ENGINE_V3 = "translate-reel@3"
 ENGINE_V4 = "translate-reel@4"
 MAX_RECIPE_BYTES = 16 * 1024
-MAX_TRACK_BYTES = 512 * 1024
-MAX_CUES = 2000
+# Sized for a video of up to three hours (owner, 2026-12-14: long videos are voiced whole).
+# Until then a track ended at ten minutes, 2,000 cues and 512 KiB.
+MAX_TRACK_BYTES = 4 * 1024 * 1024
+MAX_CUES = 20_000
 MAX_CUE_CHARS = 200
-MAX_DURATION_MS = 10 * 60 * 1000
+MAX_DURATION_MS = 3 * 60 * 60 * 1000
 
 RecipeErrorCode = Literal[
     "recipe_invalid", "recipe_too_large", "unsupported_version", "unsupported_engine"
@@ -100,7 +102,7 @@ Fraction01 = Annotated[float, Field(ge=0.0, le=1.0)]
 Fraction100 = Annotated[float, Field(ge=0.0, le=100.0)]
 MAX_BLUR_RECTS = 12
 MAX_BLUR_SPANS = 40
-Ms = Annotated[int, Field(ge=0, le=10 * 60 * 1000)]
+Ms = Annotated[int, Field(ge=0, le=MAX_DURATION_MS)]
 
 
 class CropRect(BaseModel):

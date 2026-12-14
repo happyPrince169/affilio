@@ -627,6 +627,16 @@ export interface StudioLocalizationCall {
   cost_micro_usd: number;
 }
 
+/** Something to tell a person about a version that may well have turned out fine. */
+export interface StudioLocalizationNotice {
+  code: "over_cost_limit" | "long_video";
+  cost_micro_usd?: number | null;
+  limit_micro_usd?: number | null;
+  parts?: number | null;
+  phrases?: number | null;
+  duration_ms?: number | null;
+}
+
 /** GET /studio/localizations. `calls` is filled on the single-item route only. */
 export interface StudioLocalization {
   id: string;
@@ -644,6 +654,8 @@ export interface StudioLocalization {
   /** How often it was made again (POST …/rework). */
   revision: number;
   notes: string[];
+  /** It cost more than one video is meant to, or it was long. Never a failure by itself. */
+  notices: StudioLocalizationNotice[];
   waiting_for_tomorrow: boolean;
   attempt: number;
   error_code: string | null;

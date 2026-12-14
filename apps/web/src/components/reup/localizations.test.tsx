@@ -36,6 +36,7 @@ const row = (change: Partial<StudioLocalization> = {}): StudioLocalization => ({
   speed: 1,
   revision: 0,
   notes: [],
+  notices: [],
   waiting_for_tomorrow: false,
   attempt: 1,
   error_code: null,
@@ -70,6 +71,45 @@ beforeEach(() => {
 });
 
 describe("Vietnamese versions", () => {
+  it("tells a person once when a video was long or cost more than it should", async () => {
+    window.localStorage.setItem("affilio.localization-notices", "[]");
+    const long = row({
+      id: "l9",
+      source_title: "Forty-seven minutes",
+      cost_micro_usd: 910_000,
+      notices: [
+        { code: "over_cost_limit", cost_micro_usd: 910_000, limit_micro_usd: 200_000 },
+        { code: "long_video", parts: 7, phrases: 1240, duration_ms: 2_806_552 },
+      ],
+    });
+    const seen = () =>
+      JSON.parse(window.localStorage.getItem("affilio.localization-notices") ?? "[]") as string[];
+    const { unmount } = show([row(), long]);
+
+    expect(await screen.findByRole("status")).toHaveTextContent("1 video has a notice");
+    expect(
+      screen.getByText(
+        "Cost $0.91, more than the $0.20 one video is meant to cost. It was finished all the same.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/A long video \(47 min, 1240 phrases\).*7 parts/)).toBeInTheDocument();
+    // It is a notice, not a failure: the video is still there to watch.
+    expect(screen.getAllByRole("button", { name: "Watch" })).toHaveLength(2);
+    expect(seen()).toEqual(["l9:0:over_cost_limit", "l9:0:long_video"]);
+
+    // Shown again on the page, not announced again.
+    unmount();
+    show([row(), long]);
+    expect(await screen.findByRole("status")).toBeInTheDocument();
+    expect(seen()).toHaveLength(2);
+  });
+
+  it("shows no notice when there is none", async () => {
+    show([row()]);
+    expect(await screen.findByText("Fitness clip")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("shows each video with one plain sentence and the right next step", async () => {
     show([
       row(),

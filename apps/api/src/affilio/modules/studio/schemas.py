@@ -1126,6 +1126,17 @@ class LocalizationCall(BaseModel):
     cost_micro_usd: int
 
 
+class LocalizationNotice(BaseModel):
+    """Something a person should be told about a version that may well have turned out fine."""
+
+    code: Literal["over_cost_limit", "long_video"]
+    cost_micro_usd: int | None = None
+    limit_micro_usd: int | None = None
+    parts: int | None = None
+    phrases: int | None = None
+    duration_ms: int | None = None
+
+
 class LocalizationResponse(BaseModel):
     id: uuid.UUID
     workspace_id: uuid.UUID
@@ -1139,6 +1150,7 @@ class LocalizationResponse(BaseModel):
     speed: float = 1.0
     revision: int = 0
     notes: list[str]
+    notices: list[LocalizationNotice] = []
     waiting_for_tomorrow: bool = False
     attempt: int
     error_code: str | None

@@ -4,6 +4,7 @@ Providers are stand-ins: no model and no network is used here."""
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
 import struct
@@ -11,6 +12,7 @@ import wave
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import func, select
 
 from affilio.core.enums import (
@@ -837,12 +839,133 @@ def test_limits_hold_before_money_is_spent(bench: Bench) -> None:
     assert bench.claim() is None  # tomorrow
     assert localize.waiting_for_tomorrow(bench.world.session, first.organization_id, 1)
     assert bench.fresh(second.id).state == State.WAITING
-    # One video may cost only so much: past that it is not voiced.
+    # Past the limit of one video it is still voiced, and says so (owner, 2026-12-14).
     costly = Bench(bench.world, studio_localization_max_cost_micro_usd=1000)
     costly.llm = FakeWriter(tokens=(100_000, 5_000))
     done = costly.step()
-    assert done.id == second.id and done.reason == "over_budget" and not costly.tts.spoken
+    assert done.id == second.id and done.reason is None and costly.tts.spoken
     assert done.cost_micro_usd == 250_000
+    assert done.notes[0] == "Cost 0.25 USD: over the 0.00 USD of one video"
+    with costly.world.factory() as session:
+        shown = localize.response(
+            session, costly.settings, session.get(StudioLocalization, done.id)
+        )
+    assert shown["notices"] == [
+        {"code": "over_cost_limit", "cost_micro_usd": 250_000, "limit_micro_usd": 1000}
+    ]
+
+
+def test_a_video_that_runs_away_is_stopped_before_more_is_paid(bench: Bench) -> None:
+    bench = Bench(bench.world, studio_localization_stop_cost_micro_usd=1000)
+    bench.llm = FakeWriter(tokens=(100_000, 5_000))
+    bench.ask()
+
+    done = bench.step()
+
+    assert done.reason == "over_budget" and not bench.tts.spoken
+    assert "Stopped at 0.00 USD" in done.notes[0]
+    assert len(bench.llm.requests) == 1  # the script that passed the stop was the last paid for
+
+
+def test_a_long_video_is_scripted_and_mixed_in_parts(bench: Bench, monkeypatch) -> None:
+    """Seen on production (2026-12-14): 47 minutes, cut at 400 phrases and then refused."""
+    monkeypatch.setattr(providers, "SCRIPT_PART", 3)
+    monkeypatch.setattr(localize.voice, "MAX_LINES", 4)
+    monkeypatch.setattr(localize.voice, "MIX_PART", 2)
+    phrases = tuple(Phrase(n * 1000, n * 1000 + 800, f"第{n}句") for n in range(8))
+    bench.asr = FakeTranscriber(
+        Transcript(language="zh", phrases=phrases, speech_ms=6400, duration_ms=9000)
+    )
+    bench.ask(seconds=9.0)
+
+    done = bench.step()
+
+    assert done.reason is None and done.edit_id is not None
+    assert [len(r.phrases) for r in bench.llm.requests] == [3, 3, 2]
+    assert [bool(r.frames_jpeg) for r in bench.llm.requests] == [True, False, False]
+    assert done.stats["lines"] == 8 and done.stats["script_parts"] == 3
+    assert done.stats["voice_parts"] == 4
+    assert done.notes[0].startswith("A long video:") and "8 phrases" in done.notes[0]
+    assert len(bench.calls("script")) == 3 and bench.count(StudioArtifactKind.SCRIPT) >= 3
+    with bench.world.factory() as session:
+        shown = localize.response(session, bench.settings, session.get(StudioLocalization, done.id))
+    assert {"code": "long_video", "parts": 3, "phrases": 8, "duration_ms": 9000} in shown["notices"]
+    # A second run asks the writer nothing: each part was kept.
+    asked = len(bench.llm.requests)
+    bench.render()
+    assert bench.fresh(done.id).state == State.READY and len(bench.llm.requests) == asked
+
+
+def test_only_the_parts_with_long_lines_are_rewritten(bench: Bench, monkeypatch) -> None:
+    monkeypatch.setattr(providers, "SCRIPT_PART", 2)
+    phrases = tuple(Phrase(n * 1000, n * 1000 + 800, f"第{n}句") for n in range(4))
+    bench.asr = FakeTranscriber(
+        Transcript(language="zh", phrases=phrases, speech_ms=3200, duration_ms=5000)
+    )
+    # Line 4 cannot be said in its second at any speed; the others fit.
+    bench.llm = FakeWriter(lines=None)
+    bench.llm.lines = None
+    long_line = "Một câu nói dài hơn nhiều so với chỗ của nó trong video này"
+    original = bench.llm.write
+
+    def write(request):
+        script = original(request)
+        if not request.shorten and len(bench.llm.requests) == 2:
+            return dataclasses.replace(script, lines=(script.lines[0], long_line))
+        return script
+
+    bench.llm.write = write
+    bench.ask(seconds=5.0)
+
+    bench.step()
+
+    shorter = [r for r in bench.llm.requests if r.shorten]
+    assert shorter and all(len(r.phrases) == 2 and r.shorten == (2,) for r in shorter)
+    assert all(r.previous[1] != "" and r.phrases[0].start_ms == 2000 for r in shorter)
+
+
+def test_trailing_silence_does_not_make_a_budget_the_server_refuses() -> None:
+    last = Phrase(933_280, 935_560, "最后一句")
+    room = 2_806_552 - last.start_ms  # half an hour of music after the last word
+
+    assert providers.budget_for(last, room, 1.3) == providers.MAX_BUDGET
+    ask = s.ScriptAsk(
+        worker_id="w", attempt=1, phrases=[(0, 1, "a")], budgets=[providers.MAX_BUDGET]
+    )
+    assert ask.budgets == [2000]
+    with pytest.raises(ValueError):
+        s.ScriptAsk(worker_id="w", attempt=1, phrases=[(0, 1, "a")], budgets=[2001])
+    assert providers.SCRIPT_PART <= providers.MAX_ASK_PHRASES == 400
+
+
+def test_a_malformed_request_is_reported_as_what_the_server_said(bench: Bench) -> None:
+    """The server answers 422 with a list of fields; the worker used to crash reading it."""
+
+    class Answer:
+        status_code = 422
+
+        def json(self):
+            return {
+                "error": {
+                    "code": "validation_error",
+                    "message": "Request validation failed",
+                    "details": [{"loc": ["body", "budgets", 399], "msg": "too big", "type": "x"}],
+                }
+            }
+
+    settings = bench.settings.model_copy(
+        update={"studio_api_url": "http://server", "studio_api_key": SecretStr("afk_test")}
+    )
+    writer = providers.ApiScriptWriter(settings, lambda *a, **k: Answer())
+    ask = providers.ScriptRequest(
+        phrases=(Phrase(0, 800, "你好"),), budgets=(20,), job=("row", "worker", 1)
+    )
+
+    with pytest.raises(ProviderError) as caught:
+        writer.write(ask)
+
+    assert caught.value.code == "validation_error" and caught.value.retry is False
+    assert caught.value.message == "Request validation failed: body.budgets.399 too big"
 
 
 def test_cancel_and_retry(bench: Bench) -> None:

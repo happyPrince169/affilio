@@ -19,7 +19,8 @@ from affilio.modules.studio.render import RenderError, _path
 MAX_SPEED = 1.3  # owner's bound (2026-12-10)
 GAP_MS = 80  # silence aimed for before the next line; a line may use it, never more
 SAMPLE_RATE = 48_000
-MAX_LINES = 400
+MAX_LINES = 400  # clips one ffmpeg command mixes; more are mixed in parts (`MIX_PART`)
+MIX_PART = 100
 
 
 @dataclass(frozen=True, slots=True)

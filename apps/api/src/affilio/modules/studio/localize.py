@@ -765,7 +765,12 @@ class Localizer:
         # ---- transcribed
         speech = self.providers.transcriber
         transcript_key = key_of(
-            "transcript", variant.content_hash, speech.name, speech.model, p.ADAPTER_VERSION
+            "transcript",
+            variant.content_hash,
+            speech.name,
+            speech.model,
+            p.ADAPTER_VERSION,
+            p.TRANSCRIPT_VERSION,
         )
         data = self._json(session, row, StudioArtifactKind.TRANSCRIPT, transcript_key)
         if data is None:
@@ -821,8 +826,10 @@ class Localizer:
         script_key = key_of(
             "script", transcript_key, writer.name, writer.model, p.ADAPTER_VERSION, p.SCRIPT_FORMAT
         )
-        script = self._script(session, row, ask, script_key)
+        script = self._script_whole(session, row, ask, script_key, stats)
         if script is None:
+            if self._stopped(session, row):
+                return plain("over_budget", self._stop_note())
             return plain("script_failed", "No usable Vietnamese script could be written")
         notes += [f"left out: {item}" for item in script.omitted]
         notes += list(script.notes)
@@ -832,9 +839,22 @@ class Localizer:
                 f"{total_ms / 1000:.0f} s long: more than a Reel ({reel:.0f} s). It can be "
                 "reviewed and downloaded, not posted as a Reel by AFFILIO"
             )
+        # Said first: a long script leaves many things out, and only so many notes are kept.
+        if len(phrases) > p.SCRIPT_PART:
+            notes.insert(
+                0,
+                f"A long video: {total_ms / 60000:.0f} min, {len(phrases)} phrases, its script "
+                f"written in {stats['script_parts']} parts",
+            )
+        if len(transcript.phrases) >= p.MAX_PHRASES:
+            notes.insert(
+                0,
+                f"Only the first {p.MAX_PHRASES} phrases are voiced: the video has more speech "
+                "than one job takes",
+            )
         self._stage(session, row, fence, Stage.SCRIPTED, stats)
-        if self._cost(session, row) > self.settings.studio_localization_max_cost_micro_usd:
-            return plain("over_budget", "The cost limit for one video was reached")
+        if self._stopped(session, row):
+            return plain("over_budget", self._stop_note())
         # What kind of video it is, for choosing its Pages (P1): a name from the
         # organization's content types. The server reads it from here when it registers
         # the final and takes it only if it is one of them.
@@ -884,9 +904,9 @@ class Localizer:
                 per_char = wav_ms(clip) / max(len(line), 1)
                 fits = int(rooms[n - 1] * voice.MAX_SPEED / per_char * 0.92)
                 limits[n - 1] = max(4, min(len(line) - 1, fits))
-            if self._cost(session, row) > self.settings.studio_localization_max_cost_micro_usd:
+            if self._stopped(session, row):
                 break
-            shorter = self._script(
+            shorter = self._script_whole(
                 session,
                 row,
                 p.ScriptRequest(
@@ -900,6 +920,7 @@ class Localizer:
                     job=ask.job,
                 ),
                 key_of("script-shorter", script_key, rounds, long, [lines[n - 1] for n in long]),
+                None,
             )
             if shorter is None:
                 break
@@ -965,9 +986,8 @@ class Localizer:
         voice_row = self._artifact(session, row, StudioArtifactKind.VOICE_TRACK, track_key)
         if voice_row is None:
             mixed = folder / "voice.wav"
-            self._run(
-                voice.mix_args(self.settings, said_clips, said_placed, total_ms, mixed), fence
-            )
+            self._mix(said_clips, said_placed, total_ms, mixed, folder, fence)
+            stats["voice_parts"] = -(-len(said_clips) // voice.MIX_PART)
             voice_row = self._put_file(
                 session,
                 row,
@@ -1164,6 +1184,110 @@ class Localizer:
             log.warning("studio.localize.script_refused", attempt=attempt, problems=problems[:5])
         return None
 
+    def _script_whole(
+        self,
+        session: Session,
+        row: StudioLocalization,
+        ask: p.ScriptRequest,
+        key: str,
+        stats: dict[str, Any] | None,
+    ) -> p.Script | None:
+        """The script of every phrase, however many: one request while they fit in one
+        (the same key as ever, so what was written before is found again), else in parts of
+        `SCRIPT_PART` phrases, each kept on its own so a crash loses one part at most. A part
+        that has nothing to shorten in a rewrite is not asked for."""
+        count = len(ask.phrases)
+        if count <= p.SCRIPT_PART:
+            if stats is not None:
+                stats["script_parts"] = 1
+            return self._script(session, row, ask, key)
+        bounds = [(a, min(a + p.SCRIPT_PART, count)) for a in range(0, count, p.SCRIPT_PART)]
+        if stats is not None:
+            stats["script_parts"] = len(bounds)
+        lines: list[str] = []
+        omitted: list[str] = []
+        notes: list[str] = []
+        first: p.Script | None = None
+        tokens = [0, 0]
+        for index, (a, b) in enumerate(bounds):
+            shorten = tuple(n - a for n in ask.shorten if a < n <= b)
+            if ask.shorten and not shorten:
+                lines += list(ask.previous[a:b])
+                continue
+            if self._stopped(session, row):
+                return None
+            part = self._script(
+                session,
+                row,
+                dataclasses.replace(
+                    ask,
+                    phrases=ask.phrases[a:b],
+                    budgets=ask.budgets[a:b],
+                    # The frames show what kind of video it is: the first part asks.
+                    frames_jpeg=ask.frames_jpeg if index == 0 else (),
+                    shorten=shorten,
+                    previous=ask.previous[a:b],
+                ),
+                key_of(key, "part", index, len(bounds), p.SCRIPT_PART),
+            )
+            if part is None:
+                return None
+            first = first or part
+            lines += list(part.lines)
+            omitted += [item for item in part.omitted if item not in omitted]
+            notes += [note for note in part.notes if note not in notes]
+            tokens[0] += part.input_tokens
+            tokens[1] += part.output_tokens
+        if first is None:  # a rewrite that named no line
+            return None
+        return dataclasses.replace(
+            first,
+            lines=tuple(lines),
+            omitted=tuple(omitted),
+            notes=tuple(notes),
+            input_tokens=tokens[0],
+            output_tokens=tokens[1],
+        )
+
+    def _stopped(self, session: Session, row: StudioLocalization) -> bool:
+        """Has this video cost so much that nothing more is paid for on it?"""
+        stop = self.settings.studio_localization_stop_cost_micro_usd
+        return bool(stop) and self._cost(session, row) > stop
+
+    def _stop_note(self) -> str:
+        stop = self.settings.studio_localization_stop_cost_micro_usd
+        return f"Stopped at {stop / 1e6:.2f} USD: nothing more is paid for on one video"
+
+    def _mix(
+        self,
+        clips: list[Path],
+        placed: list[voice.Placement],
+        total_ms: int,
+        target: Path,
+        folder: Path,
+        fence: _Fence,
+    ) -> None:
+        """The spoken lines on one track as long as the video. More lines than one command
+        mixes are mixed `MIX_PART` at a time into tracks of the same length, and those into
+        one."""
+        if len(clips) <= voice.MAX_LINES:
+            self._run(voice.mix_args(self.settings, clips, placed, total_ms, target), fence)
+            return
+        parts: list[Path] = []
+        for start in range(0, len(clips), voice.MIX_PART):
+            part = folder / f"voice-part-{len(parts):03d}.wav"
+            chunk = slice(start, start + voice.MIX_PART)
+            self._run(
+                voice.mix_args(self.settings, clips[chunk], placed[chunk], total_ms, part), fence
+            )
+            parts.append(part)
+        whole = voice.Placement(start_ms=0, speed=1.0, length_ms=total_ms, fits=True, borrowed_ms=0)
+        self._run(
+            voice.mix_args(self.settings, parts, [whole] * len(parts), total_ms, target), fence
+        )
+        for part in parts:
+            part.unlink(missing_ok=True)
+
     def _speak(
         self, session: Session, row: StudioLocalization, fence: _Fence, line: str, folder: Path
     ) -> Path:
@@ -1199,6 +1323,11 @@ class Localizer:
     ) -> None:
         if track is not None and not track.cues:
             track = None
+        cost, limit = self._cost(session, row), self.settings.studio_localization_max_cost_micro_usd
+        if cost > limit and reason != "over_budget":
+            # Told, not stopped (owner, 2026-12-14). The API says the same from the amounts.
+            said = f"Cost {cost / 1e6:.2f} USD: over the {limit / 1e6:.2f} USD of one video"
+            notes = [said, *notes]
         if track is None and recipe.subtitles.enabled and voice_row is None and kind == "subs":
             raise LocalizeError("no_lines", "There was nothing to show or say", retry=False)
         edit, _ = edits.request(
@@ -1551,6 +1680,34 @@ def list_rows(
     return list(session.scalars(stmt.order_by(StudioLocalization.created_at.desc()).limit(limit)))
 
 
+def notices_of(row: StudioLocalization, settings: Settings) -> list[dict[str, Any]]:
+    """What a person should be told about this version even when it turned out well: it cost
+    more than one video is meant to, or it was long. Read from the amounts on the row, so
+    it is also said of versions made before this existed."""
+    out: list[dict[str, Any]] = []
+    limit = settings.studio_localization_max_cost_micro_usd
+    if row.cost_micro_usd > limit:
+        out.append(
+            {
+                "code": "over_cost_limit",
+                "cost_micro_usd": row.cost_micro_usd,
+                "limit_micro_usd": limit,
+            }
+        )
+    stats = row.stats or {}
+    parts = int(stats.get("script_parts") or 1)
+    if parts > 1:
+        out.append(
+            {
+                "code": "long_video",
+                "parts": parts,
+                "phrases": int(stats.get("phrases") or 0),
+                "duration_ms": int(stats.get("duration_ms") or 0),
+            }
+        )
+    return out
+
+
 def response(
     session: Session, settings: Settings, row: StudioLocalization, *, calls: bool = False
 ) -> dict[str, Any]:
@@ -1568,6 +1725,7 @@ def response(
         "speed": options_of(row)[1],
         "revision": row.revision,
         "notes": list(row.notes or []),
+        "notices": notices_of(row, settings),
         "waiting_for_tomorrow": row.state == State.WAITING
         and row.started_at is None
         and waiting_for_tomorrow(

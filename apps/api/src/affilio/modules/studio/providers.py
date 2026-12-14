@@ -19,7 +19,14 @@ from affilio.modules.studio.screen_text import KINDS, Found, Place
 
 ADAPTER_VERSION = 1  # part of every artifact key: raise it when an adapter's output changes
 SCRIPT_FORMAT = 2  # part of a script's key: 2 says where the source's captions are
-MAX_PHRASES = 400
+# Phrases one video may have: about four hours of speech. Past that the rest is not voiced.
+MAX_PHRASES = 6000
+# Phrases one request to the writer may carry (and the server takes): a long video's script
+# is written in parts of at most `SCRIPT_PART`.
+MAX_ASK_PHRASES = 400
+SCRIPT_PART = 200
+MAX_BUDGET = 2000  # characters one line may be given; the server refuses more
+TRANSCRIPT_VERSION = 2  # part of a transcript's key: 2 keeps every phrase of a long video
 # Vietnamese spoken by the chosen voice measured 16-21 characters a second (2026-12-10). The
 # script is asked to stay under what fits the slot at the top speed-up, with this pace.
 CHARS_PER_SECOND = 17.0
@@ -301,7 +308,9 @@ def budget_for(phrase: Phrase, room_ms: int, max_speed: float) -> int:
     """Most characters a line may have to be spoken in its slot, sped up at most, using the
     silence that follows if there is some."""
     seconds = max(phrase.end_ms - phrase.start_ms, room_ms) / 1000
-    return max(6, int(seconds * CHARS_PER_SECOND * max_speed))
+    # A last phrase followed by half an hour of music has all that silence as its room: the
+    # budget stays what a request may carry (seen on production, 2026-12-14).
+    return min(MAX_BUDGET, max(6, int(seconds * CHARS_PER_SECOND * max_speed)))
 
 
 def named_type(script: Script, request: ScriptRequest) -> str | None:
@@ -608,13 +617,22 @@ class ApiScriptWriter:
             return answer.json()
         try:
             error = answer.json().get("error") or {}
-        except ValueError:
+        except (ValueError, AttributeError):
             error = {}
-        code = str((error.get("details") or {}).get("code") or error.get("code") or "script_failed")
+        if not isinstance(error, dict):
+            error = {}
+        # `details` is an object when the server refuses the work, and a list of fields when
+        # the request itself is malformed (422): then the first field says what was wrong.
+        details = error.get("details")
+        refusal = details if isinstance(details, dict) else {}
+        code = str(refusal.get("code") or error.get("code") or "script_failed")
         retry = answer.status_code >= 500 or answer.status_code in (408, 429)
-        retry = retry or bool((error.get("details") or {}).get("retry"))
+        retry = retry or bool(refusal.get("retry"))
         message = str(error.get("message") or f"AFFILIO answered {answer.status_code}")
-        raise ProviderError(code[:64], message, retry=retry)
+        if isinstance(details, list) and details and isinstance(details[0], dict):
+            where = ".".join(str(part) for part in details[0].get("loc") or ())
+            message = f"{message}: {where} {details[0].get('msg') or ''}".strip()
+        raise ProviderError(code[:64], message[:500], retry=retry)
 
 
 # ------------------------------------------------------------------------------- voice

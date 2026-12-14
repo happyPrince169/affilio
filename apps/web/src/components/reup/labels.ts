@@ -2,6 +2,7 @@ import type {
   ReupFinalState,
   SourceClass,
   StudioLocalization,
+  StudioLocalizationNotice,
   StudioLocalizationStage,
   StudioLocalizationState,
 } from "@affilio/shared-types";
@@ -115,3 +116,19 @@ export function localizationLine(row: StudioLocalization): string {
 }
 
 export const usd = (micro: number) => (micro ? `$${(micro / 1_000_000).toFixed(4)}` : "free");
+
+/** One sentence for a notice on a Vietnamese version, in words a person can act on. */
+export function noticeText(notice: StudioLocalizationNotice): string {
+  if (notice.code === "over_cost_limit") {
+    const dollars = (micro: number | null | undefined) =>
+      `$${((micro ?? 0) / 1_000_000).toFixed(2)}`;
+    return `Cost ${dollars(notice.cost_micro_usd)}, more than the ${dollars(notice.limit_micro_usd)} one video is meant to cost. It was finished all the same.`;
+  }
+  const minutes = Math.round((notice.duration_ms ?? 0) / 60000);
+  return `A long video (${minutes} min, ${notice.phrases ?? 0} phrases): its script was written in ${notice.parts ?? 0} parts, so it took longer and cost more.`;
+}
+
+/** Which notice this is, for remembering that it was already shown. */
+export function noticeKey(row: { id: string; revision: number }, code: string): string {
+  return `${row.id}:${row.revision}:${code}`;
+}
