@@ -30,7 +30,7 @@ case "$1" in
       if [[ "$*" == *name=^affilio-exporter* ]]; then
         grep -x affilio-exporter "$ctl/containers" || true
       else
-        cat "$ctl/containers"
+        cat "$ctl/containers" || exit $?  # dies on a closed pipe, as the real CLI does
       fi
     fi
     exit 0 ;;
@@ -593,3 +593,18 @@ def test_cap_on_refuses_when_the_database_cannot_be_checked(project: Path) -> No
     _cap_on(project, None)  # postgres down, or a schema before 0023
     code, err, _ = _run(project, "check")
     assert code != 0 and "could not be checked" in err
+
+
+def test_many_containers_on_the_host_do_not_skip_the_backup_before_a_deploy(project: Path) -> None:
+    """`docker ps | grep -q` under pipefail read its own match as a failure once the list was
+    long (the daily backup was lost that way from 2026-12-12). Here it would skip the dump
+    taken before a deploy without a word, and leave a leftover exporter running."""
+    _set_profile(project, False)
+    others = [f"other-stack-container-{n:05d}" for n in range(6000)]
+    _containers(project, "affilio-postgres", "affilio-exporter", *others)
+    for _ in range(3):  # the old failure was a race it almost always lost
+        code, err, calls = _run(project, "deploy")
+        assert code == 0, err
+        assert "no pre-deploy backup" not in err
+        assert _calls(calls, "exec affilio-postgres pg_dump")
+        assert _calls(calls, "stop affilio-exporter")

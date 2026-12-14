@@ -128,7 +128,11 @@ check_rollback_schema() {
 }
 
 exporter_container_exists() {
-  { ${DOCKER} ps -a --filter "name=^${EXPORTER_CONTAINER}\$" --format '{{.Names}}' 2>/dev/null || true; } | grep -qx "$EXPORTER_CONTAINER"
+  # Captured first, then searched: `producer | grep -q` under pipefail can report a match as
+  # a failure when grep leaves before the producer has finished writing.
+  local names
+  names="$(${DOCKER} ps -a --filter "name=^${EXPORTER_CONTAINER}\$" --format '{{.Names}}' 2>/dev/null || true)"
+  grep -qx "$EXPORTER_CONTAINER" <<<"$names"
 }
 
 # Stop and remove the exporter container only (its queue rows and files are untouched).
@@ -256,7 +260,11 @@ confirm() {
 
 backup_db() {
   STEP="backup"
-  if ${DOCKER} ps --format '{{.Names}}' | grep -qx "affilio-postgres"; then
+  # Captured first, then searched (see exporter_container_exists): a match read as a failure
+  # here would skip the backup taken before a deploy without a word.
+  local running
+  running="$(${DOCKER} ps --format '{{.Names}}')" || fail "could not list containers; no backup taken, nothing was changed"
+  if grep -qx "affilio-postgres" <<<"$running"; then
     mkdir -p "$BACKUP_DIR"
     local out
     out="$BACKUP_DIR/pre-deploy-$(date +%Y%m%d-%H%M%S).dump"
@@ -304,8 +312,8 @@ http_checks() {
   local info
   info="$(curl -fsS --max-time 10 "$base/api/v1/system/info")"
   log "system info: $(printf '%s' "$info" | tr -d '\n' | cut -c1-220)"
-  printf '%s' "$info" | grep -q '"status":"ok"' || fail "database status is not ok in /api/v1/system/info"
-  printf '%s' "$info" | grep -q '"mode":"live"' || fail "Meta provider mode is not 'live'"
+  grep -q '"status":"ok"' <<<"$info" || fail "database status is not ok in /api/v1/system/info"
+  grep -q '"mode":"live"' <<<"$info" || fail "Meta provider mode is not 'live'"
 }
 
 deploy() {
