@@ -839,12 +839,36 @@ def test_limits_hold_before_money_is_spent(bench: Bench) -> None:
     assert bench.claim() is None  # tomorrow
     assert localize.waiting_for_tomorrow(bench.world.session, first.organization_id, 1)
     assert bench.fresh(second.id).state == State.WAITING
-    # Past the limit of one video it is still voiced, and says so (owner, 2026-12-14).
+    # More than one video is meant to cost: nothing is paid for until a person approves the
+    # estimate (owner, 2026-12-14).
     costly = Bench(bench.world, studio_localization_max_cost_micro_usd=1000)
     costly.llm = FakeWriter(tokens=(100_000, 5_000))
+    asked = costly.step()
+    assert asked.id == second.id and asked.state == State.AWAITING_APPROVAL
+    assert not costly.llm.requests and not costly.tts.spoken and asked.cost_micro_usd == 0
+    assert asked.attempt == 1 and asked.error is None
+    estimate = asked.stats["cost_estimate_micro_usd"]
+    assert estimate == providers.estimate_script_micro_usd(2, 2.0, 10.0, look=True) == 32_850
+    assert costly.claim() is None  # it waits for a person, not for a worker
+    with costly.world.factory() as session:
+        row = session.get(StudioLocalization, asked.id)
+        shown = localize.response(session, costly.settings, row)
+        assert shown["notices"] == [
+            {
+                "code": "cost_approval",
+                "cost_micro_usd": 0,
+                "estimate_micro_usd": 32_850,
+                "limit_micro_usd": 1000,
+                "stop_micro_usd": 5_000_000,
+            }
+        ]
+        localize.approve_cost(session, costly.settings, row, None)
+        session.commit()
+    approved = costly.fresh(asked.id)
+    assert approved.state == State.WAITING and approved.attempt == 0
+    assert approved.cost_approved_micro_usd == 49_275  # the estimate and half again
     done = costly.step()
-    assert done.id == second.id and done.reason is None and costly.tts.spoken
-    assert done.cost_micro_usd == 250_000
+    assert done.reason is None and costly.tts.spoken and done.cost_micro_usd == 250_000
     assert done.notes[0] == "Cost 0.25 USD: over the 0.00 USD of one video"
     with costly.world.factory() as session:
         shown = localize.response(
@@ -853,6 +877,125 @@ def test_limits_hold_before_money_is_spent(bench: Bench) -> None:
     assert shown["notices"] == [
         {"code": "over_cost_limit", "cost_micro_usd": 250_000, "limit_micro_usd": 1000}
     ]
+    assert shown["cost_estimate_micro_usd"] == 32_850
+    assert shown["cost_approved_micro_usd"] == 49_275
+
+
+def test_approval_is_for_what_waits_and_never_above_the_servers_stop(bench: Bench) -> None:
+    bench = Bench(
+        bench.world,
+        studio_localization_max_cost_micro_usd=1000,
+        studio_localization_stop_cost_micro_usd=20_000,
+    )
+    row = bench.ask()
+    with bench.world.factory() as session, pytest.raises(localize.ApprovalRefused) as early:
+        localize.approve_cost(
+            session, bench.settings, session.get(StudioLocalization, row.id), None
+        )
+    assert early.value.code == "not_awaiting_approval"
+
+    asked = bench.step()
+    assert asked.state == State.AWAITING_APPROVAL
+    with bench.world.factory() as session, pytest.raises(localize.ApprovalRefused) as over:
+        localize.approve_cost(
+            session, bench.settings, session.get(StudioLocalization, row.id), None
+        )
+    assert over.value.code == "over_server_stop"
+    with bench.world.factory() as session, pytest.raises(localize.ApprovalRefused) as still:
+        localize.approve_cost(
+            session,
+            bench.settings,
+            session.get(StudioLocalization, row.id),
+            None,
+            any_cost=True,
+        )
+    assert still.value.code == "over_server_stop"
+
+    # Saying no is cancelling: it can be asked for again later.
+    with bench.world.factory() as session:
+        localize.cancel(session, session.get(StudioLocalization, row.id))
+        session.commit()
+    assert bench.fresh(row.id).state == State.CANCELLED
+
+
+def test_whatever_it_costs_is_the_servers_stop_and_is_not_asked_about_again(bench: Bench) -> None:
+    """Owner, 2026-12-14: a person may agree to a video at any cost; the stop stays 5 USD."""
+    bench = Bench(bench.world, studio_localization_max_cost_micro_usd=1000)
+    bench.llm = FakeWriter(
+        lines=["Đây là một câu rất dài không thể nói kịp trong thời gian của nó", "Ngắn gọn"],
+        tokens=(15_000, 500),
+    )
+    row = bench.ask()
+    assert bench.step().state == State.AWAITING_APPROVAL
+    with bench.world.factory() as session:
+        asked = session.get(StudioLocalization, row.id)
+        shown = localize.response(session, bench.settings, asked)
+        assert shown["notices"][0]["stop_micro_usd"] == 5_000_000
+        localize.approve_cost(session, bench.settings, asked, None, any_cost=True)
+        session.commit()
+    assert bench.fresh(row.id).cost_approved_micro_usd == 5_000_000
+
+    # The estimate and half again would have asked a second time at the rewrite; this does not.
+    done = bench.step()
+    assert done.state == State.PROCESSING and done.edit_id is not None
+    assert done.cost_micro_usd == 70_000 > 49_275
+    assert [bool(r.shorten) for r in bench.llm.requests] == [False, True]
+
+    # With no stop on the server, whatever means whatever.
+    free = Bench(
+        bench.world,
+        studio_localization_max_cost_micro_usd=1000,
+        studio_localization_stop_cost_micro_usd=0,
+    )
+    other = free.ask(seconds=5.0)
+    assert free.step().state == State.AWAITING_APPROVAL
+    with free.world.factory() as session:
+        waiting = session.get(StudioLocalization, other.id)
+        assert (
+            localize.response(session, free.settings, waiting)["notices"][0]["stop_micro_usd"]
+            is None
+        )
+        localize.approve_cost(session, free.settings, waiting, None, any_cost=True)
+        session.commit()
+    assert free.fresh(other.id).cost_approved_micro_usd == localize.NO_CEILING_MICRO_USD
+
+
+def test_a_rewrite_that_would_pass_the_limit_asks_first(bench: Bench) -> None:
+    """The estimate was under the limit, the rewrites take it over: asked then, with what was
+    written and spoken kept."""
+    bench = Bench(bench.world, studio_localization_max_cost_micro_usd=40_000)
+    bench.llm = FakeWriter(
+        lines=["Đây là một câu rất dài không thể nói kịp trong thời gian của nó", "Ngắn gọn"],
+        tokens=(15_000, 500),  # 35,000 micro-USD: the first script fits, a second does not
+    )
+    row = bench.ask()
+
+    asked = bench.step()
+
+    assert asked.state == State.AWAITING_APPROVAL and asked.cost_micro_usd == 35_000
+    assert len(bench.llm.requests) == 1 and bench.tts.spoken
+    assert asked.stats["cost_estimate_micro_usd"] >= 35_000 + 8_740
+    spoken = len(bench.tts.spoken)
+    with bench.world.factory() as session:
+        localize.approve_cost(
+            session, bench.settings, session.get(StudioLocalization, row.id), None
+        )
+        session.commit()
+    done = bench.step()
+    assert done.state == State.PROCESSING and done.edit_id is not None
+    assert [bool(r.shorten) for r in bench.llm.requests] == [False, True]  # the script was kept
+    assert len(bench.tts.spoken) == spoken + 1  # only the rewritten line was spoken again
+
+
+def test_the_estimate_follows_what_was_measured() -> None:
+    """Eight first requests on production, 25 to 193 phrases: within a quarter of each."""
+    measured = {25: 16_118, 26: 17_322, 99: 40_528, 103: 36_610, 193: 69_020}
+    for phrases, cost in measured.items():
+        estimate = providers.estimate_request_micro_usd(phrases, 2.0, 10.0)
+        assert abs(estimate - cost) / cost < 0.25, (phrases, estimate, cost)
+    # A long video: every part, and the rewrites that usually follow.
+    long = providers.estimate_script_micro_usd(1200, 2.0, 10.0, look=True)
+    assert 1_000_000 < long < 1_200_000
 
 
 def test_a_video_that_runs_away_is_stopped_before_more_is_paid(bench: Bench) -> None:
@@ -1128,6 +1271,68 @@ def test_the_restricted_account_can_localize_and_nothing_more(bench: Bench, rest
 
 
 # ---------------------------------------------------------------------------------- API
+
+
+def test_an_admin_approves_the_estimate_and_an_editor_may_not(
+    bench: Bench, monkeypatch, media_dirs
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from affilio.app import create_app
+    from affilio.core.config import get_settings
+    from affilio.core.enums import MembershipRole
+    from affilio.db.session import dispose_engine
+    from affilio.modules.identity.models import AuditEvent
+    from tests.auth_helpers import sign_in
+    from tests.engine_helpers import engine_env
+
+    costly = Bench(bench.world, studio_localization_max_cost_micro_usd=1000)
+    row = costly.ask()
+    assert costly.step().state == State.AWAITING_APPROVAL
+    world = bench.world
+    engine_env(monkeypatch, media_dirs, world.organization)
+    monkeypatch.setenv("MEDIA_SOURCES_PATH", str(world.sources))
+    monkeypatch.setenv("MEDIA_STUDIO_PATH", str(world.studio))
+    monkeypatch.setenv("STUDIO_LOCALIZATION_MAX_COST_MICRO_USD", "1000")
+    get_settings.cache_clear()
+    url = f"/api/v1/studio/localizations/{row.id}"
+    try:
+        with TestClient(create_app(), raise_server_exceptions=False) as api:
+            sign_in(api, world.session, world.organization, role=MembershipRole.EDITOR)
+            shown = api.get(url).json()
+            assert shown["state"] == "awaiting_approval"
+            assert shown["cost_estimate_micro_usd"] == 32_850
+            assert shown["notices"][0]["code"] == "cost_approval"
+            assert api.post(f"{url}/approve-cost").status_code == 403
+            listed = api.get(
+                "/api/v1/studio/localizations",
+                params={"workspace_id": str(world.shop.id), "attention_only": True},
+            ).json()
+            assert [item["id"] for item in listed] == [str(row.id)]  # it needs someone
+
+            sign_in(api, world.session, world.organization, role=MembershipRole.ADMIN)
+            approved = api.post(f"{url}/approve-cost")
+            assert approved.status_code == 200, approved.text
+            assert approved.json()["state"] == "waiting"
+            assert approved.json()["cost_approved_micro_usd"] == 49_275
+            assert approved.json()["notices"] == []
+            assert api.post(f"{url}/approve-cost", json={"any": 1}).status_code == 422
+            again = api.post(f"{url}/approve-cost", json={"any_cost": True})
+            assert again.status_code == 409
+            assert again.json()["error"]["details"]["code"] == "not_awaiting_approval"
+        world.session.expire_all()
+        event = world.session.scalars(
+            select(AuditEvent).where(AuditEvent.action == "studio.localization_cost_approved")
+        ).one()
+        assert event.data == {
+            "estimate_micro_usd": 32_850,
+            "approved_micro_usd": 49_275,
+            "any_cost": False,
+        }
+        assert costly.fresh(row.id).cost_approved_by_user_id is not None
+    finally:
+        dispose_engine()
+        get_settings.cache_clear()
 
 
 def test_api_shows_states_and_admins_ask_for_existing_sources(

@@ -178,6 +178,13 @@ export const localizationApi = {
       headers: HEADERS,
       body: JSON.stringify(how),
     }),
+  /** `anyCost`: whatever it comes to, up to the server's stop, not the estimate. */
+  approveCost: (id: string, anyCost = false) =>
+    apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/approve-cost`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify({ any_cost: anyCost }),
+    }),
   cancel: (id: string) =>
     apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/cancel`, { method: "POST" }),
   retry: (id: string) =>

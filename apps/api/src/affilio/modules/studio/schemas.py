@@ -1126,11 +1126,20 @@ class LocalizationCall(BaseModel):
     cost_micro_usd: int
 
 
+class LocalizationCostApproval(Body):
+    """`any_cost`: whatever it comes to, up to the amount at which the server stops a
+    video, instead of the estimate and half again."""
+
+    any_cost: bool = False
+
+
 class LocalizationNotice(BaseModel):
     """Something a person should be told about a version that may well have turned out fine."""
 
-    code: Literal["over_cost_limit", "long_video"]
+    code: Literal["cost_approval", "over_cost_limit", "long_video"]
     cost_micro_usd: int | None = None
+    estimate_micro_usd: int | None = None
+    stop_micro_usd: int | None = None
     limit_micro_usd: int | None = None
     parts: int | None = None
     phrases: int | None = None
@@ -1143,7 +1152,15 @@ class LocalizationResponse(BaseModel):
     source_id: uuid.UUID
     source_title: str
     source_seconds: float | None
-    state: Literal["waiting", "processing", "ready", "needs_attention", "failed", "cancelled"]
+    state: Literal[
+        "waiting",
+        "processing",
+        "awaiting_approval",
+        "ready",
+        "needs_attention",
+        "failed",
+        "cancelled",
+    ]
     stage: Literal["queued", "prepared", "transcribed", "scripted", "voiced", "mixed", "requested"]
     reason: str | None
     mode: LocalizationMode = "voiceover"
@@ -1157,6 +1174,8 @@ class LocalizationResponse(BaseModel):
     error: str | None
     stats: dict[str, Any]
     cost_micro_usd: int
+    cost_estimate_micro_usd: int | None = None
+    cost_approved_micro_usd: int | None = None
     edit_id: uuid.UUID | None
     edit_progress: int | None
     final_asset_id: uuid.UUID | None

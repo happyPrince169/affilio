@@ -681,6 +681,9 @@ class StudioLocalizationState(StrEnum):
 
     WAITING = "waiting"
     PROCESSING = "processing"
+    # Stopped before paying more than one video is meant to cost: a person approves the
+    # estimate or cancels (ADR 0026, amended 2026-12-14).
+    AWAITING_APPROVAL = "awaiting_approval"
     READY = "ready"  # a final awaits review
     NEEDS_ATTENTION = "needs_attention"  # a final awaits review, with a reason to look closer
     FAILED = "failed"

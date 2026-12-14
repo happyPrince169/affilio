@@ -740,3 +740,19 @@ media_storage_samples  organization_id, media_root_id → media_roots (CASCADE),
   sample on the same day replaces the first. No path is stored.
 - Read by `GET /media/storage` to state how fast a volume fills. Dropping the table loses
   history only.
+
+## Localization cost approval (migration `0040_localization_cost_approval`)
+
+A Vietnamese version may wait for a person before it costs more than one video is meant to
+(ADR 0026).
+
+```
+studio_localizations.state  + awaiting_approval
+studio_localizations        + cost_approved_micro_usd, cost_approved_by_user_id -> users (SET NULL),
+                              cost_approved_at
+```
+
+- The worker writes the estimate into `stats.cost_estimate_micro_usd` and sets the state; the
+  server writes the three approval columns. No new grant for the worker's account.
+- The downgrade cancels versions still waiting and drops the columns.
+

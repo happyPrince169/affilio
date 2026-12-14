@@ -704,6 +704,13 @@ class StudioLocalization(WorkspaceScoped, Base):
         BigInteger, nullable=False, default=0, server_default="0"
     )
     edit_id: Mapped[uuid.UUID | None] = _fk("studio_edits.id", nullable=True, index=True)
+    # The most this version may cost, as a person approved it; NULL: the limit of one video.
+    # Written by the server only: the worker reads it.
+    cost_approved_micro_usd: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    cost_approved_by_user_id: Mapped[uuid.UUID | None] = _fk(
+        "users.id", ondelete="SET NULL", nullable=True
+    )
+    cost_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # How it is made: {"mode": voiceover | dub | subtitles, "speed": 0.75-1.5}. Empty: the
     # defaults of `localize.options_of`.
     options: Mapped[dict[str, Any]] = mapped_column(

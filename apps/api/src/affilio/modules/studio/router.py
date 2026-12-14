@@ -1223,6 +1223,35 @@ def rework_localization(
     return localize.response(session, settings, row)
 
 
+@router.post("/localizations/{localization_id}/approve-cost", response_model=s.LocalizationResponse)
+def approve_localization_cost(
+    localization_id: uuid.UUID,
+    session: DbSession,
+    identity: RequireAdmin,
+    settings: SettingsDep,
+    body: s.LocalizationCostApproval | None = None,
+):
+    """Allow a video that stopped to ask to cost what was estimated, and queue it again."""
+    row = localize.get_row(session, actor_of(identity), localization_id)
+    try:
+        any_cost = bool(body and body.any_cost)
+        row = localize.approve_cost(session, settings, row, identity.user_id, any_cost=any_cost)
+    except localize.ApprovalRefused as exc:
+        raise service.StudioConflictError(str(exc), details={"code": exc.code}) from exc
+    _audit(
+        session,
+        identity,
+        "localization_cost_approved",
+        "studio_localization",
+        row,
+        estimate_micro_usd=localize.estimate_of(row),
+        approved_micro_usd=row.cost_approved_micro_usd,
+        any_cost=any_cost,
+    )
+    session.commit()
+    return localize.response(session, settings, row)
+
+
 @router.post("/localizations/{localization_id}/retry", response_model=s.LocalizationResponse)
 def retry_localization(
     localization_id: uuid.UUID, session: DbSession, identity: RequireEditor, settings: SettingsDep

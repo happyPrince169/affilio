@@ -45,6 +45,7 @@ type Tone = "ok" | "wait" | "act";
 export const LOCALIZATION_STATES: Record<StudioLocalizationState, { label: string; tone: Tone }> = {
   waiting: { label: "Waiting", tone: "wait" },
   processing: { label: "Processing", tone: "wait" },
+  awaiting_approval: { label: "Needs your approval", tone: "act" },
   ready: { label: "Ready for review", tone: "ok" },
   needs_attention: { label: "Needs attention", tone: "act" },
   failed: { label: "Failed", tone: "act" },
@@ -55,6 +56,7 @@ export const LOCALIZATION_STATES: Record<StudioLocalizationState, { label: strin
 export const LOCALIZATION_BADGES: Record<StudioLocalizationState, string> = {
   waiting: "VI · waiting",
   processing: "VI · in progress",
+  awaiting_approval: "VI · approve cost",
   ready: "VI · ready",
   needs_attention: "VI · check it",
   failed: "VI · failed",
@@ -106,6 +108,8 @@ export function localizationLine(row: StudioLocalization): string {
       ? `${step} (${row.edit_progress}%)`
       : step;
   }
+  if (row.state === "awaiting_approval")
+    return "Stopped before it costs more than one video should. It continues when someone approves.";
   if (row.state === "failed") return row.error ?? "It stopped with an error.";
   if (row.state === "cancelled") return "Cancelled. Nothing was made.";
   const why = row.reason ? REASONS[row.reason] : undefined;
@@ -118,10 +122,18 @@ export function localizationLine(row: StudioLocalization): string {
 export const usd = (micro: number) => (micro ? `$${(micro / 1_000_000).toFixed(4)}` : "free");
 
 /** One sentence for a notice on a Vietnamese version, in words a person can act on. */
+/** Dollars and cents, for amounts a person decides on. */
+export const dollars = (micro: number | null | undefined) =>
+  `$${((micro ?? 0) / 1_000_000).toFixed(2)}`;
+
 export function noticeText(notice: StudioLocalizationNotice): string {
+  if (notice.code === "cost_approval") {
+    const spent = notice.cost_micro_usd
+      ? ` ${dollars(notice.cost_micro_usd)} is spent so far.`
+      : " Nothing is spent yet.";
+    return `Expected to cost about ${dollars(notice.estimate_micro_usd)}, more than the ${dollars(notice.limit_micro_usd)} one video is meant to cost.${spent} It is an estimate.`;
+  }
   if (notice.code === "over_cost_limit") {
-    const dollars = (micro: number | null | undefined) =>
-      `$${((micro ?? 0) / 1_000_000).toFixed(2)}`;
     return `Cost ${dollars(notice.cost_micro_usd)}, more than the ${dollars(notice.limit_micro_usd)} one video is meant to cost. It was finished all the same.`;
   }
   const minutes = Math.round((notice.duration_ms ?? 0) / 60000);

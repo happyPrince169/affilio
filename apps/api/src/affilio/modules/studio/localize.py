@@ -126,6 +126,14 @@ class LocalizeCancelled(Exception):  # noqa: N818 - control flow
     pass
 
 
+class CostApprovalNeeded(Exception):  # noqa: N818 - control flow
+    """The next thing to pay for would take this video past what it may cost."""
+
+    def __init__(self, estimate_micro_usd: int) -> None:
+        super().__init__(f"estimated {estimate_micro_usd} micro-USD")
+        self.estimate_micro_usd = estimate_micro_usd
+
+
 # ------------------------------------------------------------------------------ request
 
 
@@ -223,7 +231,7 @@ def cancel(session: Session, row: StudioLocalization) -> StudioLocalization:
     row = session.scalars(
         select(StudioLocalization).where(StudioLocalization.id == row.id).with_for_update()
     ).one()
-    if row.state == State.WAITING:
+    if row.state in (State.WAITING, State.AWAITING_APPROVAL):
         row.state, row.finished_at, row.next_attempt_at = State.CANCELLED, db_now(session), None
     elif row.state == State.PROCESSING and row.edit_id is None:
         row.cancel_requested = True
@@ -632,6 +640,7 @@ class Localizer:
             fence = _Fence(row.id, self.worker_id, row.attempt)
             session.commit()
             self._last_try = time.monotonic()
+            self._expected = 0  # what this video is expected to cost, once known
             folder = edits.work_folder(self.settings, row_id).with_name(
                 f"studio-localize-{row_id.hex}"
             )
@@ -645,6 +654,9 @@ class Localizer:
                 except LocalizeCancelled:
                     session.rollback()
                     self._end(session, fence, State.CANCELLED, "cancelled", "Cancelled")
+                except CostApprovalNeeded as ask:
+                    session.rollback()
+                    self._ask_approval(session, fence, ask.estimate_micro_usd)
                 except LocalizeError as exc:
                     session.rollback()
                     self._fail(session, fence, exc)
@@ -826,6 +838,19 @@ class Localizer:
         script_key = key_of(
             "script", transcript_key, writer.name, writer.model, p.ADAPTER_VERSION, p.SCRIPT_FORMAT
         )
+        # Said before it is spent: what this video is expected to cost. Past the limit of
+        # one video a person approves it first (owner, 2026-12-14).
+        expected = self._cost(session, row) + p.estimate_script_micro_usd(
+            len(phrases),
+            self.settings.studio_script_input_micro_usd_per_token,
+            self.settings.studio_script_output_micro_usd_per_token,
+            look=self.providers.reader is not None,
+        )
+        stats["cost_estimate_micro_usd"] = expected
+        self._expected = expected
+        if not self._script_started(session, row, script_key, len(phrases)):
+            # Nothing of this script is written yet: the whole estimate is the question.
+            self._afford(session, row, expected - self._cost(session, row))
         script = self._script_whole(session, row, ask, script_key, stats)
         if script is None:
             if self._stopped(session, row):
@@ -1167,6 +1192,15 @@ class Localizer:
             return p.Script.from_json(data)
         writer = self.providers.writer
         for attempt in (1, 2):
+            self._afford(
+                session,
+                row,
+                p.estimate_request_micro_usd(
+                    len(ask.phrases),
+                    self.settings.studio_script_input_micro_usd_per_token,
+                    self.settings.studio_script_output_micro_usd_per_token,
+                ),
+            )
             with self._call(row, "script", writer.name, writer.model, key) as call:
                 script = writer.write(ask)
                 call["units"] = {
@@ -1248,6 +1282,27 @@ class Localizer:
             input_tokens=tokens[0],
             output_tokens=tokens[1],
         )
+
+    def _afford(self, session: Session, row: StudioLocalization, next_micro_usd: int) -> None:
+        """May the next thing be paid for? Not past the limit of one video, or past what a
+        person approved for this one, without asking: then the job waits for an answer,
+        with what the whole video is expected to cost."""
+        spent = self._cost(session, row)
+        ceiling = (
+            row.cost_approved_micro_usd
+            if row.cost_approved_micro_usd is not None
+            else self.settings.studio_localization_max_cost_micro_usd
+        )
+        if spent + next_micro_usd > ceiling:
+            raise CostApprovalNeeded(max(getattr(self, "_expected", 0), spent + next_micro_usd))
+
+    def _script_started(
+        self, session: Session, row: StudioLocalization, key: str, count: int
+    ) -> bool:
+        """Is this script, or the first part of it, already written and kept?"""
+        if count > p.SCRIPT_PART:
+            key = key_of(key, "part", 0, -(-count // p.SCRIPT_PART), p.SCRIPT_PART)
+        return self._artifact(session, row, StudioArtifactKind.SCRIPT, key) is not None
 
     def _stopped(self, session: Session, row: StudioLocalization) -> bool:
         """Has this video cost so much that nothing more is paid for on it?"""
@@ -1513,6 +1568,21 @@ class Localizer:
         row.error_code, row.error = code, message
         session.commit()
 
+    def _ask_approval(self, session: Session, fence: _Fence, estimate_micro_usd: int) -> None:
+        """Stop here and wait for a person: nothing more is paid for until they approve.
+        What was made so far is kept and used again when they do. Not a failed attempt."""
+        row = self._mine(session, fence)
+        if row is None:
+            return
+        row.state, row.next_attempt_at = State.AWAITING_APPROVAL, None
+        row.finished_at = None
+        row.error_code = row.error = None
+        row.stats = {**(row.stats or {}), "cost_estimate_micro_usd": int(estimate_micro_usd)}
+        session.commit()
+        log.info(
+            "studio.localize.awaiting_approval", id=str(row.id), estimate=int(estimate_micro_usd)
+        )
+
     def _fail(self, session: Session, fence: _Fence, exc: LocalizeError) -> None:
         row = self._mine(session, fence)
         if row is None:
@@ -1676,8 +1746,66 @@ def list_rows(
         selectinload(StudioLocalization.source).selectinload(StudioAsset.media_asset),
     )
     if attention_only:
-        stmt = stmt.where(StudioLocalization.state.in_([State.NEEDS_ATTENTION, State.FAILED]))
+        stmt = stmt.where(
+            StudioLocalization.state.in_(
+                [State.NEEDS_ATTENTION, State.FAILED, State.AWAITING_APPROVAL]
+            )
+        )
     return list(session.scalars(stmt.order_by(StudioLocalization.created_at.desc()).limit(limit)))
+
+
+def estimate_of(row: StudioLocalization) -> int:
+    """What the worker expected this video to cost when it stopped to ask."""
+    return int((row.stats or {}).get("cost_estimate_micro_usd") or 0)
+
+
+class ApprovalRefused(ValueError):  # noqa: N818
+    """Why an estimate cannot be approved; `code` is what the API says."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+# With no stop set on the server, "whatever it costs" still needs a number to compare with.
+NO_CEILING_MICRO_USD = 10**12
+
+
+def approve_cost(
+    session: Session,
+    settings: Settings,
+    row: StudioLocalization,
+    user_id: uuid.UUID | None,
+    *,
+    any_cost: bool = False,
+) -> StudioLocalization:
+    """A person allows this video to cost what was estimated, with headroom because it is
+    an estimate, and it goes back into the queue. With `any_cost` they allow whatever it
+    comes to instead, so it is not asked about again. Either way never above the amount
+    at which the server stops a video: that is changed on the server, not here."""
+    row = session.scalars(
+        select(StudioLocalization).where(StudioLocalization.id == row.id).with_for_update()
+    ).one()
+    if row.state != State.AWAITING_APPROVAL:
+        raise ApprovalRefused("not_awaiting_approval", "This video is not waiting for approval")
+    estimate = estimate_of(row)
+    if estimate <= 0:
+        raise ApprovalRefused("no_estimate", "There is no estimate to approve")
+    ceiling = NO_CEILING_MICRO_USD if any_cost else round(estimate * p.APPROVAL_HEADROOM)
+    stop = settings.studio_localization_stop_cost_micro_usd
+    if stop and estimate > stop:
+        raise ApprovalRefused(
+            "over_server_stop",
+            f"The estimate is over the {stop / 1e6:.2f} USD at which the server stops a video",
+        )
+    now = db_now(session)
+    row.cost_approved_micro_usd = min(ceiling, stop) if stop else ceiling
+    row.cost_approved_by_user_id, row.cost_approved_at = user_id, now
+    row.state, row.attempt = State.WAITING, 0
+    row.queued_at = row.next_attempt_at = now
+    row.cancel_requested = False
+    session.flush()
+    return row
 
 
 def notices_of(row: StudioLocalization, settings: Settings) -> list[dict[str, Any]]:
@@ -1686,6 +1814,17 @@ def notices_of(row: StudioLocalization, settings: Settings) -> list[dict[str, An
     it is also said of versions made before this existed."""
     out: list[dict[str, Any]] = []
     limit = settings.studio_localization_max_cost_micro_usd
+    if row.state == State.AWAITING_APPROVAL:
+        out.append(
+            {
+                "code": "cost_approval",
+                "cost_micro_usd": row.cost_micro_usd,
+                "estimate_micro_usd": estimate_of(row),
+                "limit_micro_usd": limit,
+                # The most "whatever it costs" can mean; None: the server sets no stop.
+                "stop_micro_usd": settings.studio_localization_stop_cost_micro_usd or None,
+            }
+        )
     if row.cost_micro_usd > limit:
         out.append(
             {
@@ -1736,6 +1875,8 @@ def response(
         "error": row.error,
         "stats": dict(row.stats or {}),
         "cost_micro_usd": row.cost_micro_usd,
+        "cost_estimate_micro_usd": estimate_of(row) or None,
+        "cost_approved_micro_usd": row.cost_approved_micro_usd,
         "edit_id": row.edit_id,
         "edit_progress": edit.progress if edit is not None else None,
         "final_asset_id": edit.final_asset_id if edit is not None else None,

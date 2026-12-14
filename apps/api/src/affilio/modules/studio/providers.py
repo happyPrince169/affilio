@@ -26,6 +26,17 @@ MAX_PHRASES = 6000
 MAX_ASK_PHRASES = 400
 SCRIPT_PART = 200
 MAX_BUDGET = 2000  # characters one line may be given; the server refuses more
+# What one script request costs in tokens, by its phrases. Measured on production
+# (2026-12-10 to 2026-12-14, the first request of eight videos of 25 to 193 phrases):
+# input 3,879-13,945, output 628-4,113. A straight line through them is within a quarter
+# of every one.
+ESTIMATE_INPUT_TOKENS = (3300, 55)  # per request, per phrase
+ESTIMATE_OUTPUT_TOKENS = (150, 21)
+# A whole video against its first pass, rewrites of long lines included: the same eight
+# came to 1.0-3.1 times. An estimate, said as one.
+ESTIMATE_REWRITE_FACTOR = 2.5
+ESTIMATE_LOOK_MICRO_USD = 11_000  # sorting the text on screen: 7,278-11,868 measured
+APPROVAL_HEADROOM = 1.5  # an approved estimate allows this much: it is an estimate
 TRANSCRIPT_VERSION = 2  # part of a transcript's key: 2 keeps every phrase of a long video
 # Vietnamese spoken by the chosen voice measured 16-21 characters a second (2026-12-10). The
 # script is asked to stay under what fits the slot at the top speed-up, with this pace.
@@ -311,6 +322,25 @@ def budget_for(phrase: Phrase, room_ms: int, max_speed: float) -> int:
     # A last phrase followed by half an hour of music has all that silence as its room: the
     # budget stays what a request may carry (seen on production, 2026-12-14).
     return min(MAX_BUDGET, max(6, int(seconds * CHARS_PER_SECOND * max_speed)))
+
+
+def estimate_request_micro_usd(phrases: int, input_price: float, output_price: float) -> int:
+    """What one request for `phrases` lines is expected to cost."""
+    tokens_in = ESTIMATE_INPUT_TOKENS[0] + ESTIMATE_INPUT_TOKENS[1] * phrases
+    tokens_out = ESTIMATE_OUTPUT_TOKENS[0] + ESTIMATE_OUTPUT_TOKENS[1] * phrases
+    return round(tokens_in * input_price + tokens_out * output_price)
+
+
+def estimate_script_micro_usd(
+    phrases: int, input_price: float, output_price: float, *, look: bool
+) -> int:
+    """What the script of a whole video is expected to cost: every part once, the
+    rewrites that usually follow, and sorting the text on screen if that is done."""
+    first_pass = sum(
+        estimate_request_micro_usd(min(SCRIPT_PART, phrases - a), input_price, output_price)
+        for a in range(0, phrases, SCRIPT_PART)
+    )
+    return round(first_pass * ESTIMATE_REWRITE_FACTOR) + (ESTIMATE_LOOK_MICRO_USD if look else 0)
 
 
 def named_type(script: Script, request: ScriptRequest) -> str | None:

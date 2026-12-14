@@ -10,6 +10,7 @@ import { useAuth } from "@/components/auth/auth-provider";
 import {
   LOCALIZATION_STAGE_NAMES,
   LOCALIZATION_STATES,
+  dollars,
   localizationLine,
   noticeKey,
   noticeText,
@@ -99,6 +100,15 @@ export function Localizations(props: { workspaceId: string }) {
     },
     onError: (error: Error) => toast.error(error.message),
   });
+  const approve = useMutation({
+    mutationFn: (v: { id: string; anyCost: boolean }) =>
+      localizationApi.approveCost(v.id, v.anyCost),
+    onSuccess: () => {
+      toast.success("Approved. It continues from where it stopped.");
+      void refresh();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
   const cancel = useMutation({
     mutationFn: localizationApi.cancel,
     onSuccess: () => void refresh(),
@@ -133,8 +143,8 @@ export function Localizations(props: { workspaceId: string }) {
       </div>
       {noticed > 0 ? (
         <p role="status" className={cn("rounded-xl px-3 py-2 text-sm", TONES.act)}>
-          {noticed === 1 ? "1 video has" : `${noticed} videos have`} a notice: it cost more than one
-          video is meant to, or it was long. Each says which below.
+          {noticed === 1 ? "1 video has" : `${noticed} videos have`} a notice: a cost waiting for
+          approval, a cost over what one video is meant to, or a long video. Each says which below.
         </p>
       ) : null}
       {list.isPending ? (
@@ -156,7 +166,8 @@ export function Localizations(props: { workspaceId: string }) {
               canEdit={can("edit")}
               canRework={can("approve")}
               onRework={() => setAgain(row)}
-              busy={retry.isPending || cancel.isPending || rework.isPending}
+              busy={retry.isPending || cancel.isPending || rework.isPending || approve.isPending}
+              onApprove={(anyCost) => approve.mutate({ id: row.id, anyCost })}
               onOpen={() => setOpen(row.id)}
               onRetry={() => retry.mutate(row.id)}
               onCancel={() => cancel.mutate(row.id)}
@@ -189,6 +200,13 @@ export function Localizations(props: { workspaceId: string }) {
   );
 }
 
+/** The second answer to "may it cost this much": yes, and do not ask again. The server still
+ * stops a video at its own amount, so the button says how far "whatever" goes. */
+export function anyCostLabel(row: StudioLocalization): string {
+  const stop = row.notices.find((n) => n.code === "cost_approval")?.stop_micro_usd;
+  return stop ? `Whatever it costs, up to ${dollars(stop)}` : "Whatever it costs";
+}
+
 function Row(props: {
   row: StudioLocalization;
   canEdit: boolean;
@@ -196,12 +214,14 @@ function Row(props: {
   busy: boolean;
   onOpen: () => void;
   onRework: () => void;
+  onApprove: (anyCost: boolean) => void;
   onRetry: () => void;
   onCancel: () => void;
 }) {
   const { row } = props;
   const state = LOCALIZATION_STATES[row.state];
   const moving = row.state === "waiting" || row.state === "processing";
+  const asking = row.state === "awaiting_approval"; // its cost needs a yes or a no
   const [noPicture, setNoPicture] = useState(false); // its preview is not made yet
   return (
     <li className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 text-sm">
@@ -241,12 +261,27 @@ function Row(props: {
             Try again
           </Button>
         ) : null}
-        {props.canRework && !moving ? (
+        {props.canRework && asking ? (
+          <>
+            <Button size="sm" disabled={props.busy} onClick={() => props.onApprove(false)}>
+              Approve about {dollars(row.cost_estimate_micro_usd)}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={props.busy}
+              onClick={() => props.onApprove(true)}
+            >
+              {anyCostLabel(row)}
+            </Button>
+          </>
+        ) : null}
+        {props.canRework && !moving && !asking ? (
           <Button size="sm" variant="outline" disabled={props.busy} onClick={props.onRework}>
             Rework
           </Button>
         ) : null}
-        {props.canEdit && moving ? (
+        {props.canEdit && (moving || asking) ? (
           <Button size="sm" variant="ghost" disabled={props.busy} onClick={props.onCancel}>
             Stop
           </Button>

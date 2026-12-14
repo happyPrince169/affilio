@@ -43,6 +43,8 @@ const row = (change: Partial<StudioLocalization> = {}): StudioLocalization => ({
   error: null,
   stats: { language: "zh", lines: 7, voice: "Hải Đăng", sped_up: 3, fastest: 1.3 },
   cost_micro_usd: 8726,
+  cost_estimate_micro_usd: null,
+  cost_approved_micro_usd: null,
   edit_id: "e1",
   edit_progress: 100,
   final_asset_id: "f1",
@@ -102,6 +104,68 @@ describe("Vietnamese versions", () => {
     show([row(), long]);
     expect(await screen.findByRole("status")).toBeInTheDocument();
     expect(seen()).toHaveLength(2);
+  });
+
+  it("asks before a video costs more than it should, and an approval continues it", async () => {
+    window.localStorage.setItem("affilio.localization-notices", "[]");
+    const asking = row({
+      id: "l7",
+      source_title: "Forty-seven minutes",
+      state: "awaiting_approval",
+      stage: "transcribed",
+      final_asset_id: null,
+      cost_micro_usd: 0,
+      cost_estimate_micro_usd: 1_090_000,
+      notices: [
+        {
+          code: "cost_approval",
+          cost_micro_usd: 0,
+          estimate_micro_usd: 1_090_000,
+          limit_micro_usd: 200_000,
+          stop_micro_usd: 5_000_000,
+        },
+      ],
+    });
+    show([asking]);
+
+    expect(await screen.findByText("Needs your approval")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Expected to cost about $1.09, more than the $0.20 one video is meant to cost. Nothing is spent yet. It is an estimate.",
+      ),
+    ).toBeInTheDocument();
+    // A yes or a no, nothing else: it cannot be reworked while it waits.
+    expect(screen.queryByRole("button", { name: "Rework" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve about $1.09" }));
+
+    const sent = () =>
+      apiFetch.mock.calls
+        .filter(([url]) => String(url).endsWith("/l7/approve-cost"))
+        .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as unknown);
+    await waitFor(() => expect(sent()).toEqual([{ any_cost: false }]));
+
+    // The other yes: whatever it comes to, and the button says where that ends.
+    fireEvent.click(screen.getByRole("button", { name: "Whatever it costs, up to $5.00" }));
+    await waitFor(() => expect(sent()).toEqual([{ any_cost: false }, { any_cost: true }]));
+  });
+
+  it("offers approval only to those who may approve", async () => {
+    role.edit = false;
+    show([
+      row({
+        id: "l8",
+        state: "awaiting_approval",
+        final_asset_id: null,
+        cost_estimate_micro_usd: 500_000,
+        notices: [{ code: "cost_approval", estimate_micro_usd: 500_000, limit_micro_usd: 200_000 }],
+      }),
+    ]);
+
+    expect(await screen.findByText("Needs your approval")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
   it("shows no notice when there is none", async () => {

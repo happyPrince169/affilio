@@ -1,8 +1,9 @@
-# ADR 0026: A long video is voiced whole, in parts; the cost limit of one video tells, it does not stop
+# ADR 0026: A long video is voiced whole, in parts; past the cost limit of one video a person is asked first
 
-Status: accepted (product owner, 2026-12-14: "over the limit is fine, but give a notice in
-AFFILIO so the user knows"). Implemented locally; not deployed. Amends ADR 0021 and ADR 0023
-(the guard rails of automatic localization).
+Status: accepted (product owner, 2026-12-14). Decided twice that day: first "over the limit is
+fine, but give a notice in AFFILIO so the user knows" (deployed as `cad5628`), then "AFFILIO
+estimates the cost and asks the user to approve when a video passes 20 cents" (decision 2 as
+it stands; implemented locally, not deployed). Amends ADR 0021 and ADR 0023.
 
 ## Context
 
@@ -29,13 +30,29 @@ video at "not voiced" once it was passed. A long video passes it by its length a
    only for the parts that have a line to shorten. Voice lines past 400 are mixed 100 at a
    time into tracks of the video's length, and those into one. A subtitle track may run three
    hours, 20,000 cues, 4 MiB.
-2. **The limit of one video tells; it does not stop.** Past it the video is finished like any
-   other and carries a notice: in its notes, in the API (`notices`: `over_cost_limit`), on its
-   row under Reup → Vietnamese, in a line above the list, and once as a message when the list
-   is opened. A long video carries `long_video` the same way.
+2. **Past the limit of one video a person is asked first** (owner, 2026-12-14, the same day,
+   replacing "it tells, it does not stop"). Once a video's length is known the worker
+   estimates what its script will cost. If that, or the next request to be paid for, would
+   take the video past the limit, the worker pays for nothing more: the version waits in the
+   state `awaiting_approval` with the estimate. An admin approves it (it goes back into the
+   queue and continues from what was already made) or stops it (cancelled; it can be asked
+   for again). An approval allows the estimate and half again, because it is an estimate;
+   past that the question is asked again.
+   - The estimate is a straight line through eight first requests measured on production
+     (25 to 193 phrases, within a quarter of each): input 3,300 + 55 tokens a phrase, output
+     150 + 21, at the prices in settings, every part once, times 2.5 for the rewrites that
+     usually follow (measured 1.0 to 3.1), plus 1.1 cents for sorting the text on screen.
+   - The user is told where they already look: the row under Reup → Vietnamese says
+     "Needs your approval" with the estimate and two buttons, a line above the list counts
+     such videos, and a message appears once when the list is opened. "Only what needs me"
+     includes them. A finished video that cost more than the limit says so the same way
+     (`over_cost_limit`), and a long one says `long_video`.
+   - The admin may answer "whatever it costs" instead (owner, the same day): the video is
+     then allowed up to the amount at which the server stops one, and is not asked about
+     again. The button says that amount.
 3. **A second, higher amount stops** (`STUDIO_LOCALIZATION_STOP_COST_MICRO_USD`, 5 USD, 0 =
-   none). It is not a budget: it is there so that a job that runs away, or is reworked
-   without end, cannot spend without bound. Past it the result is what the old limit gave:
+   none). An estimate above it cannot be approved in AFFILIO: the amount is raised on the
+   server by whoever runs it. A video that passes it anyway ends as the old limit ended one:
    the source reframed, not voiced, reason `over_budget`.
 4. **A budget never exceeds what a request may carry** (2,000 characters), whatever silence
    follows the phrase.
@@ -44,9 +61,14 @@ video at "not voiced" once it was passed. A long video passes it by its length a
 
 ## Consequences
 
-- The cost of a video grows with its length. Estimated, not measured: a part of 200 phrases
-  is about 6 cents at the list prices in settings, so 47 minutes (about 1,200 phrases) is 35
-  cents before rewrites and may reach a dollar with them.
+- The cost of a video grows with its length. By the estimate above, 47 minutes (about 1,200
+  phrases) is about 1.1 USD. No long video has been paid for yet, so the factor for rewrites
+  is taken from short ones.
+- A video whose estimate is under the limit can still stop to ask later, when a rewrite
+  would take it over. One of the eight measured (193 phrases, 21.6 cents) would have.
+- Costs add up over reworks of one version, so a rework of a video near the limit asks too.
+- Migration 0040 adds the state and who approved what. The worker's database account needs
+  no new grant: it writes the estimate into `stats` and only reads the approval.
 - The server and the worker must both carry the larger limits: a track or recipe made by the
   new worker is refused by an older server. Deploy the NAS and the PC image together.
 - Transcripts are made again once (their key gained a version), so that no video keeps a

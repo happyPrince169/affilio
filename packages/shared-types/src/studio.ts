@@ -611,7 +611,14 @@ export interface StudioEdit {
 // --------------------------------------------------------------- localization (S1.2)
 
 export type StudioLocalizationState =
-  "waiting" | "processing" | "ready" | "needs_attention" | "failed" | "cancelled";
+  | "waiting"
+  | "processing"
+  /** Stopped before paying more than one video is meant to cost: approve or cancel. */
+  | "awaiting_approval"
+  | "ready"
+  | "needs_attention"
+  | "failed"
+  | "cancelled";
 export type StudioLocalizationStage =
   "queued" | "prepared" | "transcribed" | "scripted" | "voiced" | "mixed" | "requested";
 
@@ -629,8 +636,12 @@ export interface StudioLocalizationCall {
 
 /** Something to tell a person about a version that may well have turned out fine. */
 export interface StudioLocalizationNotice {
-  code: "over_cost_limit" | "long_video";
+  code: "cost_approval" | "over_cost_limit" | "long_video";
   cost_micro_usd?: number | null;
+  /** cost_approval: what the whole video is expected to cost. */
+  estimate_micro_usd?: number | null;
+  /** cost_approval: the most "whatever it costs" can mean; null: the server sets no stop. */
+  stop_micro_usd?: number | null;
   limit_micro_usd?: number | null;
   parts?: number | null;
   phrases?: number | null;
@@ -662,6 +673,10 @@ export interface StudioLocalization {
   error: string | null;
   stats: Record<string, unknown>;
   cost_micro_usd: number;
+  /** What the worker expected the whole video to cost, once it knew its length. */
+  cost_estimate_micro_usd: number | null;
+  /** The most a person allowed this version to cost; null: the limit of one video. */
+  cost_approved_micro_usd: number | null;
   edit_id: string | null;
   edit_progress: number | null;
   final_asset_id: string | null;
