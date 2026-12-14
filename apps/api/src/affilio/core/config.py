@@ -320,8 +320,23 @@ class Settings(BaseSettings):
     # R1.11 AI captions (Claude). No key = no AI: posts keep the Page's caption template.
     anthropic_api_key: SecretStr | None = None
     ai_caption_model: str = "claude-opus-5-5"
+    # What a token of the caption model costs, USD per million (as the script model's below).
+    ai_caption_input_micro_usd_per_token: float = Field(default=4.0, ge=0)
+    ai_caption_output_micro_usd_per_token: float = Field(default=20.0, ge=0)
+    # AI1: more provider:model pairs an admin may choose per job, each with its prices:
+    # `anthropic:claude-haiku-5-5@0.10/0.50, ...` (USD per million tokens, in/out; `!text`
+    # after the prices marks a model that takes no images). The models above are always listed.
+    ai_choices: str = ""
     ai_captions_per_run: int = Field(default=5, ge=1, le=50)
     ai_caption_max_attempts: int = Field(default=3, ge=1, le=10)
+
+    @field_validator("ai_choices")
+    @classmethod
+    def _ai_choices(cls, value: str) -> str:
+        from affilio.core.llm import parse_choices
+
+        parse_choices(value)  # a malformed list stops the start, it is never half-read
+        return value
 
     @field_validator("meta_comment_required_scopes", "meta_comment_oauth_scopes")
     @classmethod

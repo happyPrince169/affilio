@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -22,6 +23,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from affilio.core import llm
 from affilio.core.config import Settings
 from affilio.core.enums import (
     CaptionSource,
@@ -30,6 +32,7 @@ from affilio.core.enums import (
     PlannedBy,
 )
 from affilio.core.errors import AppError
+from affilio.modules.ai import service as ai_service
 from affilio.modules.autopilot import planner, today
 from affilio.modules.autopilot.schemas import ApproveItem
 from affilio.modules.identity.models import Organization
@@ -187,41 +190,34 @@ def clean(result: CaptionResult, *, has_links: bool) -> CaptionResult:
 
 
 class ClaudeCaptionWriter:
-    """Anthropic Messages API, structured JSON output, server-side refusal fallback."""
+    """The caption asked of the model chosen for the job (`affilio.core.llm`): structured
+    JSON output, and the provider's own fallback when a model declines."""
 
-    def __init__(self, settings: Settings) -> None:
-        import anthropic
+    def __init__(self, settings: Settings, choice: llm.Choice | None = None) -> None:
+        self.choice = choice or llm.default_choice(settings, "caption")
+        try:
+            self._llm = llm.client_for(settings, self.choice, timeout=120.0, max_retries=2)
+        except llm.LlmError as exc:
+            raise CaptionWriterError(exc.message) from exc
+        self._model = self.choice.model
 
-        if settings.anthropic_api_key is None:
-            raise CaptionWriterError("ANTHROPIC_API_KEY is not set")
-        self._client = anthropic.Anthropic(
-            api_key=settings.anthropic_api_key.get_secret_value(), timeout=120.0, max_retries=2
-        )
-        self._model = settings.ai_caption_model
+    @property
+    def _client(self):
+        return self._llm.client
+
+    @_client.setter
+    def _client(self, client) -> None:
+        self._llm.client = client
 
     def _ask(self, system: str, content, schema: dict) -> dict:
-        import anthropic
-
         try:
-            response = self._client.beta.messages.create(
-                model=self._model,
-                max_tokens=4_000,
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-                system=system,
-                output_config={
-                    "effort": "low",
-                    "format": {"type": "json_schema", "schema": schema},
-                },
-                messages=[{"role": "user", "content": content}],
+            answer = self._llm.ask(
+                self._model, llm.LlmRequest(system, content, schema, max_tokens=4_000)
             )
-        except anthropic.APIError as exc:
-            raise CaptionWriterError(f"{type(exc).__name__}: {str(exc)[:200]}") from exc
-        if response.stop_reason == "refusal":
-            raise CaptionWriterError("the model declined")
-        text = next((b.text for b in response.content if b.type == "text"), "")
+        except llm.LlmError as exc:
+            raise CaptionWriterError(exc.message) from exc
         try:
-            data = json.loads(text)
+            data = json.loads(answer.text)
         except ValueError as exc:
             raise CaptionWriterError("unreadable answer") from exc
         if not isinstance(data, dict):
@@ -261,6 +257,18 @@ def _writer(settings: Settings) -> CaptionWriter | None:
     if settings.anthropic_api_key is None:
         return None
     return ClaudeCaptionWriter(settings)
+
+
+def _writer_for(
+    settings: Settings, session: Session, organization_id: uuid.UUID
+) -> CaptionWriter | None:
+    """The writer of this organization's captions: the model it chose for the job."""
+    writer = _writer(settings)
+    if isinstance(writer, ClaudeCaptionWriter):
+        choice = ai_service.choice_for(session, settings, organization_id, "caption")
+        if choice.key != writer.choice.key:
+            writer = ClaudeCaptionWriter(settings, choice)
+    return writer
 
 
 def _request_for(session: Session, job: PublicationJob, settings: Settings) -> CaptionRequest:
@@ -327,7 +335,7 @@ def fill_pending(
         )
     if not ids:
         return 0
-    writer = writer or _writer(settings)
+    given, writers = writer, {}  # a writer per organization: each chose its model
     settled = 0
     for job_id in ids:
         with session_factory() as session:
@@ -342,6 +350,13 @@ def fill_pending(
                 job.caption_source = CaptionSource.TEMPLATE  # moved on; keep what it has
                 session.commit()
                 continue
+            writer = given
+            if writer is None:
+                if job.organization_id not in writers:
+                    writers[job.organization_id] = _writer_for(
+                        settings, session, job.organization_id
+                    )
+                writer = writers[job.organization_id]
             result: CaptionResult | None = None
             if writer is not None:
                 try:
@@ -418,7 +433,7 @@ def suggest_style(
     reviews the suggestion in the Page's autopilot settings and saves it."""
     from affilio.modules.accounts import autopilot as page_rules
 
-    writer = writer or _writer(settings)
+    writer = writer or _writer_for(settings, session, organization_id)
     if writer is None:
         raise CaptionWriterError("AI is not set up on the server (ANTHROPIC_API_KEY)")
     products, videos = publishing_service.page_samples(

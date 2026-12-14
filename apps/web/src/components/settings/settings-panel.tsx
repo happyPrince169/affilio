@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth/auth-provider";
 import { PageHeader } from "@/components/layout/page-header";
+import { AiModelsCard } from "@/components/settings/ai-models-card";
 import { AutomationCard } from "@/components/settings/automation-card";
 import { CostsCard } from "@/components/settings/costs-card";
 import { MemberOwnerMappings } from "@/components/settings/owner-mappings";
@@ -396,6 +397,7 @@ export function SettingsPanel() {
           <TabsTrigger value="categories">Categories</TabsTrigger>
           <TabsTrigger value="folders">Folder mapping</TabsTrigger>
           <TabsTrigger value="storage">Storage</TabsTrigger>
+          {can("manage_members") ? <TabsTrigger value="models">AI models</TabsTrigger> : null}
           {can("manage_members") ? <TabsTrigger value="costs">AI costs</TabsTrigger> : null}
           <TabsTrigger value="password">Password</TabsTrigger>
         </TabsList>
@@ -410,6 +412,11 @@ export function SettingsPanel() {
           <StorageCard />
           {can("manage_members") ? <RetentionCard /> : null}
         </TabsContent>
+        {can("manage_members") ? (
+          <TabsContent value="models" className="pt-4">
+            <AiModelsCard />
+          </TabsContent>
+        ) : null}
         {can("manage_members") ? (
           <TabsContent value="costs" className="pt-4">
             <CostsCard />

@@ -21,12 +21,13 @@ mounts them in order; `DOMAIN_MODULES` is also what `/api/v1/system/info` report
 Modules are ordered. A module may depend on modules **to its left**, never to its right.
 
 ```
-identity → accounts → media → products → procurement → production → studio → content → publishing → retention → analytics → agents
+identity → ai → accounts → media → products → procurement → production → studio → content → publishing → retention → analytics → agents
 ```
 
 | Module       | Owns                                                        | May depend on                     | Milestone |
 | ------------ | ----------------------------------------------------------- | --------------------------------- | --------- |
 | `identity`   | organizations, users, memberships, auth, RBAC, integration API keys (ADR 0013) | core, db           | M0 tables; auth M3A; keys M3.2-B.2 |
+| `ai`         | which provider and model does each AI job, per organization (AI1, ADR 0029): `ai_job_choices`, `GET/PUT /ai/jobs`. The provider layer itself is cross-cutting (`affilio/core/llm.py`) | identity | AI1 steps 1–3 local |
 | `accounts`   | social/marketplace accounts, (later) encrypted credentials  | identity                          | M0 table; connect flows M3 |
 | `media`      | logical roots, scanner, ffprobe, thumbnails, scan jobs      | identity                          | **M1 ✓** (tags later) |
 | `products`   | product catalog, research lifecycle, product↔media mapping  | identity, media                   | **M2 ✓** |
@@ -40,7 +41,8 @@ identity → accounts → media → products → procurement → production → 
 | `agents`     | Claude tool-based assistant, approvals, run audit trail     | everything before it              | M5        |
 
 Cross-cutting code (`affilio/core`, `affilio/db`, `affilio/api`) is not a module and may be
-used by any module. Modules never import `affilio.api`. `affilio/worker` is the background
+used by any module. `affilio/core/llm.py` is the only place that talks to a language-model
+provider: a job builds an `LlmRequest` and never names a provider (ADR 0029). Modules never import `affilio.api`. `affilio/worker` is the background
 process entry point; it composes module services (`media.scanner`, `media.thumbnails`) and owns
 no tables.
 

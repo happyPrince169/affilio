@@ -21,6 +21,7 @@ import structlog
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
+from affilio.core import llm
 from affilio.core.config import Settings
 from affilio.core.enums import (
     StudioCutState,
@@ -29,6 +30,7 @@ from affilio.core.enums import (
     StudioLocalizationState,
     StudioProviderCallStatus,
 )
+from affilio.modules.ai import service as ai_service
 from affilio.modules.studio import cuts, edits
 from affilio.modules.studio.models import (
     StudioArtifact,
@@ -155,66 +157,58 @@ def parse_answer(text: str) -> tuple[tuple[int, ...], dict[int, str]]:
 
 
 class ClaudeCutter:
-    """Claude through the Anthropic API, as the script writer does (same model setting)."""
+    """The cut asked of the model chosen for the job, through `affilio.core.llm`."""
 
     name = "anthropic"
     CALL_TIMEOUT_SECONDS = 240.0
 
-    def __init__(self, settings: Settings) -> None:
-        import anthropic
-
-        if settings.anthropic_api_key is None:
-            raise CutterError("ANTHROPIC_API_KEY is not set")
-        self._client = anthropic.Anthropic(
-            api_key=settings.anthropic_api_key.get_secret_value(),
-            timeout=self.CALL_TIMEOUT_SECONDS,
-            max_retries=1,
-        )
-        self.model = settings.studio_script_model
+    def __init__(self, settings: Settings, choice: llm.Choice | None = None) -> None:
+        self.choice = choice or llm.default_choice(settings, "cut")
+        try:
+            self._llm = llm.client_for(
+                settings, self.choice, timeout=self.CALL_TIMEOUT_SECONDS, max_retries=1
+            )
+        except llm.LlmError as exc:
+            raise CutterError(exc.message) from exc
+        self.name = self.choice.provider
+        self.model = self.choice.model
 
     def cut(self, request: CutRequest) -> CutAnswer:
-        import anthropic
-
         try:
-            response = self._client.beta.messages.create(
-                model=self.model,
-                max_tokens=8_000,
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-                system=CUT_PROMPT.format(reel=request.reel_ms // 1000),
-                output_config={
-                    "effort": "low",
-                    "format": {"type": "json_schema", "schema": CUT_SCHEMA},
-                },
-                messages=[{"role": "user", "content": cut_content(request)}],
+            answer = self._llm.ask(
+                self.model,
+                llm.LlmRequest(
+                    CUT_PROMPT.format(reel=request.reel_ms // 1000),
+                    cut_content(request),
+                    CUT_SCHEMA,
+                    max_tokens=8_000,
+                ),
             )
-        except anthropic.APIError as exc:
-            raise CutterError(f"{type(exc).__name__}: {str(exc)[:200]}") from exc
-        if response.stop_reason == "refusal":
-            raise CutterError("the model declined")
-        if response.stop_reason == "max_tokens":
+        except llm.LlmError as exc:
+            raise CutterError(exc.message) from exc
+        if answer.cut_short:
             raise CutterError("the answer was cut short")
-        text = next((b.text for b in response.content if b.type == "text"), "")
-        starts, titles = parse_answer(text)
-        usage = response.usage
+        starts, titles = parse_answer(answer.text)
         return CutAnswer(
             starts=starts,
             titles=titles,
-            input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
-            output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+            input_tokens=answer.input_tokens,
+            output_tokens=answer.output_tokens,
         )
 
 
 # -------------------------------------------------------------------------------- reading
 
 
-def estimate_micro_usd(settings: Settings, line_count: int) -> int:
-    """What asking for a proposal is expected to cost."""
-    tokens_in = ESTIMATE_INPUT_TOKENS[0] + ESTIMATE_INPUT_TOKENS[1] * line_count
-    tokens_out = ESTIMATE_OUTPUT_TOKENS[0] + ESTIMATE_OUTPUT_TOKENS[1] * line_count
-    return round(
-        tokens_in * settings.studio_script_input_micro_usd_per_token
-        + tokens_out * settings.studio_script_output_micro_usd_per_token
+def estimate_micro_usd(
+    settings: Settings, line_count: int, choice: llm.Choice | None = None
+) -> int:
+    """What asking for a proposal is expected to cost, at the prices of the model that
+    will be asked."""
+    choice = choice or llm.default_choice(settings, "cut")
+    return choice.cost_micro_usd(
+        ESTIMATE_INPUT_TOKENS[0] + ESTIMATE_INPUT_TOKENS[1] * line_count,
+        ESTIMATE_OUTPUT_TOKENS[0] + ESTIMATE_OUTPUT_TOKENS[1] * line_count,
     )
 
 
@@ -443,6 +437,7 @@ def run_next(
         plan.attempt += 1
         plan.next_attempt_at = now + LEASE
         attempt = plan.attempt
+        choice = ai_service.choice_for(session, settings, plan.organization_id, "cut")
         lines = cuts.lines_of(track)
         request = CutRequest(
             lines=lines,
@@ -457,7 +452,7 @@ def run_next(
     provider = model = "none"
     try:
         if cutter is None:
-            cutter = ClaudeCutter(settings)
+            cutter = ClaudeCutter(settings, choice)
         provider, model = cutter.name, cutter.model
         answer = cutter.cut(request)
     except CutterError as exc:
@@ -473,10 +468,9 @@ def run_next(
             return True  # cancelled meanwhile
         cost = 0
         if answer is not None:
-            cost = round(
-                answer.input_tokens * settings.studio_script_input_micro_usd_per_token
-                + answer.output_tokens * settings.studio_script_output_micro_usd_per_token
-            )
+            # At the prices of the model chosen for the job. A stand-in cutter (tests)
+            # is counted at those prices too.
+            cost = choice.cost_micro_usd(answer.input_tokens, answer.output_tokens)
             session.add(
                 StudioProviderCall(
                     organization_id=plan.organization_id,
@@ -603,7 +597,11 @@ def summary(session: Session, settings: Settings, row: StudioLocalization) -> di
     if plan is not None:
         settle(session, plan)
     return {
-        "estimate_micro_usd": estimate_micro_usd(settings, lines),
+        "estimate_micro_usd": estimate_micro_usd(
+            settings,
+            lines,
+            ai_service.choice_for(session, settings, row.organization_id, "cut"),
+        ),
         "plan_id": plan.id if plan else None,
         "state": plan.state.value if plan else None,
         "parts": len(plan.parts or []) if plan else 0,

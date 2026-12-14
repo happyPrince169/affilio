@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from affilio.core import llm
 from affilio.core.config import Settings
 from affilio.modules.studio.screen_text import KINDS, Found, Place
 
@@ -485,102 +486,66 @@ def parse_script(text: str) -> Script:
 
 
 class ClaudeScriptWriter:
-    """Claude through the Anthropic API, as `studio.categorize` and the caption writer do."""
+    """The script and the look asked of a language model through `affilio.core.llm`."""
 
     name = "anthropic"
     CALL_TIMEOUT_SECONDS = 120.0
 
-    def __init__(self, settings: Settings) -> None:
-        import anthropic
+    def __init__(self, settings: Settings, choice: llm.Choice | None = None) -> None:
+        self.choice = choice or llm.default_choice(settings, "script")
+        try:
+            self._llm = llm.client_for(
+                settings, self.choice, timeout=self.CALL_TIMEOUT_SECONDS, max_retries=1
+            )
+        except llm.LlmError as exc:
+            raise ProviderError("not_configured", exc.message, retry=False) from exc
+        self.name = self.choice.provider
+        self.model = self.choice.model
 
-        if settings.anthropic_api_key is None:
-            raise ProviderError("not_configured", "ANTHROPIC_API_KEY is not set", retry=False)
-        self._client = anthropic.Anthropic(
-            api_key=settings.anthropic_api_key.get_secret_value(),
-            timeout=self.CALL_TIMEOUT_SECONDS,
-            max_retries=1,
-        )
-        self.model = settings.studio_script_model
+    def _ask(self, what: str, request: llm.LlmRequest) -> llm.LlmAnswer:
+        try:
+            return self._llm.ask(self.model, request)
+        except llm.LlmError as exc:
+            if exc.code == "declined":
+                raise ProviderError(f"{what}_declined", exc.message, retry=False) from exc
+            code = "not_configured" if exc.code == "not_configured" else f"{what}_failed"
+            raise ProviderError(code, exc.message, retry=exc.retry) from exc
 
     def write(self, request: ScriptRequest) -> Script:
-        import anthropic
-
-        try:
-            response = self._client.beta.messages.create(
-                model=self.model,
-                max_tokens=16_000,
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-                system=SYSTEM_PROMPT,
-                output_config={
-                    "effort": "low",
-                    "format": {
-                        "type": "json_schema",
-                        "schema": script_schema(
-                            len(request.phrases),
-                            () if request.shorten else request.content_types,
-                        ),
-                    },
-                },
-                messages=[{"role": "user", "content": script_user_content(request)}],
-            )
-        except anthropic.APIStatusError as exc:
-            retry = exc.status_code >= 500 or exc.status_code in (408, 409, 429)
-            message = f"{type(exc).__name__}: {str(exc)[:200]}"
-            raise ProviderError("script_failed", message, retry=retry) from exc
-        except anthropic.APIError as exc:
-            message = f"{type(exc).__name__}: {str(exc)[:200]}"
-            raise ProviderError("script_failed", message, retry=True) from exc
-        if response.stop_reason == "refusal":
-            raise ProviderError("script_declined", "the model declined", retry=False)
-        text = next((b.text for b in response.content if b.type == "text"), "")
-        script = parse_script(text)
-        usage = response.usage
+        schema = script_schema(
+            len(request.phrases), () if request.shorten else request.content_types
+        )
+        answer = self._ask(
+            "script",
+            llm.LlmRequest(SYSTEM_PROMPT, script_user_content(request), schema, max_tokens=16_000),
+        )
+        script = parse_script(answer.text)
         return Script(
             lines=script.lines,
             omitted=script.omitted,
             notes=script.notes,
             screen_text=script.screen_text,
             content_type=script.content_type,
-            input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
-            output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+            input_tokens=answer.input_tokens,
+            output_tokens=answer.output_tokens,
         )
 
     def look(self, request: LookRequest) -> Look:
-        import anthropic
-
-        try:
-            response = self._client.beta.messages.create(
-                model=self.model,
+        answer = self._ask(
+            "look",
+            llm.LlmRequest(
+                LOOK_PROMPT,
+                look_content(request),
+                look_schema(len(request.places)),
                 max_tokens=2_000,
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-                system=LOOK_PROMPT,
-                output_config={
-                    "effort": "low",
-                    "format": {"type": "json_schema", "schema": look_schema(len(request.places))},
-                },
-                messages=[{"role": "user", "content": look_content(request)}],
-            )
-        except anthropic.APIStatusError as exc:
-            retry = exc.status_code >= 500 or exc.status_code in (408, 409, 429)
-            message = f"{type(exc).__name__}: {str(exc)[:200]}"
-            raise ProviderError("look_failed", message, retry=retry) from exc
-        except anthropic.APIError as exc:
-            message = f"{type(exc).__name__}: {str(exc)[:200]}"
-            raise ProviderError("look_failed", message, retry=True) from exc
-        if response.stop_reason == "refusal":
-            raise ProviderError("look_declined", "the model declined", retry=False)
-        text = next((b.text for b in response.content if b.type == "text"), "")
+            ),
+        )
         try:
-            kinds = tuple(str(kind) for kind in json.loads(text)["kinds"])
+            kinds = tuple(str(kind) for kind in json.loads(answer.text)["kinds"])
         except (ValueError, KeyError, TypeError):
             raise ProviderError("look_unreadable", "not a list of kinds", retry=True) from None
-        usage = response.usage
         return Look(
-            kinds=kinds,
-            input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
-            output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+            kinds=kinds, input_tokens=answer.input_tokens, output_tokens=answer.output_tokens
         )
 
 

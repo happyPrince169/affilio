@@ -6,6 +6,7 @@ models from their owning module instead.
 
 from affilio.db.base import Base
 from affilio.modules.accounts import models as accounts_models
+from affilio.modules.ai import models as ai_models
 from affilio.modules.content import models as content_models
 from affilio.modules.identity import models as identity_models
 from affilio.modules.media import models as media_models
@@ -19,6 +20,7 @@ from affilio.modules.taxonomy import models as taxonomy_models
 __all__ = [
     "Base",
     "accounts_models",
+    "ai_models",
     "content_models",
     "identity_models",
     "media_models",

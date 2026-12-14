@@ -15,6 +15,7 @@ from fastapi import APIRouter
 
 DOMAIN_MODULES: tuple[str, ...] = (
     "identity",
+    "ai",
     "taxonomy",
     "accounts",
     "media",

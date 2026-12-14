@@ -785,3 +785,20 @@ studio_cut_plans  workspace_id, localization_id -> studio_localizations (CASCADE
   request key `cut-<plan id>-<nnn>`; the Studio worker renders it like any other.
 - The proposal's cost is a `studio_provider_calls` row of stage `cut` on the localization.
 
+## AI job choices (migration `0043_ai_job_choices`)
+
+Which provider and model does each AI job, per organization (ADR 0029, AI1).
+
+```
+ai_job_choices  organization_id -> organizations (CASCADE),
+                job (caption|source_category|script|screen_text|cut),
+                choice VARCHAR(128) (provider:model), UNIQUE (organization_id, job),
+                changed_by_user_id -> users (SET NULL), changed_at
+```
+
+- No row means the server's default for the job. A row whose choice the server no longer
+  lists is ignored (the default answers) and shown as such in Settings.
+- No key, no address and no price is stored: those are the server's settings
+  (`ANTHROPIC_API_KEY`, `AI_CHOICES`, the model and price settings).
+- Written by the API only, on an admin's request. The Studio worker's account has no grant.
+

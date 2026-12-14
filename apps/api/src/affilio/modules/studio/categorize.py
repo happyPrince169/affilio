@@ -23,6 +23,7 @@ import structlog
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
+from affilio.core import llm
 from affilio.core.audit import record_audit
 from affilio.core.config import Settings
 from affilio.core.enums import (
@@ -33,6 +34,7 @@ from affilio.core.enums import (
     ThumbnailStatus,
 )
 from affilio.core.errors import AppError
+from affilio.modules.ai import service as ai_service
 from affilio.modules.media.models import MediaAsset
 from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.studio import reup
@@ -119,46 +121,33 @@ def output_schema(count: int) -> dict:
 
 
 class ClaudeCategorizer:
-    def __init__(self, settings: Settings) -> None:
-        import anthropic
-
-        if settings.anthropic_api_key is None:
-            raise CategorizerError("ANTHROPIC_API_KEY is not set")
+    def __init__(self, settings: Settings, choice: llm.Choice | None = None) -> None:
+        self.choice = choice or llm.default_choice(settings, "source_category")
         # The worker does one thing at a time, and categorising is the last thing it does. While
-        # Claude is asked, an import that arrives waits: at most about a minute (30 s, one
+        # the model is asked, an import that arrives waits: at most about a minute (30 s, one
         # retry), which also stays inside the worker's 120 s heartbeat.
-        self._client = anthropic.Anthropic(
-            api_key=settings.anthropic_api_key.get_secret_value(),
-            timeout=CALL_TIMEOUT_SECONDS,
-            max_retries=1,
-        )
-        self._model = settings.ai_caption_model
+        try:
+            self._llm = llm.client_for(
+                settings, self.choice, timeout=CALL_TIMEOUT_SECONDS, max_retries=1
+            )
+        except llm.LlmError as exc:
+            raise CategorizerError(exc.message) from exc
+        self._model = self.choice.model
 
     def choose(self, request: CategoryRequest) -> int | None:
-        import anthropic
-
         try:
-            response = self._client.beta.messages.create(
-                model=self._model,
-                max_tokens=1_000,
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-                system=SYSTEM_PROMPT,
-                output_config={
-                    "effort": "low",
-                    "format": {
-                        "type": "json_schema",
-                        "schema": output_schema(len(request.categories)),
-                    },
-                },
-                messages=[{"role": "user", "content": user_content(request)}],
+            answer = self._llm.ask(
+                self._model,
+                llm.LlmRequest(
+                    SYSTEM_PROMPT,
+                    user_content(request),
+                    output_schema(len(request.categories)),
+                    max_tokens=1_000,
+                ),
             )
-        except anthropic.APIError as exc:
-            raise CategorizerError(f"{type(exc).__name__}: {str(exc)[:200]}") from exc
-        if response.stop_reason == "refusal":
-            raise CategorizerError("the model declined")
-        text = next((b.text for b in response.content if b.type == "text"), "")
-        return parse_choice(text, len(request.categories))
+        except llm.LlmError as exc:
+            raise CategorizerError(exc.message) from exc
+        return parse_choice(answer.text, len(request.categories))
 
 
 def parse_choice(text: str, count: int) -> int | None:
@@ -252,6 +241,7 @@ def run_next(
             image_jpeg=_thumbnail(row.media_asset, registry),
         )
         choice_ids = [c.id for c in choices]
+        model = ai_service.choice_for(session, settings, organization_id, "source_category")
     # Nothing is held open while Claude is asked.
     chosen: uuid.UUID | None = None
     failure: str | None = None
@@ -259,7 +249,7 @@ def run_next(
         failure = "no product categories exist"
     else:
         try:
-            index = (categorizer or ClaudeCategorizer(settings)).choose(request)
+            index = (categorizer or ClaudeCategorizer(settings, model)).choose(request)
             if index is not None and not 0 <= index < len(choice_ids):
                 raise CategorizerError("answer outside the category list")
             chosen = choice_ids[index] if index is not None else None
