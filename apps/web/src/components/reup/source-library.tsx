@@ -11,6 +11,7 @@ import {
   ANSWERS,
   CLASS_LABELS,
   CLASS_OPTIONS,
+  LOCALIZATION_BADGE_TONES,
   LOCALIZATION_BADGES,
   LOCALIZATION_STATES,
 } from "@/components/reup/labels";
@@ -368,7 +369,8 @@ export function SourceCard(props: {
             </Badge>
             {item.localization_state ? (
               <Badge
-                variant={item.localization_state === "ready" ? "secondary" : "outline"}
+                variant="outline"
+                className={LOCALIZATION_BADGE_TONES[item.localization_state]}
                 title={`Vietnamese version: ${LOCALIZATION_STATES[item.localization_state].label}`}
               >
                 {LOCALIZATION_BADGES[item.localization_state]}

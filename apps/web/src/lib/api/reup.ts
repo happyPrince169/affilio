@@ -14,6 +14,7 @@ import type {
   ReupImportState,
   ReupSource,
   ReupSummary,
+  StudioCostSummary,
   SourceClass,
   StudioLocalization,
   StudioLocalizationRework,
@@ -192,6 +193,12 @@ export const localizationApi = {
 };
 
 export const localizationQueries = {
+  costs: () =>
+    queryOptions({
+      queryKey: ["reup", "localizations", "costs"] as const,
+      queryFn: () => apiFetch<StudioCostSummary>(`${API_V1_PREFIX}/studio/costs`),
+      staleTime: 30_000,
+    }),
   list: (workspace_id: string, attention_only = false) =>
     queryOptions({
       queryKey: ["reup", "localizations", workspace_id, attention_only] as const,

@@ -59,6 +59,10 @@ def test_everything_starts_off_and_shows_the_server_caps(api):
         "ai_captions_available": False,  # no ANTHROPIC_API_KEY in tests
         "auto_localization": False,  # S1.2: off, and capped off, until someone turns both on
         "auto_localization_allowed": False,
+        # ADR 0026: asked about cost unless this is on; the two amounts are the server's.
+        "auto_localization_any_cost": False,
+        "localization_cost_limit_micro_usd": 200_000,
+        "localization_cost_stop_micro_usd": 5_000_000,
     }
 
 

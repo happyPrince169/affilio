@@ -74,7 +74,9 @@ describe("RetentionCard", () => {
     expect(await screen.findByText("are due in all.")).toBeInTheDocument();
     expect(screen.getAllByText("1 file · 4.0 GB")).toHaveLength(2);
     expect(screen.getByText("2 files · 9.0 GB")).toBeInTheDocument();
-    expect(screen.getByText("180 days after the shoot, or after AFFILIO first indexed them")).toBeInTheDocument();
+    expect(
+      screen.getByText("180 days after the shoot, or after AFFILIO first indexed them"),
+    ).toBeInTheDocument();
     expect(screen.getByText("A video made from them is not published yet")).toBeInTheDocument();
     expect(screen.getByText("originals/2026-05/take3.mov")).toBeInTheDocument();
     expect(screen.getByText("2026-10-29")).toBeInTheDocument();

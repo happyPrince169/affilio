@@ -27,6 +27,7 @@ from affilio.modules.identity import service as identity_service
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
 from affilio.modules.studio import (
+    costs,
     douyin,
     edits,
     imports,
@@ -1177,7 +1178,15 @@ def request_localizations(
             raise service.StudioError(
                 "This source cannot be localized", details={"source_id": str(source_id)}
             )
-        row, created = localize.request(session, settings, source, mode=body.mode, speed=body.speed)
+        row, created = localize.request(
+            session,
+            settings,
+            source,
+            mode=body.mode,
+            speed=body.speed,
+            any_cost=body.any_cost,
+            user_id=identity.user_id,
+        )
         if created:
             _audit(session, identity, "localization_requested", "studio_localization", row)
         rows.append(row)
@@ -1215,12 +1224,26 @@ def rework_localization(
     awaits review; the earlier ones are left as they are."""
     row = localize.get_row(session, actor_of(identity), localization_id)
     try:
-        row = localize.rework(session, row, mode=body.mode, speed=body.speed)
+        row = localize.rework(
+            session,
+            row,
+            mode=body.mode,
+            speed=body.speed,
+            any_cost=body.any_cost,
+            settings=settings,
+            user_id=identity.user_id,
+        )
     except ValueError as exc:
         raise service.StudioConflictError(str(exc), details={"code": "not_finished"}) from exc
     _audit(session, identity, "localization_reworked", "studio_localization", row)
     session.commit()
     return localize.response(session, settings, row)
+
+
+@router.get("/costs", response_model=s.CostSummary, summary="What Vietnamese versions cost")
+def read_costs(session: DbSession, identity: RequireAdmin, settings: SettingsDep):
+    """Today, this month and day by day, from the record of each paid request."""
+    return costs.summary(session, identity.organization, settings)
 
 
 @router.post("/localizations/{localization_id}/approve-cost", response_model=s.LocalizationResponse)

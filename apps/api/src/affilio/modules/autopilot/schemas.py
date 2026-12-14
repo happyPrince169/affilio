@@ -221,6 +221,11 @@ class AutomationSwitches(BaseModel):
     # `allowed` is the server cap STUDIO_AUTO_LOCALIZATION_ENABLED.
     auto_localization: bool = False
     auto_localization_allowed: bool = False
+    # ADR 0026: such a video is not stopped to ask about its cost. The two amounts are the
+    # server's: past the first a person is asked, past the second nothing is paid for.
+    auto_localization_any_cost: bool = False
+    localization_cost_limit_micro_usd: int = 0
+    localization_cost_stop_micro_usd: int | None = None
 
 
 class AutomationSwitchesUpdate(BaseModel):
@@ -233,6 +238,7 @@ class AutomationSwitchesUpdate(BaseModel):
     plan_horizon_days: int | None = Field(default=None, ge=1, le=14)
     ai_captions: bool | None = None
     auto_localization: bool | None = None
+    auto_localization_any_cost: bool | None = None
 
 
 class ProductStep(BaseModel):

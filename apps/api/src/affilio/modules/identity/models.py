@@ -70,6 +70,11 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     auto_localization_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    # ADR 0026: a video localized by itself is not stopped to ask about its cost. The
+    # server's stop (STUDIO_LOCALIZATION_STOP_COST_MICRO_USD) still holds.
+    auto_localization_any_cost: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     memberships: Mapped[list[OrganizationMembership]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"

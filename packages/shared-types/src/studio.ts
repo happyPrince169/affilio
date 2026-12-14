@@ -677,6 +677,8 @@ export interface StudioLocalization {
   cost_estimate_micro_usd: number | null;
   /** The most a person allowed this version to cost; null: the limit of one video. */
   cost_approved_micro_usd: number | null;
+  /** Finished whatever it costs, up to the server's stop: never stopped to ask. */
+  any_cost: boolean;
   edit_id: string | null;
   edit_progress: number | null;
   final_asset_id: string | null;
@@ -695,4 +697,39 @@ export interface StudioLocalizationCreate {
 export interface StudioLocalizationRework {
   mode?: StudioLocalizationMode;
   speed?: number;
+  /** Finish it whatever it costs, without stopping to ask; the server's stop holds. */
+  any_cost?: boolean;
+}
+
+/** GET /studio/costs: AFFILIO's own record at list prices, Vietnamese versions only. */
+export interface StudioCostDay {
+  day: string;
+  cost_micro_usd: number;
+  videos: number;
+}
+
+export interface StudioCostVideo {
+  localization_id: string;
+  title: string;
+  month_micro_usd: number;
+  /** Over all its revisions, whenever they were made. */
+  total_micro_usd: number;
+  revision: number;
+  state: StudioLocalizationState;
+}
+
+export interface StudioCostSummary {
+  timezone: string;
+  today: string;
+  today_micro_usd: number;
+  month_micro_usd: number;
+  previous_month_micro_usd: number;
+  month_videos: number;
+  month_average_micro_usd: number | null;
+  awaiting_approval: number;
+  limit_micro_usd: number;
+  stop_micro_usd: number | null;
+  /** The last 30 days, oldest first, days without cost included. */
+  days: StudioCostDay[];
+  top: StudioCostVideo[];
 }

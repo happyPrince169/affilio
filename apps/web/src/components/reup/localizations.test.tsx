@@ -20,7 +20,7 @@ vi.mock("next/link", () => ({
 }));
 
 import { makeQueryClient } from "@/components/providers/app-providers";
-import { localizationLine } from "@/components/reup/labels";
+import { LOCALIZATION_BADGE_TONES, localizationLine } from "@/components/reup/labels";
 import { Localizations } from "@/components/reup/localizations";
 
 const row = (change: Partial<StudioLocalization> = {}): StudioLocalization => ({
@@ -45,6 +45,7 @@ const row = (change: Partial<StudioLocalization> = {}): StudioLocalization => ({
   cost_micro_usd: 8726,
   cost_estimate_micro_usd: null,
   cost_approved_micro_usd: null,
+  any_cost: false,
   edit_id: "e1",
   edit_progress: 100,
   final_asset_id: "f1",
@@ -73,6 +74,17 @@ beforeEach(() => {
 });
 
 describe("Vietnamese versions", () => {
+  it("gives each state's badge a colour of its own", () => {
+    const fills = Object.values(LOCALIZATION_BADGE_TONES).map(
+      (tone) => tone.split(" ").find((name) => name.startsWith("bg-")) ?? "",
+    );
+    expect(new Set(fills).size).toBe(fills.length);
+    // The three seen most: ready, in progress, check it.
+    expect(LOCALIZATION_BADGE_TONES.ready).toContain("bg-emerald-600");
+    expect(LOCALIZATION_BADGE_TONES.processing).toContain("bg-sky-600");
+    expect(LOCALIZATION_BADGE_TONES.needs_attention).toContain("bg-amber-400");
+  });
+
   it("tells a person once when a video was long or cost more than it should", async () => {
     window.localStorage.setItem("affilio.localization-notices", "[]");
     const long = row({
@@ -166,6 +178,39 @@ describe("Vietnamese versions", () => {
     expect(await screen.findByText("Needs your approval")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("says on every row what the video cost, reworks included", async () => {
+    show([
+      row({ id: "c1", source_title: "Cheap", cost_micro_usd: 28_564 }),
+      row({ id: "c2", source_title: "Reworked", cost_micro_usd: 226_316, revision: 2 }),
+      row({ id: "c3", source_title: "Free", cost_micro_usd: 0, reason: "no_speech" }),
+    ]);
+
+    expect(await screen.findByText("Cost $0.03")).toBeInTheDocument();
+    expect(screen.getByText("Cost $0.23, made again 2 times")).toBeInTheDocument();
+    expect(screen.getAllByText(/^Cost /)).toHaveLength(2); // nothing is said of what cost nothing
+  });
+
+  it("lets the one who reworks tick: finish it whatever it costs", async () => {
+    show([row()]);
+    fireEvent.click(await screen.findByRole("button", { name: "Rework" }));
+
+    const tick = await screen.findByRole("checkbox", { name: /Finish it whatever it costs/ });
+    expect(tick).not.toBeChecked();
+    expect(screen.getByText(/stops and asks you first/)).toBeInTheDocument();
+    fireEvent.click(tick);
+    expect(screen.getByText(/It will not stop to ask/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Rework" }));
+
+    await waitFor(() => {
+      const sent = apiFetch.mock.calls.find(([url]) => String(url).endsWith("/l1/rework"));
+      expect(JSON.parse(String((sent?.[1] as RequestInit).body))).toEqual({
+        mode: "voiceover",
+        speed: 1,
+        any_cost: true,
+      });
+    });
   });
 
   it("shows no notice when there is none", async () => {
@@ -267,7 +312,7 @@ describe("Vietnamese versions", () => {
         expect.stringContaining("/studio/localizations/l1/rework"),
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ mode: "voiceover", speed: 1.1 }),
+          body: JSON.stringify({ mode: "voiceover", speed: 1.1, any_cost: false }),
         }),
       ),
     );

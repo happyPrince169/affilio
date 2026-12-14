@@ -197,6 +197,12 @@ export interface AutomationSwitches {
   auto_localization: boolean;
   /** False while the server cap STUDIO_AUTO_LOCALIZATION_ENABLED is off. */
   auto_localization_allowed: boolean;
+  /** Such a video is not stopped to ask about its cost (ADR 0026). */
+  auto_localization_any_cost: boolean;
+  /** Past this a person is asked first. */
+  localization_cost_limit_micro_usd: number;
+  /** Past this nothing is paid for on one video; null: the server sets no stop. */
+  localization_cost_stop_micro_usd: number | null;
 }
 
 export interface AutomationSwitchesUpdate {
@@ -207,6 +213,7 @@ export interface AutomationSwitchesUpdate {
   plan_horizon_days?: number;
   ai_captions?: boolean;
   auto_localization?: boolean;
+  auto_localization_any_cost?: boolean;
 }
 
 // ---- Product steps (R2.1)

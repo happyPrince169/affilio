@@ -63,6 +63,19 @@ export const LOCALIZATION_BADGES: Record<StudioLocalizationState, string> = {
   cancelled: "VI · cancelled",
 };
 
+/** A colour of its own for each state, so a library of cards can be read at a glance: filled,
+ * and the same in the light and the dark theme. The words still say it for whoever cannot
+ * tell the colours apart. */
+export const LOCALIZATION_BADGE_TONES: Record<StudioLocalizationState, string> = {
+  waiting: "border-transparent bg-slate-500 text-white",
+  processing: "border-transparent bg-sky-600 text-white",
+  awaiting_approval: "border-transparent bg-violet-600 text-white",
+  ready: "border-transparent bg-emerald-600 text-white",
+  needs_attention: "border-transparent bg-amber-400 text-black",
+  failed: "border-transparent bg-red-600 text-white",
+  cancelled: "border-dashed bg-transparent text-muted-foreground",
+};
+
 /** What is being done, in the operator's words. The technical stage stays in the details. */
 export const LOCALIZATION_STEPS: Record<StudioLocalizationStage, string> = {
   queued: "Getting the sound",
@@ -138,6 +151,16 @@ export function noticeText(notice: StudioLocalizationNotice): string {
   }
   const minutes = Math.round((notice.duration_ms ?? 0) / 60000);
   return `A long video (${minutes} min, ${notice.phrases ?? 0} phrases): its script was written in ${notice.parts ?? 0} parts, so it took longer and cost more.`;
+}
+
+/** What a version has cost so far, said on every row: reworks add to the same amount. */
+export function costLine(row: StudioLocalization): string | null {
+  if (!row.cost_micro_usd) return null;
+  const times = `${row.revision} time${row.revision === 1 ? "" : "s"}`;
+  // A notice that it cost more than it should already names the amount: only what it adds.
+  if (row.notices.some((notice) => notice.code === "over_cost_limit"))
+    return row.revision > 0 ? `Made again ${times}; the cost is of all of them` : null;
+  return `Cost ${dollars(row.cost_micro_usd)}${row.revision > 0 ? `, made again ${times}` : ""}`;
 }
 
 /** Which notice this is, for remembering that it was already shown. */

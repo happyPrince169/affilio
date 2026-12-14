@@ -179,6 +179,9 @@ def _switches(settings, organization) -> AutomationSwitches:
         ai_captions_available=settings.anthropic_api_key is not None,
         auto_localization=org.auto_localization_enabled,
         auto_localization_allowed=bool(settings.studio_auto_localization_enabled),
+        auto_localization_any_cost=org.auto_localization_any_cost,
+        localization_cost_limit_micro_usd=settings.studio_localization_max_cost_micro_usd,
+        localization_cost_stop_micro_usd=(settings.studio_localization_stop_cost_micro_usd or None),
     )
 
 
@@ -212,6 +215,7 @@ def put_switches(
         plan_horizon_days=body.plan_horizon_days,
         ai_captions=body.ai_captions,
         auto_localization=body.auto_localization,
+        auto_localization_any_cost=body.auto_localization_any_cost,
     )
     if changes:
         record_audit(

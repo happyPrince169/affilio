@@ -24,7 +24,7 @@ import uuid
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -185,6 +185,8 @@ def request(
     *,
     mode: str | None = None,
     speed: float | None = None,
+    any_cost: bool = False,
+    user_id: uuid.UUID | None = None,
 ) -> tuple[StudioLocalization, bool]:
     """Ask for this source's Vietnamese version. One per source and policy, whoever asks and
     however often: the options of an existing one are not changed here (see `rework`).
@@ -210,11 +212,33 @@ def request(
                 next_attempt_at=now,
                 options=options,
             )
+            if any_cost:
+                allow_any_cost(row, settings, user_id, now)
             session.add(row)
             session.flush()
         return row, True
     except IntegrityError:
         return session.scalars(select(StudioLocalization).where(*where)).one(), False
+
+
+def any_cost_ceiling(settings: Settings) -> int:
+    """The most "whatever it costs" can mean: the amount at which the server stops a
+    video, or no bound when it sets none."""
+    return settings.studio_localization_stop_cost_micro_usd or NO_CEILING_MICRO_USD
+
+
+def allow_any_cost(
+    row: StudioLocalization, settings: Settings, user_id: uuid.UUID | None, now: datetime
+) -> None:
+    """Whoever asks says at the start: finish it whatever it costs. It is then never
+    stopped to ask; the server's stop still ends it."""
+    row.cost_approved_micro_usd = any_cost_ceiling(settings)
+    row.cost_approved_by_user_id, row.cost_approved_at = user_id, now
+
+
+def is_any_cost(row: StudioLocalization, settings: Settings) -> bool:
+    approved = row.cost_approved_micro_usd
+    return approved is not None and approved >= any_cost_ceiling(settings)
 
 
 def on_import(session: Session, settings: Settings, source: StudioAsset) -> bool:
@@ -223,7 +247,10 @@ def on_import(session: Session, settings: Settings, source: StudioAsset) -> bool
     organization = session.get(Organization, source.organization_id)
     if not is_on(settings, organization) or not eligible(session, source):
         return False
-    _row, created = request(session, settings, source)
+    # Nobody is there to tick the box: the organization's switch answers for them.
+    _row, created = request(
+        session, settings, source, any_cost=organization.auto_localization_any_cost
+    )
     return created
 
 
@@ -271,6 +298,9 @@ def rework(
     *,
     mode: str | None = None,
     speed: float | None = None,
+    any_cost: bool = False,
+    settings: Settings | None = None,
+    user_id: uuid.UUID | None = None,
 ) -> StudioLocalization:
     """Make a finished Vietnamese version again, the way now asked for. It goes back to the
     queue as a new revision: a new edit and a new final. The finals made before stay where
@@ -292,6 +322,14 @@ def rework(
     row.finished_at = None
     row.reason, row.notes = None, []
     row.error = row.error_code = None
+    # What it may cost is answered again with each rework: ticked, whatever it comes to;
+    # not ticked, the limit of one video, and it asks when the costs of all its
+    # revisions together would pass it.
+    row.cost_approved_micro_usd = row.cost_approved_by_user_id = row.cost_approved_at = None
+    if any_cost:
+        if settings is None:
+            raise ValueError("settings are needed to allow any cost")
+        allow_any_cost(row, settings, user_id, now)
     session.flush()
     return row
 
@@ -1877,6 +1915,7 @@ def response(
         "cost_micro_usd": row.cost_micro_usd,
         "cost_estimate_micro_usd": estimate_of(row) or None,
         "cost_approved_micro_usd": row.cost_approved_micro_usd,
+        "any_cost": is_any_cost(row, settings),
         "edit_id": row.edit_id,
         "edit_progress": edit.progress if edit is not None else None,
         "final_asset_id": edit.final_asset_id if edit is not None else None,

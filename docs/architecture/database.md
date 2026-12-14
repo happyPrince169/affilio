@@ -756,3 +756,13 @@ studio_localizations        + cost_approved_micro_usd, cost_approved_by_user_id 
   server writes the three approval columns. No new grant for the worker's account.
 - The downgrade cancels versions still waiting and drops the columns.
 
+
+## Any cost for videos localized by themselves (migration `0041_auto_localization_any_cost`)
+
+```
+organizations  + auto_localization_any_cost (off)
+```
+
+On, a video that gets its Vietnamese version by itself is not stopped to ask about its cost
+(ADR 0026); the server's stop still holds. `GET /studio/costs` needs no table of its own: it
+reads `studio_provider_calls`.

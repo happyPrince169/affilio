@@ -88,6 +88,7 @@ def update_switches(
     plan_horizon_days: int | None = None,
     ai_captions: bool | None = None,
     auto_localization: bool | None = None,
+    auto_localization_any_cost: bool | None = None,
 ) -> dict[str, dict[str, bool | int]]:
     """Apply the given changes; returns {field: {"from": old, "to": new}} for the audit trail."""
     wanted = {
@@ -98,6 +99,7 @@ def update_switches(
         "plan_horizon_days": plan_horizon_days,
         "ai_captions_enabled": ai_captions,
         "auto_localization_enabled": auto_localization,
+        "auto_localization_any_cost": auto_localization_any_cost,
     }
     changes: dict[str, dict[str, bool | int]] = {}
     for field, value in wanted.items():

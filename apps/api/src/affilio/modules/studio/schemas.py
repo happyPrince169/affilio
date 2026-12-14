@@ -1108,6 +1108,8 @@ class LocalizationCreate(Body):
     source_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=50)]
     mode: LocalizationMode = "voiceover"
     speed: LocalizationSpeed = 1.0
+    # Finish them whatever they cost, without stopping to ask; the server's stop holds.
+    any_cost: bool = False
 
 
 class LocalizationRework(Body):
@@ -1116,6 +1118,7 @@ class LocalizationRework(Body):
 
     mode: LocalizationMode = "voiceover"
     speed: LocalizationSpeed = 1.0
+    any_cost: bool = False
 
 
 class LocalizationCall(BaseModel):
@@ -1124,6 +1127,39 @@ class LocalizationCall(BaseModel):
     model: str
     status: Literal["started", "succeeded", "failed"]
     cost_micro_usd: int
+
+
+class CostDay(BaseModel):
+    day: date
+    cost_micro_usd: int
+    videos: int
+
+
+class CostVideo(BaseModel):
+    localization_id: uuid.UUID
+    title: str
+    month_micro_usd: int
+    total_micro_usd: int  # over all its revisions, whenever they were made
+    revision: int
+    state: str
+
+
+class CostSummary(BaseModel):
+    """What Vietnamese versions have cost, by AFFILIO's own record of each request at
+    list prices. Not the provider's invoice; localization only."""
+
+    timezone: str
+    today: date
+    today_micro_usd: int
+    month_micro_usd: int
+    previous_month_micro_usd: int
+    month_videos: int
+    month_average_micro_usd: int | None
+    awaiting_approval: int
+    limit_micro_usd: int
+    stop_micro_usd: int | None
+    days: list[CostDay]  # the last 30, oldest first, days without cost included
+    top: list[CostVideo]  # this month's dearest
 
 
 class LocalizationCostApproval(Body):
@@ -1176,6 +1212,8 @@ class LocalizationResponse(BaseModel):
     cost_micro_usd: int
     cost_estimate_micro_usd: int | None = None
     cost_approved_micro_usd: int | None = None
+    # It is finished whatever it costs, up to the server's stop: never stopped to ask.
+    any_cost: bool = False
     edit_id: uuid.UUID | None
     edit_progress: int | None
     final_asset_id: uuid.UUID | None

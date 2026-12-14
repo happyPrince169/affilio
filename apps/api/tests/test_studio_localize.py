@@ -9,11 +9,12 @@ import itertools
 import math
 import struct
 import wave
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from affilio.core.enums import (
     HandoffStatus,
@@ -154,9 +155,13 @@ class Bench:
         self.asr, self.llm, self.tts = FakeTranscriber(), FakeWriter(), FakeSpeaker()
         self.ocr = FakeReader()
 
-    def ask(self, source=None, *, mode=None, speed=None, **kw) -> StudioLocalization:
+    def ask(
+        self, source=None, *, mode=None, speed=None, any_cost=False, **kw
+    ) -> StudioLocalization:
         source = source or self.world.source(**kw)
-        row, _ = localize.request(self.world.session, self.settings, source, mode=mode, speed=speed)
+        row, _ = localize.request(
+            self.world.session, self.settings, source, mode=mode, speed=speed, any_cost=any_cost
+        )
         self.world.session.commit()
         return row
 
@@ -960,6 +965,121 @@ def test_whatever_it_costs_is_the_servers_stop_and_is_not_asked_about_again(benc
     assert free.fresh(other.id).cost_approved_micro_usd == localize.NO_CEILING_MICRO_USD
 
 
+def test_ticked_at_the_start_it_runs_to_the_end_without_asking(bench: Bench) -> None:
+    """Owner, 2026-12-14: the choice is made when the video is asked for, not halfway."""
+    bench = Bench(bench.world, studio_localization_max_cost_micro_usd=1000)
+    bench.llm = FakeWriter(tokens=(100_000, 5_000))
+    row = bench.ask(any_cost=True)
+    assert row.cost_approved_micro_usd == 5_000_000 and row.cost_approved_at is not None
+
+    done = bench.step()
+
+    assert done.state == State.PROCESSING and done.edit_id is not None
+    assert done.cost_micro_usd == 250_000 and bench.tts.spoken
+    with bench.world.factory() as session:
+        shown = localize.response(session, bench.settings, session.get(StudioLocalization, row.id))
+    assert shown["any_cost"] is True
+    assert [n["code"] for n in shown["notices"]] == ["over_cost_limit"]  # told, as every video is
+
+    # Asked for without the tick, the same video stops to ask.
+    plain = bench.ask(seconds=5.0)
+    assert plain.cost_approved_micro_usd is None
+    assert bench.step().state == State.AWAITING_APPROVAL
+
+
+def test_a_rework_answers_the_cost_question_again(bench: Bench) -> None:
+    row = bench.ask(any_cost=True)
+    bench.step()
+    bench.render()
+    ready = bench.fresh(row.id)
+    assert ready.state == State.READY and ready.cost_approved_micro_usd == 5_000_000
+
+    # Not ticked this time: back to the limit of one video, over all its revisions.
+    localize.rework(bench.world.session, ready, mode="dub", settings=bench.settings)
+    bench.world.session.commit()
+    again = bench.fresh(row.id)
+    assert again.cost_approved_micro_usd is None and again.cost_approved_at is None
+    spent = again.cost_micro_usd
+    bench.step()
+    bench.render()
+
+    localize.rework(
+        bench.world.session,
+        bench.fresh(row.id),
+        mode="voiceover",
+        any_cost=True,
+        settings=bench.settings,
+    )
+    bench.world.session.commit()
+    ticked = bench.fresh(row.id)
+    assert ticked.cost_approved_micro_usd == 5_000_000 and ticked.revision == 2
+    assert ticked.cost_micro_usd >= spent  # what the earlier revisions cost stays on it
+
+
+def test_videos_localized_by_themselves_follow_the_organizations_switch(bench: Bench) -> None:
+    world = bench.world
+    world.organization.auto_localization_enabled = True
+    world.session.commit()
+    first = world.source()
+    assert localize.on_import(world.session, bench.settings, first)
+    world.organization.auto_localization_any_cost = True
+    world.session.commit()
+    second = world.source(seconds=5.0)
+    assert localize.on_import(world.session, bench.settings, second)
+    world.session.commit()
+
+    approved = {
+        row.source_asset_id: row.cost_approved_micro_usd
+        for row in world.session.scalars(select(StudioLocalization))
+    }
+    assert approved == {first.id: None, second.id: 5_000_000}
+
+
+def test_the_costs_of_a_day_and_a_month_are_read_from_what_was_paid(bench: Bench) -> None:
+    from affilio.modules.studio import costs
+
+    bench.llm = FakeWriter(tokens=(10_000, 1_000))  # 30,000 micro-USD a script
+    cheap = bench.ask()
+    bench.step()
+    dear = bench.ask(seconds=5.0)
+    bench.step()
+    session = bench.world.session
+    # The second video's script was paid for 40 days ago, in another month.
+    session.execute(
+        update(StudioProviderCall)
+        .where(StudioProviderCall.localization_id == dear.id)
+        .values(created_at=func.now() - timedelta(days=40))
+    )
+    session.commit()
+    organization = bench.world.organization
+    organization.timezone = "Asia/Ho_Chi_Minh"
+    session.commit()
+
+    summary = costs.summary(session, organization, bench.settings)
+
+    assert summary["timezone"] == "Asia/Ho_Chi_Minh"
+    assert summary["today_micro_usd"] == summary["month_micro_usd"] == 30_000
+    assert (summary["month_videos"], summary["month_average_micro_usd"]) == (1, 30_000)
+    assert len(summary["days"]) == 30 and summary["days"][-1]["day"] == summary["today"]
+    assert summary["days"][-1] == {"day": summary["today"], "cost_micro_usd": 30_000, "videos": 1}
+    assert sum(d["cost_micro_usd"] for d in summary["days"]) == 30_000  # 40 days ago is outside
+    assert [(v["localization_id"], v["month_micro_usd"]) for v in summary["top"]] == [
+        (cheap.id, 30_000)
+    ]
+    assert summary["limit_micro_usd"] == 200_000 and summary["stop_micro_usd"] == 5_000_000
+    assert summary["awaiting_approval"] == 0
+
+    # Nothing paid for: zeros, and no average rather than a made-up one.
+    session.execute(update(StudioProviderCall).values(cost_micro_usd=0))
+    session.commit()
+    empty = costs.summary(session, organization, bench.settings)
+    assert (empty["month_micro_usd"], empty["month_average_micro_usd"], empty["top"]) == (
+        0,
+        None,
+        [],
+    )
+
+
 def test_a_rewrite_that_would_pass_the_limit_asks_first(bench: Bench) -> None:
     """The estimate was under the limit, the rewrites take it over: asked then, with what was
     written and spoken kept."""
@@ -1310,7 +1430,26 @@ def test_an_admin_approves_the_estimate_and_an_editor_may_not(
             ).json()
             assert [item["id"] for item in listed] == [str(row.id)]  # it needs someone
 
+            assert api.get("/api/v1/studio/costs").status_code == 403
+
             sign_in(api, world.session, world.organization, role=MembershipRole.ADMIN)
+            costs_now = api.get("/api/v1/studio/costs")
+            assert costs_now.status_code == 200, costs_now.text
+            assert costs_now.json()["awaiting_approval"] == 1
+            assert len(costs_now.json()["days"]) == 30
+            switches = api.put(
+                "/api/v1/autopilot/switches", json={"auto_localization_any_cost": True}
+            ).json()
+            assert switches["auto_localization_any_cost"] is True
+            assert switches["localization_cost_limit_micro_usd"] == 1000
+            assert switches["localization_cost_stop_micro_usd"] == 5_000_000
+            other = world.source(seconds=5.0)
+            ticked = api.post(
+                "/api/v1/studio/localizations",
+                json={"source_ids": [str(other.id)], "any_cost": True},
+            )
+            assert ticked.status_code == 200, ticked.text
+            assert ticked.json()[0]["any_cost"] is True
             approved = api.post(f"{url}/approve-cost")
             assert approved.status_code == 200, approved.text
             assert approved.json()["state"] == "waiting"

@@ -36,6 +36,8 @@ const HORIZONS = [1, 2, 3, 5, 7, 10, 14];
 const SERVER_OFF =
   "Turned off on the server. The operator must allow it in the NAS settings before this switch has any effect.";
 
+const money = (micro: number) => `$${(micro / 1_000_000).toFixed(2)}`;
+
 /** What a switch does right now: the Settings value capped by the server. */
 export function switchState(checked: boolean, allowed: boolean): string {
   if (!checked) return "Off";
@@ -172,6 +174,21 @@ export function AutomationCard() {
           disabled={!admin || busy}
           onChange={(on) => set({ auto_localization: on })}
         />
+        <div className="ml-7">
+          <SwitchRow
+            id="sw-localize-any-cost"
+            label="…and finish them whatever they cost"
+            text={`Off: a video expected to cost more than ${money(s.localization_cost_limit_micro_usd)} stops and asks you first.${
+              s.localization_cost_stop_micro_usd
+                ? ` On or off, none goes past ${money(s.localization_cost_stop_micro_usd)}.`
+                : ""
+            }`}
+            checked={s.auto_localization_any_cost}
+            allowed={s.auto_localization_allowed}
+            disabled={!admin || busy || !s.auto_localization}
+            onChange={(on) => set({ auto_localization_any_cost: on })}
+          />
+        </div>
         {!admin ? (
           <p className="text-xs text-muted-foreground">Only admins can change these settings.</p>
         ) : null}

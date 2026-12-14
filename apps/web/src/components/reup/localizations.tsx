@@ -10,6 +10,7 @@ import { useAuth } from "@/components/auth/auth-provider";
 import {
   LOCALIZATION_STAGE_NAMES,
   LOCALIZATION_STATES,
+  costLine,
   dollars,
   localizationLine,
   noticeKey,
@@ -91,8 +92,10 @@ export function Localizations(props: { workspaceId: string }) {
     onError: (error: Error) => toast.error(error.message),
   });
   const rework = useMutation({
-    mutationFn: (v: { id: string; how: { mode: StudioLocalization["mode"]; speed: number } }) =>
-      localizationApi.rework(v.id, v.how),
+    mutationFn: (v: {
+      id: string;
+      how: { mode: StudioLocalization["mode"]; speed: number; any_cost: boolean };
+    }) => localizationApi.rework(v.id, v.how),
     onSuccess: () => {
       toast.success("Queued. A new video will await review; the earlier one is kept.");
       setAgain(null);
@@ -190,6 +193,7 @@ export function Localizations(props: { workspaceId: string }) {
           initial={{
             mode: again.mode,
             speed: LOCALIZATION_SPEEDS.some((s) => s.value === again.speed) ? again.speed : 1,
+            any_cost: again.any_cost,
           }}
           busy={rework.isPending}
           onClose={() => setAgain(null)}
@@ -246,6 +250,14 @@ function Row(props: {
             {noticeText(notice)}
           </p>
         ))}
+        {costLine(row) ? (
+          <p className="text-xs text-muted-foreground tabular-nums">
+            {costLine(row)}
+            {row.any_cost && moving ? " · runs to the end without asking" : ""}
+          </p>
+        ) : row.any_cost && moving ? (
+          <p className="text-xs text-muted-foreground">Runs to the end without asking</p>
+        ) : null}
         {row.notes.length ? (
           <p className="text-xs text-muted-foreground">
             {row.notes.length} note{row.notes.length === 1 ? "" : "s"} for the reviewer

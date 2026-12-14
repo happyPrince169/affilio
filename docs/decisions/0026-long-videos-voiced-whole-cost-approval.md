@@ -50,6 +50,16 @@ video at "not voiced" once it was passed. A long video passes it by its length a
    - The admin may answer "whatever it costs" instead (owner, the same day): the video is
      then allowed up to the amount at which the server stops one, and is not asked about
      again. The button says that amount.
+   - The same answer can be given at the start (owner, the same day): whoever asks for a
+     Vietnamese version, or reworks one, may tick "finish it whatever it costs", and it is
+     then never stopped to ask. Videos localized by themselves have nobody to tick for them:
+     the organization's switch "…and finish them whatever they cost" (Settings → Automation,
+     off) answers. A rework answers the question again; not ticked, the limit of one video
+     applies to the cost of all its revisions together.
+   - Every version says what it cost on its row, reworks added in, and Settings → AI costs
+     shows today, this month, thirty days and the dearest videos, from the record of each
+     paid request. Those are AFFILIO's figures at list prices for localization only, not the
+     provider's invoice.
 3. **A second, higher amount stops** (`STUDIO_LOCALIZATION_STOP_COST_MICRO_USD`, 5 USD, 0 =
    none). An estimate above it cannot be approved in AFFILIO: the amount is raised on the
    server by whoever runs it. A video that passes it anyway ends as the old limit ended one:

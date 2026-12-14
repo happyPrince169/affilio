@@ -1,7 +1,10 @@
 "use client";
 
 import type { StudioLocalizationMode } from "@affilio/shared-types";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+
+import { dollars } from "@/components/reup/labels";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -12,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { autopilotQueries } from "@/lib/api/autopilot";
 import { cn } from "@/lib/utils";
 
 export const LOCALIZATION_MODES: Record<StudioLocalizationMode, { name: string; hint: string }> = {
@@ -39,6 +43,8 @@ export const LOCALIZATION_SPEEDS = [
 export interface LocalizationChoice {
   mode: StudioLocalizationMode;
   speed: number;
+  /** Finish it whatever it costs, without stopping to ask. */
+  any_cost: boolean;
 }
 
 /** How a Vietnamese version is made: asked before the first one and before making one again. */
@@ -54,6 +60,12 @@ export function LocalizationOptions(props: {
 }) {
   const [mode, setMode] = useState<StudioLocalizationMode>(props.initial?.mode ?? "voiceover");
   const [speed, setSpeed] = useState<number>(props.initial?.speed ?? 1);
+  const [anyCost, setAnyCost] = useState<boolean>(props.initial?.any_cost ?? false);
+  const amounts = useQuery(autopilotQueries.switches()).data;
+  const limit = amounts ? dollars(amounts.localization_cost_limit_micro_usd) : null;
+  const stop = amounts?.localization_cost_stop_micro_usd
+    ? dollars(amounts.localization_cost_stop_micro_usd)
+    : null;
   return (
     <Dialog open={props.open} onOpenChange={(next) => !next && props.onClose()}>
       <DialogContent className="sm:max-w-md">
@@ -103,11 +115,38 @@ export function LocalizationOptions(props: {
             ))}
           </div>
         </fieldset>
+        <fieldset>
+          <legend className="mb-2 text-sm font-medium">Cost</legend>
+          <label
+            className={cn(
+              "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm",
+              anyCost ? "border-primary bg-primary/5" : "",
+            )}
+          >
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={anyCost}
+              onChange={(event) => setAnyCost(event.target.checked)}
+            />
+            <span>
+              <span className="block font-medium">Finish it whatever it costs</span>
+              <span className="block text-muted-foreground">
+                {anyCost
+                  ? `It will not stop to ask.${stop ? ` It never goes past ${stop}.` : ""}`
+                  : `Not ticked: a video expected to cost more than ${limit ?? "the limit"} stops and asks you first.`}
+              </span>
+            </span>
+          </label>
+        </fieldset>
         <DialogFooter>
           <Button variant="ghost" onClick={props.onClose}>
             Cancel
           </Button>
-          <Button disabled={props.busy} onClick={() => props.onConfirm({ mode, speed })}>
+          <Button
+            disabled={props.busy}
+            onClick={() => props.onConfirm({ mode, speed, any_cost: anyCost })}
+          >
             {props.confirm}
           </Button>
         </DialogFooter>
