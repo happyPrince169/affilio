@@ -685,6 +685,8 @@ export interface StudioLocalization {
   created_at: string;
   finished_at: string | null;
   calls: StudioLocalizationCall[];
+  /** Set on a finished version longer than a Reel: it can be cut into parts. */
+  cut: StudioCutSummary | null;
 }
 
 export interface StudioLocalizationCreate {
@@ -699,6 +701,59 @@ export interface StudioLocalizationRework {
   speed?: number;
   /** Finish it whatever it costs, without stopping to ask; the server's stop holds. */
   any_cost?: boolean;
+}
+
+/** A long version cut into parts (C1, ADR 0027). */
+export type StudioCutState = "asked" | "proposed" | "cutting" | "done" | "failed" | "cancelled";
+
+/** On a version that can be cut: what asking costs, and where its plan stands. */
+export interface StudioCutSummary {
+  estimate_micro_usd: number;
+  plan_id: string | null;
+  state: StudioCutState | null;
+  parts: number;
+  auto: boolean;
+}
+
+export interface StudioCutPart {
+  number: number;
+  start_ms: number;
+  end_ms: number;
+  duration_ms: number;
+  /** Longer than AFFILIO posts as a Reel. */
+  over_reel: boolean;
+  first_line: number;
+  last_line: number;
+  lines: number;
+  title: string;
+  first_text: string | null;
+  last_text: string | null;
+  edit_id: string | null;
+  edit_status: string | null;
+  edit_progress: number | null;
+  final_asset_id: string | null;
+}
+
+export interface StudioCutPlan {
+  id: string;
+  localization_id: string;
+  revision: number;
+  state: StudioCutState;
+  auto: boolean;
+  /** writer | equal | person */
+  origin: string | null;
+  note: string | null;
+  error: string | null;
+  line_count: number;
+  reel_ms: number;
+  cost_micro_usd: number;
+  parts: StudioCutPart[];
+  /** Every line with its number and time: what a part is split at. */
+  lines: { number: number; start_ms: number; text: string }[];
+  created_at: string;
+  proposed_at: string | null;
+  confirmed_at: string | null;
+  finished_at: string | null;
 }
 
 /** GET /studio/costs: AFFILIO's own record at list prices, Vietnamese versions only. */

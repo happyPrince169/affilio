@@ -553,6 +553,13 @@ class RegistrationRefused(Exception):  # noqa: N818 - a refusal, not a fault
         self.code, self.message = code, message
 
 
+def _final_title(session: Session, edit: StudioEdit) -> str | None:
+    """A part of a cut is named for the part; anything else for its source."""
+    from affilio.modules.studio import cut_plans  # it imports this module
+
+    return cut_plans.part_title(session, edit)
+
+
 def register_render(
     session: Session,
     settings: Settings,
@@ -631,7 +638,7 @@ def register_render(
         path=target,
         content_hash=digest,
         probe=probe,
-        title=source.title,
+        title=_final_title(session, edit) or source.title,
         recipe_key=profile.key,
         now=now,
     )

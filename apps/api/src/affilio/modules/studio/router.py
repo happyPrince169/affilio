@@ -28,6 +28,7 @@ from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
 from affilio.modules.studio import (
     costs,
+    cut_plans,
     douyin,
     edits,
     imports,
@@ -1238,6 +1239,99 @@ def rework_localization(
     _audit(session, identity, "localization_reworked", "studio_localization", row)
     session.commit()
     return localize.response(session, settings, row)
+
+
+# ---------------------------------------------------------------- cuts (C1, ADR 0027)
+
+
+def _cut(action):
+    """Run a change to a cut plan; what it refuses becomes a 409 that says why."""
+    try:
+        return action()
+    except cut_plans.CutRefused as exc:
+        raise service.StudioConflictError(str(exc), details={"code": exc.code}) from exc
+
+
+@router.post("/localizations/{localization_id}/cut", response_model=s.CutPlanResponse)
+def ask_cut(
+    localization_id: uuid.UUID,
+    session: DbSession,
+    identity: RequireAdmin,
+    settings: SettingsDep,
+    body: s.CutAsk | None = None,
+):
+    """Ask for a finished long version to be cut into parts. The writer proposes them
+    within a minute or two; nothing is rendered until they are confirmed, unless
+    `auto` is set."""
+    row = localize.get_row(session, actor_of(identity), localization_id)
+    auto = bool(body and body.auto)
+    plan = _cut(lambda: cut_plans.ask(session, row, auto=auto, user_id=identity.user_id))
+    _audit(session, identity, "cut_asked", "studio_cut_plan", plan, auto=auto)
+    session.commit()
+    return cut_plans.response(session, settings, plan)
+
+
+@router.get("/cuts/{plan_id}", response_model=s.CutPlanResponse)
+def read_cut(plan_id: uuid.UUID, session: DbSession, actor: CurrentActor, settings: SettingsDep):
+    plan = cut_plans.get_plan(session, actor, plan_id)
+    out = cut_plans.response(session, settings, plan)
+    session.commit()  # a cut whose parts are all rendered is closed when it is read
+    return out
+
+
+@router.put("/cuts/{plan_id}/parts", response_model=s.CutPlanResponse)
+def change_cut(
+    plan_id: uuid.UUID,
+    body: s.CutChange,
+    session: DbSession,
+    identity: RequireAdmin,
+    settings: SettingsDep,
+):
+    """Join, split or move: the parts as the lines they begin at. Before confirming."""
+    plan = cut_plans.get_plan(session, actor_of(identity), plan_id)
+    starts = [part.first_line for part in body.parts]
+    titles = {part.first_line: part.title for part in body.parts}
+    plan = _cut(lambda: cut_plans.change(session, plan, starts, titles))
+    _audit(session, identity, "cut_changed", "studio_cut_plan", plan, parts=len(plan.parts))
+    session.commit()
+    return cut_plans.response(session, settings, plan)
+
+
+@router.post("/cuts/{plan_id}/confirm", response_model=s.CutPlanResponse)
+def confirm_cut(
+    plan_id: uuid.UUID, session: DbSession, identity: RequireAdmin, settings: SettingsDep
+):
+    """Cut it as shown: one render for each part."""
+    plan = cut_plans.get_plan(session, actor_of(identity), plan_id)
+    try:
+        plan = _cut(lambda: cut_plans.confirm(session, settings, plan, identity.user_id))
+    except recipes.RecipeError as exc:
+        raise service.StudioConflictError(str(exc), details={"code": exc.code}) from exc
+    _audit(session, identity, "cut_confirmed", "studio_cut_plan", plan, parts=len(plan.parts))
+    session.commit()
+    return cut_plans.response(session, settings, plan)
+
+
+@router.post("/cuts/{plan_id}/cancel", response_model=s.CutPlanResponse)
+def cancel_cut(
+    plan_id: uuid.UUID, session: DbSession, identity: RequireAdmin, settings: SettingsDep
+):
+    plan = cut_plans.cancel(session, cut_plans.get_plan(session, actor_of(identity), plan_id))
+    _audit(session, identity, "cut_cancelled", "studio_cut_plan", plan)
+    session.commit()
+    return cut_plans.response(session, settings, plan)
+
+
+@router.post("/cuts/{plan_id}/retry", response_model=s.CutPlanResponse)
+def retry_cut(
+    plan_id: uuid.UUID, session: DbSession, identity: RequireAdmin, settings: SettingsDep
+):
+    """Render again the parts that failed."""
+    plan = cut_plans.get_plan(session, actor_of(identity), plan_id)
+    plan = _cut(lambda: cut_plans.retry(session, plan))
+    _audit(session, identity, "cut_retried", "studio_cut_plan", plan)
+    session.commit()
+    return cut_plans.response(session, settings, plan)
 
 
 @router.get("/costs", response_model=s.CostSummary, summary="What Vietnamese versions cost")

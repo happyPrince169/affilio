@@ -766,3 +766,22 @@ organizations  + auto_localization_any_cost (off)
 On, a video that gets its Vietnamese version by itself is not stopped to ask about its cost
 (ADR 0026); the server's stop still holds. `GET /studio/costs` needs no table of its own: it
 reads `studio_provider_calls`.
+
+## Cut plans (migration `0042_studio_cut_plans`)
+
+A long Vietnamese version cut into parts (ADR 0027, C1).
+
+```
+studio_cut_plans  workspace_id, localization_id -> studio_localizations (CASCADE), revision,
+                  UNIQUE (localization_id, revision), edit_id -> studio_edits (the long version),
+                  state (asked|proposed|cutting|done|failed|cancelled), auto, origin,
+                  parts JSONB [{number, start_ms, end_ms, first_line, last_line, title}],
+                  edit_ids JSONB (the edit of each part), note, attempt, next_attempt_at, error,
+                  cost_micro_usd, asked_by_user_id, confirmed_by_user_id, proposed_at,
+                  confirmed_at, finished_at
+```
+
+- Written by the API and the server's worker only. A part is a `studio_edits` row with the
+  request key `cut-<plan id>-<nnn>`; the Studio worker renders it like any other.
+- The proposal's cost is a `studio_provider_calls` row of stage `cut` on the localization.
+

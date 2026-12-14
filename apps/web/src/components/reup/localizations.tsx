@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth/auth-provider";
+import { CutDialog, cutButtonLabel } from "@/components/reup/cut-dialog";
 import {
   LOCALIZATION_STAGE_NAMES,
   LOCALIZATION_STATES,
@@ -81,6 +82,7 @@ export function Localizations(props: { workspaceId: string }) {
   const [attention, setAttention] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [again, setAgain] = useState<StudioLocalization | null>(null); // being reworked
+  const [cutting, setCutting] = useState<StudioLocalization | null>(null); // being cut
   const list = useQuery(localizationQueries.list(props.workspaceId, attention));
   const refresh = () => client.invalidateQueries({ queryKey: ["reup", "localizations"] });
   const retry = useMutation({
@@ -169,6 +171,7 @@ export function Localizations(props: { workspaceId: string }) {
               canEdit={can("edit")}
               canRework={can("approve")}
               onRework={() => setAgain(row)}
+              onCut={() => setCutting(row)}
               busy={retry.isPending || cancel.isPending || rework.isPending || approve.isPending}
               onApprove={(anyCost) => approve.mutate({ id: row.id, anyCost })}
               onOpen={() => setOpen(row.id)}
@@ -183,6 +186,9 @@ export function Localizations(props: { workspaceId: string }) {
           {open ? <Details id={open} /> : null}
         </DialogContent>
       </Dialog>
+      {cutting ? (
+        <CutDialog key={cutting.id} row={cutting} onClose={() => setCutting(null)} />
+      ) : null}
       {again ? (
         <LocalizationOptions
           key={again.id}
@@ -218,6 +224,7 @@ function Row(props: {
   busy: boolean;
   onOpen: () => void;
   onRework: () => void;
+  onCut: () => void;
   onApprove: (anyCost: boolean) => void;
   onRetry: () => void;
   onCancel: () => void;
@@ -287,6 +294,15 @@ function Row(props: {
               {anyCostLabel(row)}
             </Button>
           </>
+        ) : null}
+        {props.canRework && row.cut ? (
+          <Button
+            size="sm"
+            variant={row.cut.state === "proposed" ? "default" : "outline"}
+            onClick={props.onCut}
+          >
+            {cutButtonLabel(row.cut)}
+          </Button>
         ) : null}
         {props.canRework && !moving && !asking ? (
           <Button size="sm" variant="outline" disabled={props.busy} onClick={props.onRework}>

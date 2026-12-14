@@ -1162,6 +1162,77 @@ class CostSummary(BaseModel):
     top: list[CostVideo]  # this month's dearest
 
 
+class CutSummary(BaseModel):
+    """On a version that can be cut: what asking costs, and where its plan stands."""
+
+    estimate_micro_usd: int
+    plan_id: uuid.UUID | None = None
+    state: Literal["asked", "proposed", "cutting", "done", "failed", "cancelled"] | None = None
+    parts: int = 0
+    auto: bool = False
+
+
+class CutAsk(Body):
+    """`auto`: cut as proposed, without a person looking at the parts first."""
+
+    auto: bool = False
+
+
+class CutPartChange(Body):
+    first_line: Annotated[int, Field(ge=1, le=100_000)]
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
+
+
+class CutChange(Body):
+    """The parts as a person wants them: the line each begins at, and its title."""
+
+    parts: Annotated[list[CutPartChange], Field(min_length=1, max_length=200)]
+
+
+class CutPart(BaseModel):
+    number: int
+    start_ms: int
+    end_ms: int
+    duration_ms: int
+    over_reel: bool  # longer than AFFILIO posts as a Reel
+    first_line: int
+    last_line: int
+    lines: int
+    title: str
+    first_text: str | None = None
+    last_text: str | None = None
+    edit_id: uuid.UUID | None = None
+    edit_status: str | None = None
+    edit_progress: int | None = None
+    final_asset_id: uuid.UUID | None = None
+
+
+class CutLine(BaseModel):
+    number: int
+    start_ms: int
+    text: str
+
+
+class CutPlanResponse(BaseModel):
+    id: uuid.UUID
+    localization_id: uuid.UUID
+    revision: int
+    state: Literal["asked", "proposed", "cutting", "done", "failed", "cancelled"]
+    auto: bool
+    origin: str | None = None  # writer | equal | person
+    note: str | None = None
+    error: str | None = None
+    line_count: int
+    reel_ms: int
+    cost_micro_usd: int
+    parts: list[CutPart]
+    lines: list[CutLine] = []
+    created_at: datetime
+    proposed_at: datetime | None = None
+    confirmed_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
 class LocalizationCostApproval(Body):
     """`any_cost`: whatever it comes to, up to the amount at which the server stops a
     video, instead of the estimate and half again."""
@@ -1220,6 +1291,7 @@ class LocalizationResponse(BaseModel):
     created_at: datetime
     finished_at: datetime | None
     calls: list[LocalizationCall] = []
+    cut: CutSummary | None = None
 
 
 class ScriptAsk(Body):

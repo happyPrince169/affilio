@@ -690,6 +690,17 @@ class StudioLocalizationState(StrEnum):
     CANCELLED = "cancelled"
 
 
+class StudioCutState(StrEnum):
+    """A long version cut into parts (C1, ADR 0027)."""
+
+    ASKED = "asked"  # the writer has not proposed the parts yet
+    PROPOSED = "proposed"  # the parts wait for a person to confirm them
+    CUTTING = "cutting"  # confirmed: the parts are being rendered
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
 class StudioLocalizationStage(StrEnum):
     """Last completed stage; a resumed job continues after it."""
 

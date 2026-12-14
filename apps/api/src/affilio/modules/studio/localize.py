@@ -1846,6 +1846,14 @@ def approve_cost(
     return row
 
 
+def _cut_summary(
+    session: Session, settings: Settings, row: StudioLocalization
+) -> dict[str, Any] | None:
+    from affilio.modules.studio import cut_plans  # a later layer of the same module
+
+    return cut_plans.summary(session, settings, row)
+
+
 def notices_of(row: StudioLocalization, settings: Settings) -> list[dict[str, Any]]:
     """What a person should be told about this version even when it turned out well: it cost
     more than one video is meant to, or it was long. Read from the amounts on the row, so
@@ -1922,6 +1930,7 @@ def response(
         "created_at": row.created_at,
         "finished_at": row.finished_at,
         "calls": [],
+        "cut": _cut_summary(session, settings, row),
     }
     if calls:
         out["calls"] = [

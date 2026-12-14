@@ -24,7 +24,7 @@ from affilio.modules.media.scanner import JobFence, MediaScanner
 from affilio.modules.media.service import recover_stale_scan_jobs, scan_retry_backoff
 from affilio.modules.media.thumbnails import ThumbnailGenerator
 from affilio.modules.media.upload_finalize import Finalizer
-from affilio.modules.studio import categorize
+from affilio.modules.studio import categorize, cut_plans
 from affilio.modules.studio.imports import SourceImporter
 from affilio.worker import deletions
 from affilio.worker.maintenance import run_maintenance
@@ -195,7 +195,16 @@ def run_once(
     if generator.process_pending(session_factory) > 0:
         return True
     # Reup sources waiting for AI to choose a category (R1D): last, after their thumbnails.
-    return categorize.run_next(session_factory, settings, registry)
+    if categorize.run_next(session_factory, settings, registry):
+        return True
+    # C1: a long Vietnamese version asked to be cut is proposed as parts here (the
+    # server holds the writer's key), and a cut whose parts are rendered is closed.
+    with session_factory() as session:
+        if cut_plans.settle_all(session):
+            session.commit()
+    if settings.anthropic_api_key is None:
+        return False
+    return cut_plans.run_next(session_factory, settings)
 
 
 def _touch_heartbeat(settings: Settings) -> None:

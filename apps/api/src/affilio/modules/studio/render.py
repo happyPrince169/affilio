@@ -264,7 +264,21 @@ def plan(
         _seconds(duration),
         "-i",
         _path(source_path, "source"),
-        *(["-i", _path(voice_path, "voice")] if voiced and voice_path is not None else []),
+        # The voice track is as long as the source and in its time: a trimmed render takes
+        # the same stretch of it as of the picture (C1: a part of a long version).
+        *(
+            [
+                *(
+                    ["-ss", _seconds(start), "-t", _seconds(duration)]
+                    if start or recipe.trim.end_ms
+                    else []
+                ),
+                "-i",
+                _path(voice_path, "voice"),
+            ]
+            if voiced and voice_path is not None
+            else []
+        ),
         "-map",
         "0:v:0",
         *audio_map,

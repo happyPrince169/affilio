@@ -52,6 +52,7 @@ const row = (change: Partial<StudioLocalization> = {}): StudioLocalization => ({
   created_at: "2026-12-10T03:00:00Z",
   finished_at: "2026-12-10T03:01:00Z",
   calls: [],
+  cut: null,
   ...change,
 });
 

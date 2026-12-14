@@ -37,6 +37,7 @@ from affilio.core.enums import (
     CategoryOrigin,
     ClassificationOrigin,
     StudioArtifactKind,
+    StudioCutState,
     StudioEditOrigin,
     StudioEditStage,
     StudioEditStatus,
@@ -749,3 +750,55 @@ class StudioProviderCall(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StudioCutPlan(WorkspaceScoped, Base):
+    """One long Vietnamese version cut into parts (C1, ADR 0027): proposed by the writer,
+    confirmed by a person, and then one edit per part. One per localization and revision."""
+
+    __tablename__ = "studio_cut_plans"
+    __table_args__ = (
+        UniqueConstraint(
+            "localization_id", "revision", name="uq_studio_cut_plans_localization_revision"
+        ),
+        Index("ix_studio_cut_plans_state_next_attempt_at", "state", "next_attempt_at"),
+    )
+
+    localization_id: Mapped[uuid.UUID] = _fk(
+        "studio_localizations.id", ondelete="CASCADE", index=True
+    )
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The finished edit the parts are cut from: its recipe, its track, its voice.
+    edit_id: Mapped[uuid.UUID] = _fk("studio_edits.id")
+    state: Mapped[StudioCutState] = mapped_column(
+        str_enum(StudioCutState, "cut_state"), nullable=False, default=StudioCutState.ASKED
+    )
+    # Confirmed as proposed, without a person looking first.
+    auto: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    origin: Mapped[str | None] = mapped_column(String(16), nullable=True)  # writer|equal|person
+    # [{number, start_ms, end_ms, first_line, last_line, title}], in the source's time.
+    parts: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=EMPTY_LIST
+    )
+    # The edit of each part, in the parts' order, once confirmed.
+    edit_ids: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=EMPTY_LIST
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cost_micro_usd: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    asked_by_user_id: Mapped[uuid.UUID | None] = _fk("users.id", ondelete="SET NULL", nullable=True)
+    confirmed_by_user_id: Mapped[uuid.UUID | None] = _fk(
+        "users.id", ondelete="SET NULL", nullable=True
+    )
+    proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    localization: Mapped[StudioLocalization] = relationship()

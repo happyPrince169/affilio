@@ -15,6 +15,7 @@ import type {
   ReupSource,
   ReupSummary,
   StudioCostSummary,
+  StudioCutPlan,
   SourceClass,
   StudioLocalization,
   StudioLocalizationRework,
@@ -190,6 +191,41 @@ export const localizationApi = {
     apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/cancel`, { method: "POST" }),
   retry: (id: string) =>
     apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/retry`, { method: "POST" }),
+};
+
+const CUTS = `${API_V1_PREFIX}/studio/cuts`;
+
+/** A long version cut into parts (C1): ask, look, change, confirm. */
+export const cutApi = {
+  ask: (localizationId: string, auto: boolean) =>
+    apiFetch<StudioCutPlan>(`${LOCALIZATIONS}/${localizationId}/cut`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify({ auto }),
+    }),
+  change: (id: string, parts: { first_line: number; title: string }[]) =>
+    apiFetch<StudioCutPlan>(`${CUTS}/${id}/parts`, {
+      method: "PUT",
+      headers: HEADERS,
+      body: JSON.stringify({ parts }),
+    }),
+  confirm: (id: string) => apiFetch<StudioCutPlan>(`${CUTS}/${id}/confirm`, { method: "POST" }),
+  cancel: (id: string) => apiFetch<StudioCutPlan>(`${CUTS}/${id}/cancel`, { method: "POST" }),
+  retry: (id: string) => apiFetch<StudioCutPlan>(`${CUTS}/${id}/retry`, { method: "POST" }),
+};
+
+export const cutQueries = {
+  one: (id: string) =>
+    queryOptions({
+      queryKey: ["reup", "cut", id] as const,
+      queryFn: () => apiFetch<StudioCutPlan>(`${CUTS}/${id}`),
+      staleTime: 0,
+      // While the writer reads or the parts render, the plan keeps itself up to date.
+      refetchInterval: (query) =>
+        query.state.data?.state === "asked" || query.state.data?.state === "cutting"
+          ? 4_000
+          : false,
+    }),
 };
 
 export const localizationQueries = {
