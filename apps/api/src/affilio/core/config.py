@@ -139,7 +139,12 @@ class Settings(BaseSettings):
     studio_script_output_micro_usd_per_token: float = Field(default=10.0, ge=0)
     # Limits: sources started per organization and day; the most one video may cost.
     studio_localization_daily_limit: int = Field(default=50, ge=0, le=10_000)
+    # Past this a video is still finished, and AFFILIO says so on it (owner, 2026-12-14: a
+    # long video may cost more, the user must be told). It stops nothing.
     studio_localization_max_cost_micro_usd: int = Field(default=200_000, ge=0)
+    # Past this nothing more is paid for on one video: a guard against a job that runs away,
+    # not a budget. 0 = no such stop.
+    studio_localization_stop_cost_micro_usd: int = Field(default=5_000_000, ge=0)
     studio_localization_max_attempts: int = Field(default=3, ge=1, le=10)
     # Subtitle font of localized videos; must be one the render worker has (STUDIO_FONTS_PATH).
     studio_localization_font: Literal["Be Vietnam Pro", "Noto Sans", "DejaVu Sans"] = (
@@ -401,6 +406,9 @@ class Settings(BaseSettings):
     retention_original_unused_days: int = Field(default=180, ge=1, le=3650)
     retention_source_approved_days: int = Field(default=30, ge=1, le=3650)
     retention_source_unused_days: int = Field(default=90, ge=1, le=3650)
+    # An approved final still unpublished after this long is reported apart (it holds its
+    # footage); it changes what is shown, not what is proposed.
+    retention_unpublished_final_stale_days: int = Field(default=180, ge=1, le=3650)
 
     # --- maintenance (M3B.1A) ---
     # Expired/revoked sessions and finished OAuth attempts are deleted after these windows.

@@ -7,9 +7,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, Subquery, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, aliased, selectinload
 
 from affilio.core.enums import EditingStatus, ProductionMediaRole, ProductionStatus
 from affilio.core.errors import NotFoundError
@@ -425,4 +425,42 @@ def linked_media_ids(session: Session, asset_ids: Select | list[uuid.UUID]) -> s
                 ProductionJobMedia.media_asset_id.in_(asset_ids)
             )
         )
+    )
+
+
+# ------------------------------------------------- facts for the storage lifecycle (L1)
+
+
+def footage_made_into_finals() -> Subquery:
+    """Pairs (source_asset_id, final_asset_id): a job that names both its footage and its
+    finals says what the finals were made from. Cancelled jobs say nothing."""
+    footage = aliased(ProductionJobMedia)
+    final = aliased(ProductionJobMedia)
+    return (
+        select(
+            footage.media_asset_id.label("source_asset_id"),
+            final.media_asset_id.label("final_asset_id"),
+        )
+        .join(final, final.job_id == footage.job_id)
+        .join(ProductionJob, ProductionJob.id == footage.job_id)
+        .where(
+            footage.role == ProductionMediaRole.FOOTAGE,
+            final.role == ProductionMediaRole.FINAL,
+            ProductionJob.status != ProductionStatus.CANCELLED,
+        )
+        .subquery("job_made_from")
+    )
+
+
+def footage_of_open_jobs() -> Subquery:
+    """Footage (media_asset_id) of jobs that are neither cancelled nor done editing."""
+    return (
+        select(ProductionJobMedia.media_asset_id.label("media_asset_id"))
+        .join(ProductionJob, ProductionJob.id == ProductionJobMedia.job_id)
+        .where(
+            ProductionJobMedia.role == ProductionMediaRole.FOOTAGE,
+            ProductionJob.status != ProductionStatus.CANCELLED,
+            ProductionJob.editing_status != EditingStatus.DONE,
+        )
+        .subquery("open_job_footage")
     )

@@ -3,18 +3,20 @@
 One row per present file under the originals and sources roots, classified in SQL so the
 library is never loaded into memory:
 
-- an original whose finals are all published: due `published_days` after the last publication;
-- an original no final on record was made from: due `unused_days` after AFFILIO first saw it;
-- a Reup source whose finals are all approved: due `approved_days` after the last approval;
-- a Reup source nothing was made from: due `source_unused_days` after AFFILIO first saw it.
+- an original whose finals are all published: due `original_published` after the last
+  publication;
+- an original no final on record was made from: due `original_unused` after its shoot, or
+  after AFFILIO first saw it when no shoot date is known;
+- a Reup source whose finals are all approved: due `source_approved` after the last approval;
+- a Reup source nothing was made from: due `source_unused` after AFFILIO first saw it.
 
-"On record" is `media_final_sources`. A final edited outside AFFILIO and uploaded without
-naming its footage leaves no record, so its footage counts as used in nothing.
+"On record" is `media_final_sources`, plus the pairs the caller passes in `Facts.made_from`
+(a production job that names both its footage and its finals). A final edited outside AFFILIO
+and uploaded without naming its footage, in no job, leaves no record: its footage counts as
+used in nothing.
 
-A file is held back, whatever its age, while work on it is open, while a final made from it
-awaits review or publication, when it belongs to a client workspace (ADR 0025 decision 6), or
-when its removal was already asked for. What other modules know (publications, open Studio
-work) is passed in as subqueries by the caller: media imports neither.
+A file is held back, whatever its age, for the first of the reasons in `HELD` that applies.
+What other modules know is passed in as subqueries by the caller: media imports none of them.
 
 No file is opened: everything comes from rows.
 """
@@ -37,6 +39,7 @@ from sqlalchemy import (
     null,
     or_,
     select,
+    union,
 )
 from sqlalchemy.orm import Session, aliased
 
@@ -55,13 +58,16 @@ from affilio.modules.media.models import (
 )
 
 CLASSES = ("original_published", "original_unused", "source_used", "source_unused")
-# Why a file is not proposed, most telling first.
+# Why a file is not proposed. The first that applies is the one reported.
 HELD = (
     "removal_requested",
     "client_footage",
     "work_in_progress",
+    "project_open",
+    "job_open",
     "final_in_review",
     "final_not_published",
+    "final_never_published",
     "not_due",
 )
 CANDIDATE = "candidate"
@@ -74,49 +80,80 @@ class Windows:
     original_unused: timedelta
     source_approved: timedelta
     source_unused: timedelta
+    # An approved final still unpublished after this long is reported apart: it holds its
+    # footage, and somebody should decide whether it will ever be published.
+    unpublished_final_stale: timedelta
 
 
-def _lineage(published: Subquery) -> Subquery:
+@dataclass(frozen=True, slots=True)
+class Facts:
+    """What the modules after media know about files, each as a subquery."""
+
+    published: Subquery  # media_asset_id, last_published_at
+    busy: Subquery  # media_asset_id: Studio work queued or running
+    open_projects: Subquery  # media_asset_id: footage of a Studio project not completed
+    open_jobs: Subquery  # media_asset_id: footage of a production job not finished
+    made_from: Subquery  # source_asset_id, final_asset_id: lineage recorded elsewhere
+    shot_at: Subquery  # media_asset_id, shot_at
+
+
+def _once(facts: Subquery, name: str) -> Subquery:
+    """One row per asset, so joining it never multiplies files."""
+    return select(facts.c.media_asset_id).distinct().subquery(name)
+
+
+def _lineage(facts: Facts, now: datetime, stale: timedelta) -> Subquery:
     """Per file that finals were made from: how many finals still count (not rejected), how
-    many of those await review or publication, and when the last was approved and published.
-    `published` has `media_asset_id` and `last_published_at`."""
+    many of those await review or publication, and when the last was approved and published."""
+    pairs = union(
+        select(MediaFinalSource.source_asset_id, MediaFinalSource.final_asset_id),
+        select(facts.made_from.c.source_asset_id, facts.made_from.c.final_asset_id),
+    ).subquery("pairs")
     final = aliased(MediaAsset)
+    published = facts.published
     counts = final.handoff_status.is_distinct_from(HandoffStatus.REJECTED)
+    unpublished = and_(counts, published.c.last_published_at.is_(None))
+    # A review recorded without its time still happened: the row's last change stands in.
+    decided_at = func.coalesce(final.handoff_reviewed_at, final.updated_at)
     return (
         select(
-            MediaFinalSource.source_asset_id.label("asset_id"),
+            pairs.c.source_asset_id.label("asset_id"),
             func.count().filter(counts).label("finals"),
             func.count()
             .filter(counts, final.handoff_status == HandoffStatus.PENDING_REVIEW)
             .label("in_review"),
-            func.count()
-            .filter(counts, published.c.last_published_at.is_(None))
-            .label("unpublished"),
-            func.max(final.handoff_reviewed_at)
+            func.count().filter(unpublished).label("unpublished"),
+            func.count().filter(unpublished, decided_at > now - stale).label("unpublished_recent"),
+            func.max(decided_at)
             .filter(final.handoff_status == HandoffStatus.APPROVED)
             .label("last_approved_at"),
             func.max(published.c.last_published_at).filter(counts).label("last_published_at"),
         )
-        .join(final, final.id == MediaFinalSource.final_asset_id)
+        .join(final, final.id == pairs.c.final_asset_id)
         .outerjoin(published, published.c.media_asset_id == final.id)
-        .group_by(MediaFinalSource.source_asset_id)
+        .where(final.asset_kind == MediaAssetKind.FINAL)
+        .group_by(pairs.c.source_asset_id)
         .subquery("lineage")
     )
 
 
 def classified(
-    organization_id: uuid.UUID,
-    *,
-    now: datetime,
-    windows: Windows,
-    published: Subquery,
-    busy: Subquery,
+    organization_id: uuid.UUID, *, now: datetime, windows: Windows, facts: Facts
 ) -> Subquery:
     """Every present file under originals and sources with its class, the date it is due and
-    its state: `candidate` or one of `HELD`. `busy` has `media_asset_id`."""
-    lineage = _lineage(published)
+    its state: `candidate` or one of `HELD`."""
+    lineage = _lineage(facts, now, windows.unpublished_final_stale)
+    busy = _once(facts.busy, "busy")
+    open_projects = _once(facts.open_projects, "open_projects")
+    open_jobs = _once(facts.open_jobs, "open_jobs")
+    shot = (
+        select(facts.shot_at.c.media_asset_id, func.min(facts.shot_at.c.shot_at).label("shot_at"))
+        .group_by(facts.shot_at.c.media_asset_id)
+        .subquery("shot")
+    )
     is_source = MediaAsset.asset_kind == MediaAssetKind.SOURCE
     used = func.coalesce(lineage.c.finals, 0) > 0
+    unpublished = func.coalesce(lineage.c.unpublished, 0) > 0
 
     kind = case(
         (and_(is_source, used), "source_used"),
@@ -125,10 +162,17 @@ def classified(
         else_="original_unused",
     )
     # What the window counts from. NULL for a used file whose finals are not all through.
+    # A shoot date later than the day the file was indexed is a typing mistake: the earlier
+    # of the two would be wrong the other way, so the indexing day is kept.
+    shot_or_seen = case(
+        (shot.c.shot_at <= MediaAsset.first_seen_at, shot.c.shot_at),
+        else_=MediaAsset.first_seen_at,
+    )
     reference = case(
         (and_(is_source, used), lineage.c.last_approved_at),
         (used, lineage.c.last_published_at),
-        else_=MediaAsset.first_seen_at,
+        (is_source, MediaAsset.first_seen_at),
+        else_=shot_or_seen,
     )
     window = case(
         (and_(is_source, used), literal(windows.source_approved)),
@@ -137,20 +181,18 @@ def classified(
         else_=literal(windows.original_unused),
     )
     due = (reference + window).cast(DateTime(timezone=True))
-    in_review = func.coalesce(lineage.c.in_review, 0) > 0
-    busy_assets = select(busy.c.media_asset_id).distinct().subquery("busy_assets")
-    busy = busy_assets  # one row per asset, so the join never multiplies files
     state = case(
         (MediaAsset.deletion_requested_at.is_not(None), "removal_requested"),
         (MediaAsset.workspace_id.in_(client_workspace_ids()), "client_footage"),
         (busy.c.media_asset_id.is_not(None), "work_in_progress"),
-        (and_(used, in_review), "final_in_review"),
+        (and_(~is_source, open_projects.c.media_asset_id.is_not(None)), "project_open"),
+        (and_(~is_source, open_jobs.c.media_asset_id.is_not(None)), "job_open"),
+        (and_(used, func.coalesce(lineage.c.in_review, 0) > 0), "final_in_review"),
         (
-            and_(used, ~is_source, func.coalesce(lineage.c.unpublished, 0) > 0),
-            "final_not_published",
+            and_(used, ~is_source, unpublished, lineage.c.unpublished_recent == 0),
+            "final_never_published",
         ),
-        # A used file without a date (a final approved with no review time on record): keep
-        # it rather than guess.
+        (and_(used, ~is_source, unpublished), "final_not_published"),
         (or_(reference.is_(None), due > now), "not_due"),
         else_=CANDIDATE,
     )
@@ -171,6 +213,9 @@ def classified(
         .join(MediaRoot, MediaRoot.id == MediaFileVariant.media_root_id)
         .outerjoin(lineage, lineage.c.asset_id == MediaAsset.id)
         .outerjoin(busy, busy.c.media_asset_id == MediaAsset.id)
+        .outerjoin(open_projects, open_projects.c.media_asset_id == MediaAsset.id)
+        .outerjoin(open_jobs, open_jobs.c.media_asset_id == MediaAsset.id)
+        .outerjoin(shot, shot.c.media_asset_id == MediaAsset.id)
         .where(
             MediaAsset.organization_id == organization_id,
             MediaAsset.asset_kind.in_((MediaAssetKind.FOOTAGE, MediaAssetKind.SOURCE)),

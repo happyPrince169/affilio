@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from affilio.core.config import Settings
 from affilio.db.session import get_session_factory
 from affilio.modules.media import candidates
+from affilio.modules.production import service as production_service
 from affilio.modules.publishing import service as publishing_service
 from affilio.modules.retention.schemas import (
     Candidate,
@@ -46,9 +47,16 @@ def _rows(organization_id: uuid.UUID, settings: Settings, now: datetime) -> Subq
             original_unused=timedelta(days=days["original_unused"]),
             source_approved=timedelta(days=days["source_used"]),
             source_unused=timedelta(days=days["source_unused"]),
+            unpublished_final_stale=timedelta(days=settings.retention_unpublished_final_stale_days),
         ),
-        published=publishing_service.publication_facts(),
-        busy=studio_metrics.open_work(),
+        facts=candidates.Facts(
+            published=publishing_service.publication_facts(),
+            busy=studio_metrics.open_work(),
+            open_projects=studio_metrics.footage_of_open_projects(),
+            open_jobs=production_service.footage_of_open_jobs(),
+            made_from=production_service.footage_made_into_finals(),
+            shot_at=studio_metrics.shoot_dates(),
+        ),
     )
 
 

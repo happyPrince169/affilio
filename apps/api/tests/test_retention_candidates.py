@@ -14,14 +14,19 @@ from sqlalchemy.orm import Session
 from affilio.app import create_app
 from affilio.core.config import get_settings
 from affilio.core.enums import (
+    EditingStatus,
     HandoffStatus,
     LineageMethod,
     MediaAssetKind,
     MembershipRole,
+    ProductionMediaRole,
+    ProductionStatus,
     PublicationStatus,
     SourceClass,
     StudioIngestJobStatus,
     StudioMediaType,
+    StudioProductionMode,
+    StudioProjectStatus,
     StudioSourceType,
     WorkspaceType,
 )
@@ -29,9 +34,15 @@ from affilio.db.session import dispose_engine
 from affilio.modules.identity.models import Workspace
 from affilio.modules.media import candidates
 from affilio.modules.media.models import MediaAsset, MediaFileVariant, MediaFinalSource
+from affilio.modules.production.models import ProductionJob, ProductionJobMedia
 from affilio.modules.publishing.models import PublicationJob
 from affilio.modules.retention import service
-from affilio.modules.studio.models import StudioAsset, StudioIngestJob
+from affilio.modules.studio.models import (
+    StudioAsset,
+    StudioIngestJob,
+    StudioProject,
+    StudioShoot,
+)
 from tests.auth_helpers import sign_in
 from tests.media_helpers import build_settings
 from tests.publishing_helpers import (
@@ -50,6 +61,7 @@ WINDOWS = candidates.Windows(
     original_unused=timedelta(days=180),
     source_approved=timedelta(days=30),
     source_unused=timedelta(days=90),
+    unpublished_final_stale=timedelta(days=180),
 )
 
 
@@ -57,17 +69,15 @@ def days_ago(days: int) -> datetime:
     return NOW - timedelta(days=days)
 
 
-def _published(facts: dict[uuid.UUID, datetime]):
-    """What publishing would report. A row for an asset that does not exist matches nothing
-    and keeps VALUES non-empty."""
-    columns = (column("media_asset_id", Uuid), column("last_published_at", DateTime(True)))
-    rows = list(facts.items()) or [(uuid.uuid4(), NOW)]
-    return values(*columns, name="published").data(rows).alias("published")
+def _table(name: str, columns: tuple, rows: list[tuple]):
+    """What another module would report. A row of ids that exist nowhere matches nothing and
+    keeps VALUES non-empty."""
+    filler = tuple(NOW if isinstance(c.type, DateTime) else uuid.uuid4() for c in columns)
+    return values(*columns, name=name).data(rows or [filler]).alias(name)
 
 
-def _busy(ids: list[uuid.UUID]):
-    rows = [(i,) for i in ids] or [(uuid.uuid4(),)]
-    return values(column("media_asset_id", Uuid), name="busy").data(rows).alias("busy")
+def _assets(name: str, ids: list[uuid.UUID]):
+    return _table(name, (column("media_asset_id", Uuid),), [(i,) for i in ids])
 
 
 def classify(
@@ -76,14 +86,33 @@ def classify(
     *,
     published: dict[uuid.UUID, datetime] | None = None,
     busy: list[uuid.UUID] | None = None,
+    open_projects: list[uuid.UUID] | None = None,
+    open_jobs: list[uuid.UUID] | None = None,
+    made_from: list[tuple[uuid.UUID, uuid.UUID]] | None = None,
+    shot_at: dict[uuid.UUID, datetime] | None = None,
 ) -> dict[uuid.UUID, tuple[str, str]]:
-    rows = candidates.classified(
-        organization.id,
-        now=NOW,
-        windows=WINDOWS,
-        published=_published(published or {}),
-        busy=_busy(busy or []),
+    when = DateTime(timezone=True)
+    facts = candidates.Facts(
+        published=_table(
+            "published",
+            (column("media_asset_id", Uuid), column("last_published_at", when)),
+            list((published or {}).items()),
+        ),
+        busy=_assets("busy", busy or []),
+        open_projects=_assets("open_projects", open_projects or []),
+        open_jobs=_assets("open_jobs", open_jobs or []),
+        made_from=_table(
+            "made_from",
+            (column("source_asset_id", Uuid), column("final_asset_id", Uuid)),
+            made_from or [],
+        ),
+        shot_at=_table(
+            "shot_at",
+            (column("media_asset_id", Uuid), column("shot_at", when)),
+            list((shot_at or {}).items()),
+        ),
     )
+    rows = candidates.classified(organization.id, now=NOW, windows=WINDOWS, facts=facts)
     return {r.asset_id: (r.kind, r.state) for r in session.execute(select(rows))}
 
 
@@ -223,6 +252,98 @@ def test_open_work_client_footage_and_requested_removal_hold_a_file(
     assert result[client.id][1] == "client_footage"
     assert result[asked.id][1] == "removal_requested"
     assert len(result) == 3  # a file listed as busy twice is still one row
+
+
+def test_a_job_that_names_footage_and_final_is_lineage(
+    db_session, organization, media_dirs
+) -> None:
+    footage = make_footage(db_session, organization, media_dirs)
+    seen(db_session, footage, 400)
+    final = make_final(db_session, organization, media_dirs)
+    pair = [(footage.id, final.id)]
+
+    assert classify(db_session, organization)[footage.id] == ("original_unused", "candidate")
+    held = classify(db_session, organization, made_from=pair)
+    assert held[footage.id] == ("original_published", "final_not_published")
+    due = classify(
+        db_session, organization, made_from=pair + pair, published={final.id: days_ago(91)}
+    )
+    assert due[footage.id] == ("original_published", "candidate")
+
+
+def test_an_open_project_or_job_holds_footage_but_not_a_source(
+    db_session, organization, media_dirs
+) -> None:
+    in_project = make_footage(db_session, organization, media_dirs, "project.mp4")
+    in_job = make_footage(db_session, organization, media_dirs, "job.mp4")
+    source = make_footage(db_session, organization, media_dirs, "source.mp4")
+    as_source(db_session, organization, source)
+    for asset in (in_project, in_job, source):
+        seen(db_session, asset, 500)
+
+    result = classify(
+        db_session,
+        organization,
+        open_projects=[in_project.id, source.id],
+        open_jobs=[in_job.id, in_job.id, source.id],
+    )
+
+    assert result[in_project.id][1] == "project_open"
+    assert result[in_job.id][1] == "job_open"
+    assert result[source.id] == ("source_unused", "candidate")
+    assert len(result) == 3
+
+
+def test_unused_footage_counts_from_its_shoot_when_that_is_known(
+    db_session, organization, media_dirs
+) -> None:
+    indexed_late = make_footage(db_session, organization, media_dirs, "late.mp4")
+    seen(db_session, indexed_late, 10)  # shot long ago, copied to the NAS last week
+    mistyped = make_footage(db_session, organization, media_dirs, "typo.mp4")
+    seen(db_session, mistyped, 200)
+
+    result = classify(
+        db_session,
+        organization,
+        shot_at={indexed_late.id: days_ago(181), mistyped.id: NOW + timedelta(days=300)},
+    )
+
+    assert result[indexed_late.id] == ("original_unused", "candidate")
+    assert result[mistyped.id] == ("original_unused", "candidate")  # a later date is ignored
+    assert classify(db_session, organization)[indexed_late.id][1] == "not_due"
+
+
+def test_a_final_approved_long_ago_and_never_published_is_reported_apart(
+    db_session, organization, media_dirs
+) -> None:
+    footage = make_footage(db_session, organization, media_dirs)
+    final = make_final(db_session, organization, media_dirs)
+    link(db_session, organization, final, footage)
+
+    final.handoff_reviewed_at = days_ago(179)
+    db_session.commit()
+    assert classify(db_session, organization)[footage.id][1] == "final_not_published"
+
+    final.handoff_reviewed_at = days_ago(181)
+    db_session.commit()
+    assert classify(db_session, organization)[footage.id][1] == "final_never_published"
+
+
+def test_an_approval_without_its_time_still_starts_a_sources_window(
+    db_session, organization, media_dirs
+) -> None:
+    source = make_footage(db_session, organization, media_dirs)
+    as_source(db_session, organization, source)
+    final = make_final(db_session, organization, media_dirs)
+    link(db_session, organization, final, source)
+    db_session.execute(
+        update(MediaAsset)
+        .where(MediaAsset.id == final.id)
+        .values(handoff_reviewed_at=None, updated_at=days_ago(31))
+    )
+    db_session.commit()
+
+    assert classify(db_session, organization)[source.id] == ("source_used", "candidate")
 
 
 def test_the_report_totals_pages_and_filters(db_session, organization, media_dirs) -> None:
@@ -403,3 +524,70 @@ def test_a_real_publication_starts_the_window(
     db_session.commit()
     due = service.list_candidates(db_session, organization.id, settings, now=NOW)
     assert [(c.kind, c.reference_at) for c in due.items] == [("original_published", days_ago(100))]
+
+
+def test_real_jobs_projects_and_shoots_are_read(db_session, organization, media_dirs) -> None:
+    in_job = make_footage(db_session, organization, media_dirs, "job.mp4")
+    in_project = make_footage(db_session, organization, media_dirs, "project.mp4")
+    for asset in (in_job, in_project):
+        seen(db_session, asset, 10)
+    final = make_final(db_session, organization, media_dirs)
+    job = ProductionJob(organization_id=organization.id, job_number="PJ-T-1", title="t")
+    db_session.add(job)
+    db_session.flush()
+    db_session.add_all(
+        [
+            ProductionJobMedia(
+                job_id=job.id, media_asset_id=in_job.id, role=ProductionMediaRole.FOOTAGE
+            ),
+            ProductionJobMedia(
+                job_id=job.id, media_asset_id=final.id, role=ProductionMediaRole.FINAL
+            ),
+        ]
+    )
+    workspace = Workspace(
+        organization_id=organization.id, name="studio", type=WorkspaceType.INTERNAL
+    )
+    db_session.add(workspace)
+    db_session.flush()
+    scope = {"organization_id": organization.id, "workspace_id": workspace.id}
+    project = StudioProject(**scope, name="spring", production_mode=StudioProductionMode.MONTAGE)
+    db_session.add(project)
+    db_session.flush()
+    shoot = StudioShoot(
+        **scope, project_id=project.id, name="day 1", shoot_date=days_ago(300).date()
+    )
+    db_session.add(shoot)
+    db_session.flush()
+    db_session.add(
+        StudioAsset(
+            **scope,
+            media_asset_id=in_project.id,
+            project_id=project.id,
+            shoot_id=shoot.id,
+            source_type=StudioSourceType.REAL,
+            media_type=StudioMediaType.VIDEO,
+        )
+    )
+    db_session.commit()
+    settings = build_settings(media_dirs)
+
+    def held() -> dict[str, int]:
+        page = service.list_candidates(db_session, organization.id, settings, now=NOW)
+        return {h.reason: h.files for h in page.summary.held}
+
+    assert held() == {"project_open": 1, "job_open": 1}
+
+    job.editing_status = EditingStatus.DONE
+    project.status = StudioProjectStatus.COMPLETED
+    db_session.commit()
+    # The job's final is not published; the project's footage counts from its shoot date.
+    assert held() == {"final_not_published": 1}
+    due = service.list_candidates(db_session, organization.id, settings, now=NOW)
+    assert [(c.title, c.kind, c.reference_at.date()) for c in due.items] == [
+        ("project", "original_unused", days_ago(300).date())
+    ]
+
+    job.status = ProductionStatus.CANCELLED
+    db_session.commit()
+    assert held() == {"not_due": 1}  # a cancelled job says nothing about its footage

@@ -35,7 +35,7 @@ identity → accounts → media → products → procurement → production → 
 | `studio`     | raw footage library: projects, shoots, looks, ingest, takes, shots, rights; Reup sources, imports, projects, source categories and AI categorising; edit recipes, subtitle files and render commands (S1.0, ADR 0020); edits rendered by the Studio worker into finals awaiting review (S1.1) | identity, taxonomy, media, products, production | **F0, R0A-1–R0C ✓ (deployed 2026-12-03); R1D local; S1.0, S1.1 local** |
 | `content`    | platform-agnostic content items, variants, calendar states  | identity, accounts, media, products, production | M3 |
 | `publishing` | official platform clients, publish jobs, manual checklists  | identity, accounts, content       | M3        |
-| `retention`  | what is due to leave the NAS (L1, ADR 0025): a read-only report of candidates built from `media.candidates`, with what `studio` and `publishing` know passed in as subqueries; no table yet | identity, media, studio, publishing | L1 step 2 local |
+| `retention`  | what is due to leave the NAS (L1, ADR 0025): a read-only report of candidates built from `media.candidates`, with what `production`, `studio` and `publishing` know passed in as subqueries; no table yet | identity, media, production, studio, publishing | L1 step 2 local |
 | `analytics`  | performance imports, attribution, commission reporting      | identity, accounts, content, products | M4    |
 | `agents`     | Claude tool-based assistant, approvals, run audit trail     | everything before it              | M5        |
 

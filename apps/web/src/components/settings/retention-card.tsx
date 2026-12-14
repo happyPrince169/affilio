@@ -26,7 +26,7 @@ export const CLASS_COPY: Record<CandidateClass, { label: string; since: string }
   },
   original_unused: {
     label: "Originals no video on record was made from",
-    since: "after AFFILIO first indexed them",
+    since: "after the shoot, or after AFFILIO first indexed them",
   },
   source_used: { label: "Reup sources of approved videos", since: "after the last approval" },
   source_unused: {
@@ -39,8 +39,12 @@ export const HELD_COPY: Record<HeldReason, string> = {
   removal_requested: "Removal already asked for",
   client_footage: "Client footage: no rule yet",
   work_in_progress: "Studio is still working on them",
+  project_open: "Their Studio project is not completed",
+  job_open: "Their production job is not finished",
   final_in_review: "A video made from them awaits review",
   final_not_published: "A video made from them is not published yet",
+  final_never_published:
+    "A video made from them was approved long ago and never published: decide what becomes of it",
   not_due: "Not old enough yet",
 };
 
@@ -183,9 +187,10 @@ export function RetentionCard() {
             ) : null}
 
             <p className="text-xs text-muted-foreground">
-              AFFILIO knows a video was made from a file only when that was recorded: Studio renders
-              and Reup sources named at upload. Footage edited outside AFFILIO counts as used in
-              nothing, so check that class before acting on it.
+              AFFILIO knows a video was made from a file only when that was recorded: Studio
+              renders, Reup sources named at upload, and production jobs that list both their
+              footage and their finals. Footage edited outside AFFILIO and listed in no job counts
+              as used in nothing, so check that class before acting on it.
             </p>
 
             {report.total === 0 ? (

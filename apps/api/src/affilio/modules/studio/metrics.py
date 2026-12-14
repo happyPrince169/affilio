@@ -6,7 +6,7 @@ import shutil
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Float, Subquery, cast, func, select, union
+from sqlalchemy import DateTime, Float, Subquery, cast, func, select, union
 from sqlalchemy.orm import Session
 
 from affilio.core.config import Settings
@@ -16,6 +16,8 @@ from affilio.core.enums import (
     StudioEditStatus,
     StudioIngestJobStatus,
     StudioLocalizationState,
+    StudioProjectKind,
+    StudioProjectStatus,
 )
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
@@ -28,6 +30,8 @@ from affilio.modules.studio.models import (
     StudioIngestJob,
     StudioIngestRun,
     StudioLocalization,
+    StudioProject,
+    StudioShoot,
 )
 
 MEASURED = (
@@ -202,3 +206,32 @@ def open_work() -> Subquery:
         .join(StudioLocalization, StudioLocalization.source_asset_id == StudioAsset.id)
         .where(StudioLocalization.state.in_(active_localization)),
     ).subquery("studio_open_work")
+
+
+def footage_of_open_projects() -> Subquery:
+    """Footage (media_asset_id) of Studio projects that are planned or active. A Reup
+    project's sources are a working list and are not held by it."""
+    open_status = (StudioProjectStatus.PLANNED, StudioProjectStatus.ACTIVE)
+    return (
+        select(StudioAsset.media_asset_id.label("media_asset_id"))
+        .join(StudioProject, StudioProject.id == StudioAsset.project_id)
+        .where(
+            StudioProject.status.in_(open_status),
+            StudioProject.kind == StudioProjectKind.STUDIO,
+        )
+        .subquery("open_project_footage")
+    )
+
+
+def shoot_dates() -> Subquery:
+    """(media_asset_id, shot_at) for footage whose shoot has a date, as the start of that
+    day in UTC."""
+    return (
+        select(
+            StudioAsset.media_asset_id.label("media_asset_id"),
+            func.timezone("UTC", cast(StudioShoot.shoot_date, DateTime)).label("shot_at"),
+        )
+        .join(StudioShoot, StudioShoot.id == StudioAsset.shoot_id)
+        .where(StudioShoot.shoot_date.is_not(None))
+        .subquery("shoot_dates")
+    )

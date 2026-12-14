@@ -13,8 +13,11 @@ HeldReason = Literal[
     "removal_requested",
     "client_footage",
     "work_in_progress",
+    "project_open",
+    "job_open",
     "final_in_review",
     "final_not_published",
+    "final_never_published",
     "not_due",
 ]
 

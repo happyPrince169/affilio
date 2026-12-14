@@ -120,18 +120,35 @@ How a file is classified:
 | Class | Condition | Window counts from |
 |---|---|---|
 | `original_published` | footage with at least one final on record that is not rejected, all of them published | the last publication |
-| `original_unused` | footage with no such final | the day AFFILIO first indexed it |
-| `source_used` | Reup source with finals on record, none awaiting review | the last approval |
+| `original_unused` | footage with no such final | its shoot date when its Studio shoot has one (and it is not later than the indexing day), else the day AFFILIO first indexed it |
+| `source_used` | Reup source with finals on record, none awaiting review | the last approval (the final's last change when the review has no time) |
 | `source_unused` | Reup source with no such final | the day AFFILIO first indexed it |
 
-Kept back whatever its age: removal already asked for; client workspace; an ingest, edit or
-localization queued or running; a final made from it awaiting review; for footage, a final
-made from it not published yet.
+"On record" is `media_final_sources` (Studio renders, sources named at upload) and, since
+2026-12-13, a production job that lists both footage and finals and is not cancelled.
+
+Kept back whatever its age, for the first reason that applies:
+
+| Reason | When |
+|---|---|
+| `removal_requested` | its removal was already asked for |
+| `client_footage` | it belongs to a client workspace (ADR 0025 decision 6) |
+| `work_in_progress` | an ingest, edit or localization is queued or running |
+| `project_open` | footage of a Studio project that is planned or active |
+| `job_open` | footage of a production job neither cancelled nor done editing |
+| `final_in_review` | a final made from it awaits review |
+| `final_not_published` | footage: a final made from it is not published yet |
+| `final_never_published` | the same, and every such final was approved more than `RETENTION_UNPUBLISHED_FINAL_STALE_DAYS` (180) ago: still kept, shown apart so that someone decides |
+| `not_due` | inside its window |
 
 | Criterion (step 2) | Evidence |
 |---|---|
 | Each class becomes a candidate exactly at its window | `test_retention_candidates.py::test_unused_footage_is_due_after_its_window`, `::test_used_footage_waits_for_publication_then_for_its_window`, `::test_a_source_is_due_after_approval_and_an_unused_one_by_age` |
 | Never a final; never footage whose final is in review or unpublished; the last publication counts | `::test_used_footage_waits_for_publication_then_for_its_window`, `::test_one_unpublished_final_holds_the_footage`, `::test_a_rejected_final_does_not_count_and_one_in_review_holds` |
+| Footage of a project or job not finished is never a candidate; a source is not held by them | `::test_an_open_project_or_job_holds_footage_but_not_a_source`, `::test_real_jobs_projects_and_shoots_are_read` |
+| A job that names footage and final is lineage; a cancelled job is not | `::test_a_job_that_names_footage_and_final_is_lineage`, `::test_real_jobs_projects_and_shoots_are_read` |
+| The shoot date starts the window; a date after indexing is ignored | `::test_unused_footage_counts_from_its_shoot_when_that_is_known` |
+| An old approved, unpublished final is reported apart; an approval without time still counts | `::test_a_final_approved_long_ago_and_never_published_is_reported_apart`, `::test_an_approval_without_its_time_still_starts_a_sources_window` |
 | Open work, client footage and a requested removal hold a file | `::test_open_work_client_footage_and_requested_removal_hold_a_file`, `::test_studio_work_in_progress_holds_a_file_until_it_ends` |
 | Real publications are read | `::test_a_real_publication_starts_the_window` |
 | Totals, paging (at most 100), filter, windows from settings | `::test_the_report_totals_pages_and_filters`, `::test_the_windows_come_from_settings` |
@@ -139,14 +156,22 @@ made from it not published yet.
 | The report and export never open a file | `::test_nothing_is_opened_or_changed` (file made unreadable) |
 | The card shows due, kept back, the caveat, and no removing control | `retention-card.test.tsx` |
 
+Measured (2026-12-13, development machine, one PostgreSQL, median of five, synthetic rows:
+300,000 footage files, 20,000 finals each made from three clips): first page with totals
+1.8 s, page 200 of 100 rows 2.1 s, the whole export of 180,757 lines 1.9 s; the process peaked
+at 156 MB. Publications, jobs and Studio tables were empty in that run, so their joins cost
+nothing there; not measured on the NAS.
+
 Limits of step 2:
 
-- **"Used" means recorded.** Lineage exists for Studio renders and for Reup sources named at
-  upload. Camera footage edited outside AFFILIO has none, so it is classed as used in nothing
-  and proposed 180 days after indexing even if a published video was cut from it. The card
-  says so. How much footage this concerns on production was not measured.
-- "After the shoot" is the day AFFILIO indexed the file, not the camera's date.
-- A source approved long ago with no review time on record is kept back as not due.
+- **"Used" still means recorded.** Footage edited outside AFFILIO, uploaded without naming it
+  and listed in no production job, has no record: it is classed as used in nothing even if a
+  published video was cut from it. The card says so. How much footage this concerns on
+  production is what the card's first run there will show; it was not measured.
+- A Studio project left active holds all its footage. Projects must be completed for their
+  footage to be proposed; the card shows how many files wait for that.
+- Footage outside Studio has no shoot date: its window counts from the indexing day.
 - Proxies are not listed yet: they follow their original once it has left (step 3).
-- The query was not timed on a large library; R3.1's synthetic data would be the place.
-- A final approved and never published holds its footage for good; nothing reports that yet.
+- The report takes about two seconds at 300,000 files. Three passes over the same
+  classification (page, count, totals); one pass with window totals is the next step if that
+  is too slow.
