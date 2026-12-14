@@ -81,7 +81,12 @@ exec 9>"$LOCK_FILE"
 flock -n 9 || fail "another backup run holds $LOCK_FILE; not starting a second one"
 
 STEP="precheck"
-${DOCKER} ps --format '{{.Names}}' | grep -qx "$CONTAINER" || fail "container $CONTAINER is not running; no backup taken"
+# Never `producer | grep -q` here: grep leaves at the first match, the producer is killed by
+# the closed pipe, and `pipefail` turns a match into a failure once the output is long enough.
+# That is how a good dump was refused every night from 2026-12-12, when the archive's listing
+# outgrew the pipe. The output is captured first and grep reads it from a here-string.
+running="$(${DOCKER} ps --format '{{.Names}}')" || fail "could not list containers; no backup taken"
+grep -qx "$CONTAINER" <<<"$running" || fail "container $CONTAINER is not running; no backup taken"
 free_kb="$(df -Pk "$BACKUP_DIR" | awk 'NR==2{print $4}')"
 [[ "${free_kb:-0}" -gt 1048576 ]] || fail "less than 1 GiB free on $BACKUP_DIR; no backup taken"
 
@@ -94,12 +99,12 @@ bytes="$(stat -c %s "$TMP")"
 STEP="verify"
 # The archive must list cleanly and contain the schema version table.
 listing="$(${DOCKER} exec -i "$CONTAINER" pg_restore --list < "$TMP")" || fail "pg_restore --list rejected the dump; not kept"
-printf '%s\n' "$listing" | grep -q 'TABLE DATA public alembic_version' || fail "dump has no alembic_version table; not kept"
+grep -q 'TABLE DATA public alembic_version' <<<"$listing" || fail "dump has no alembic_version table; not kept"
 mv "$TMP" "$OUT"
 chmod 600 "$OUT"
 ( cd "$BACKUP_DIR" && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256" )
 chmod 600 "$OUT.sha256"
-log "kept $OUT ($bytes bytes, $(printf '%s\n' "$listing" | grep -c 'TABLE DATA') tables)"
+log "kept $OUT ($bytes bytes, $(grep -c 'TABLE DATA' <<<"$listing") tables)"
 
 if [[ "${RESTORE_TEST:-0}" == "1" || "$DOW" == "$RESTORE_TEST_DOW" ]]; then
   STEP="weekly-copy"

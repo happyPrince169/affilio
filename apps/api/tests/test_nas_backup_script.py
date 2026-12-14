@@ -39,6 +39,9 @@ case "$1" in
         else
           echo "1; 0 0 TABLE DATA public alembic_version affilio"
           echo "2; 0 0 TABLE DATA public products affilio"
+          if [[ -f "$ctl/long-listing" ]]; then
+            for n in $(seq 3 4000); do echo "$n; 0 0 TABLE DATA public table_$n affilio"; done
+          fi
         fi
         exit 0 ;;
       *pg_restore*)  # the restore test
@@ -288,3 +291,14 @@ def test_the_only_drop_database_targets_the_scratch_name(world: dict[str, Path])
     drops = [line for line in text.splitlines() if "DROP DATABASE" in line]
     assert drops and all("$SCRATCH_DB" in line for line in drops), drops
     assert "DROP DATABASE IF EXISTS $SCRATCH_DB" in text  # only after the script created it
+
+
+def test_a_long_listing_is_still_a_good_dump(world: dict[str, Path]) -> None:
+    """Seen on production from 2026-12-12: once the archive's listing outgrew a pipe, the
+    check `listing | grep -q` failed on its own match and every good dump was refused."""
+    (world["ctl"] / "long-listing").touch()
+    for attempt in range(5):  # the old failure was a race: it lost almost every time
+        code, out, _ = run(world, env={"BACKUP_STAMP": f"20260101-03000{attempt}"})
+        assert code == 0, out
+    assert status(world)["status"] == "ok"
+    assert "4000 tables" in out
