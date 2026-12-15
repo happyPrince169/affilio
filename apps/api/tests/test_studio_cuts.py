@@ -175,3 +175,29 @@ def test_a_trimmed_render_takes_the_same_stretch_of_the_voice() -> None:
     voice_at = whole.index("/voice.wav")
     assert whole[voice_at - 1] == "-i" and whole[voice_at - 2] != "22.000"
     assert "-ss" not in whole[whole.index("/source.mp4") + 1 : voice_at]  # as before C1
+
+
+def test_a_cut_across_a_blurred_moment_still_gives_recipes_the_renderer_takes() -> None:
+    """Production, 2026-12-15: a cut fell 40 ms into a place that was blurred, the part's
+    recipe had a blur of 40 ms, and confirming the cut was refused ("blur times are in
+    order, apart, and at least 0.1 s long")."""
+    rect = {"left_pct": 10, "top_pct": 70, "right_pct": 90, "bottom_pct": 80}
+    body = {**BODY, "blur_rects": [{**rect, "spans": [[0, 5_000], [30_000, 40_000]]}]}
+
+    # A cut 40 ms into the second blur leaves a sliver at the end of the part: it is
+    # blurred for the shortest time allowed, inside the part.
+    before = load_recipe(cuts.part_recipe(body, 20_000, 30_040))
+    assert before.blur_rects[0].spans == ((9_940, 10_040),)
+    first = load_recipe(cuts.part_recipe(body, 4_960, 30_040))
+    # 40 ms left of the first blur at the start, 40 ms of the second at the end.
+    assert first.blur_rects[0].spans == ((0, 100), (24_980, 25_080))
+    # A sliver right after another time becomes one with it instead of overlapping.
+    close = {**BODY, "blur_rects": [{**rect, "spans": [[1_000, 1_030], [1_050, 3_000]]}]}
+    joined = load_recipe(cuts.part_recipe(close, 0, 10_000))
+    assert joined.blur_rects[0].spans == ((1_000, 3_000),)
+    # A part shorter than the shortest blur cannot carry one: the place is left out of it.
+    tiny = cuts.part_recipe(body, 4_960, 5_020)
+    assert tiny["blur_rects"] == []
+    # Every part of a whole plan is a recipe, wherever the cuts fall.
+    for start in range(0, 50_000, 3_333):
+        load_recipe(cuts.part_recipe(body, start, start + 3_333))

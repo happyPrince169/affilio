@@ -220,7 +220,7 @@ function Plan(props: { planId: string; onClose: () => void; onAgain: () => void 
         }}
         draft={draft}
       />
-      <DialogFooter className="sticky -bottom-4 z-10 bg-muted">
+      <DialogFooter>
         {editable ? (
           <>
             <Button variant="ghost" disabled={busy} onClick={() => cancel.mutate()}>

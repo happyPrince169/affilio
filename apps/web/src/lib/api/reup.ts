@@ -286,9 +286,18 @@ export const localizationQueries = {
         if (attention_only) query.set("attention_only", "true");
         return apiFetch<StudioLocalization[]>(`${LOCALIZATIONS}?${query.toString()}`);
       },
-      // While something is moving the list keeps itself up to date.
+      // While something is moving the list keeps itself up to date: a version being made,
+      // or a cut being proposed or rendered (the version itself is "ready" then).
       refetchInterval: (query) =>
-        query.state.data?.some((row) => BUSY.has(row.state)) ? 4_000 : 30_000,
+        query.state.data?.some(
+          (row) =>
+            BUSY.has(row.state) || row.cut?.state === "asked" || row.cut?.state === "cutting",
+        )
+          ? 4_000
+          : 30_000,
+      // Coming back to the tab (a phone that slept) shows what is true now, not what was
+      // true when it was left: a proposal that arrived meanwhile read "Finding where to cut…".
+      refetchOnWindowFocus: true,
     }),
   one: (id: string) =>
     queryOptions({

@@ -192,6 +192,9 @@ def part_track(track: SubtitleTrack, start_ms: int, end_ms: int) -> SubtitleTrac
     return load_track({"language": track.language, "cues": cues})
 
 
+MIN_BLUR_MS = 100  # the shortest time a recipe blurs a place for (`recipes.BlurRect`)
+
+
 def part_recipe(body: dict[str, Any], start_ms: int, end_ms: int) -> dict[str, Any]:
     """The recipe of the whole version, for this part only: trimmed to it, and every blurred
     place shown at the part's own times. A place with times of its own that never shows in
@@ -203,11 +206,24 @@ def part_recipe(body: dict[str, Any], start_ms: int, end_ms: int) -> dict[str, A
         if not spans:
             rects.append(dict(rect))
             continue
-        inside = [
-            [max(a, start_ms) - start_ms, min(b, end_ms) - start_ms]
-            for a, b in spans
-            if min(b, end_ms) - max(a, start_ms) > 0
-        ]
+        inside: list[list[int]] = []
+        for a, b in spans:
+            first, last = max(a, start_ms) - start_ms, min(b, end_ms) - start_ms
+            if last - first <= 0:
+                continue
+            # A place that shows across a cut is left with a sliver on one side. A recipe takes
+            # no blur shorter than `MIN_BLUR_MS`: the sliver is blurred that long instead (a
+            # moment too much hides nothing that matters), and what then touches the time
+            # before it becomes one with it. Confirming a cut was refused for such a sliver
+            # (production, 2026-12-15).
+            if last - first < MIN_BLUR_MS:
+                last = min(first + MIN_BLUR_MS, end_ms - start_ms)
+                first = max(0, last - MIN_BLUR_MS)
+            if inside and first <= inside[-1][1]:
+                inside[-1][1] = max(inside[-1][1], last)
+            else:
+                inside.append([first, last])
+        inside = [span for span in inside if span[1] - span[0] >= MIN_BLUR_MS]
         if inside:
             rects.append({**rect, "spans": inside})
     if "blur_rects" in body:
