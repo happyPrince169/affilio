@@ -139,6 +139,11 @@ class Settings(BaseSettings):
     # this much after it when the lines before ran long. Past that, shorter words are asked for.
     studio_voice_max_early_ms: int = Field(default=800, ge=0, le=5_000)
     studio_voice_max_late_ms: int = Field(default=1_500, ge=0, le=10_000)
+    # Heavier measures, each used only where the lighter ones were not enough (owner,
+    # 2026-12-15): a line may begin this late, and then the lines that still do not fit may
+    # be spoken this fast. Equal to the ordinary limits, a measure is switched off.
+    studio_voice_wide_late_ms: int = Field(default=3_000, ge=0, le=20_000)
+    studio_voice_top_speed: float = Field(default=1.5, ge=1.0, le=2.0)
     # List price of the script model, micro-USD per token, to record what a script cost.
     studio_script_input_micro_usd_per_token: float = Field(default=2.0, ge=0)
     studio_script_output_micro_usd_per_token: float = Field(default=10.0, ge=0)

@@ -657,9 +657,22 @@ export interface StudioLocalizationCall {
   cost_micro_usd: number;
 }
 
+/** One line of a Vietnamese version, as a person is asked about it. */
+export interface StudioLocalizationLine {
+  number: number;
+  /** The Vietnamese line. */
+  text: string;
+  /** What was said in the video. */
+  source: string;
+  start_ms: number;
+  end_ms: number;
+}
+
 /** Something to tell a person about a version that may well have turned out fine. */
 export interface StudioLocalizationNotice {
-  code: "cost_approval" | "over_cost_limit" | "long_video";
+  code: "cost_approval" | "over_cost_limit" | "long_video" | "lines_approval";
+  /** lines_approval: the lines that cannot be spoken; a person agrees to leave them out. */
+  lines?: StudioLocalizationLine[] | null;
   cost_micro_usd?: number | null;
   /** cost_approval: what the whole video is expected to cost. */
   estimate_micro_usd?: number | null;

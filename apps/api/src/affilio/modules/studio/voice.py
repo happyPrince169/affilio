@@ -25,6 +25,12 @@ GAP_MS = 80  # silence aimed for before the next line; a line may use it, never 
 # may begin before its slot, and how late a line pushed by the ones before it may begin.
 MAX_EARLY_MS = 800
 MAX_LATE_MS = 1500
+# Owner, same day: the measures are taken one at a time, a heavier one only where the
+# lighter ones were not enough. After moving within the limits above: a line may begin
+# later still, and then the lines that still do not fit may be spoken faster.
+WIDE_LATE_MS = 3000
+TOP_SPEED = 1.5
+STEPS = ("in_place", "moved", "later", "faster")  # lightest first
 SAMPLE_RATE = 48_000
 MAX_LINES = 400  # clips one ffmpeg command mixes; more are mixed in parts (`MIX_PART`)
 MIX_PART = 100
@@ -57,10 +63,12 @@ def fit(
     max_early_ms: int = MAX_EARLY_MS,
     max_late_ms: int = MAX_LATE_MS,
     skip: frozenset[int] | set[int] = frozenset(),
+    faster: dict[int, float] | None = None,
 ) -> list[Placement]:
     """Decide speed and place for every line. `spoken_ms[i]` is how long line i's audio is.
     Lines whose numbers (from 1) are in `skip` are not spoken: they keep their slot and take
-    no room from the others."""
+    no room from the others. `faster` gives single lines (by number) a higher top speed
+    than `max_speed`."""
     if len(slots) != len(spoken_ms):
         raise ValueError("one duration per line")
     for index, (slot, spoken) in enumerate(zip(slots, spoken_ms, strict=True)):
@@ -77,7 +85,8 @@ def fit(
         own = slot.end_ms - slot.start_ms
         # Rounded up: rounded down, a line sped up to fill its slot came out 1 ms too long
         # and was taken for one that does not fit (production, 2026-12-10).
-        speed = 1.0 if spoken <= own else min(max_speed, math.ceil(spoken / own * 1000) / 1000)
+        top = (faster or {}).get(index + 1, max_speed)
+        speed = 1.0 if spoken <= own else min(top, math.ceil(spoken / own * 1000) / 1000)
         length = round(spoken / speed)
         # Until the next spoken line starts (or the video ends). The scripts are written for
         # `GAP_MS` less; a line a few hundredths of a second over is not worth losing a dub.
@@ -123,6 +132,45 @@ def fit(
         else:  # not spoken: its subtitle shows for as long as the source said it
             placed.append(Placement(slot.start_ms, 1.0, slot.end_ms - slot.start_ms, True, 0, 0))
     return placed
+
+
+def place(
+    slots: list[Slot],
+    spoken_ms: list[int],
+    total_ms: int,
+    *,
+    max_speed: float = MAX_SPEED,
+    max_early_ms: int = MAX_EARLY_MS,
+    max_late_ms: int = MAX_LATE_MS,
+    wide_late_ms: int = WIDE_LATE_MS,
+    top_speed: float = TOP_SPEED,
+    skip: frozenset[int] | set[int] = frozenset(),
+) -> tuple[list[Placement], str]:
+    """Place every line with the lightest measure that is enough, and say which it was
+    (one of `STEPS`). The measures, in order: each line in or around its own slot within
+    the ordinary limits; lines allowed to begin later (`wide_late_ms`); and then only the
+    lines that still do not fit spoken faster (`top_speed`), the others as they were.
+    What does not fit after all of them is reported by `overruns` as before."""
+    common = {"max_speed": max_speed, "max_early_ms": max_early_ms, "skip": skip}
+    placed = fit(slots, spoken_ms, total_ms, max_late_ms=max_late_ms, **common)
+    if not overruns(placed):
+        moved = any(item.shift_ms for item in placed)
+        return placed, "moved" if moved else "in_place"
+    late = max(max_late_ms, wide_late_ms)
+    if late > max_late_ms:
+        placed = fit(slots, spoken_ms, total_ms, max_late_ms=late, **common)
+        if not overruns(placed):
+            return placed, "later"
+    if top_speed > max_speed:
+        faster: dict[int, float] = {}
+        # Faster only for the lines that do not fit; raising one may show another.
+        for _ in range(len(slots)):
+            wanting = [n for n in overruns(placed) if n not in faster]
+            if not wanting:
+                break
+            faster.update({n: top_speed for n in wanting})
+            placed = fit(slots, spoken_ms, total_ms, max_late_ms=late, faster=faster, **common)
+    return placed, "faster" if top_speed > max_speed else "later"
 
 
 def overruns(placed: list[Placement]) -> list[int]:

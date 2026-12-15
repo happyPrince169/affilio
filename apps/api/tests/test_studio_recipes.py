@@ -905,3 +905,43 @@ def test_lines_take_the_silence_around_them_within_limits() -> None:
     edge = voice.fit(edge_slots, [1300, 500, 2000], total_ms=10_000)
     assert (edge[0].start_ms, edge[0].shift_ms) == (0, -100) and edge[1].start_ms == 1000
     assert edge[2].start_ms + edge[2].length_ms <= 10_000 and voice.overruns(edge) == []
+
+
+def test_a_heavier_measure_is_taken_only_where_the_lighter_ones_were_not_enough() -> None:
+    """Owner, 2026-12-15: one measure at a time. In place, then moved within the ordinary
+    limits, then allowed to begin later, then only the lines that still do not fit faster."""
+    slots = [voice.Slot(1000, 2000), voice.Slot(2100, 3000), voice.Slot(3100, 4000)]
+
+    def placed(first_ms: int, **limits):
+        return voice.place(slots, [first_ms, 900, 900], total_ms=20_000, **limits)
+
+    fits, step = placed(900)
+    assert step == "in_place" and all(p.shift_ms == 0 and p.speed == 1.0 for p in fits)
+
+    moved, step = placed(2600)  # 2 s at 1.3 times: begins early, the next begins 0.1 s late
+    assert step == "moved" and max(p.shift_ms for p in moved) <= voice.MAX_LATE_MS
+    assert max(p.speed for p in moved) <= voice.MAX_SPEED
+
+    # 4.42 s spoken is 3.4 s at 1.3 times: from 0.2 s to 3.6 s, the next line 1.5 s late and
+    # the one after 1.4 s: within the ordinary limit still.
+    edge, step = placed(4420)
+    assert step == "moved" and edge[1].shift_ms == 1500
+
+    later, step = placed(5200)  # 4 s at 1.3 times: the next line would be 2.1 s late
+    assert step == "later" and voice.MAX_LATE_MS < later[1].shift_ms <= voice.WIDE_LATE_MS
+    assert max(p.speed for p in later) <= voice.MAX_SPEED  # nobody speaks faster yet
+
+    # 7.15 s is 5.5 s at 1.3 times (the next line 3.6 s late: too late even so) and 4.77 s
+    # at 1.5 times: only that line is spoken faster.
+    faster, step = placed(7150)
+    assert step == "faster" and voice.overruns(faster) == []
+    assert faster[0].speed == voice.TOP_SPEED and faster[1].speed == faster[2].speed == 1.0
+    assert faster[1].shift_ms <= voice.WIDE_LATE_MS
+
+    # Beyond every measure it is reported, and the long line is the one named.
+    never, step = placed(12_000)
+    assert step == "faster" and voice.overruns(never) == [1]
+
+    # A measure set to the ordinary limit is switched off.
+    off, step = placed(5200, wide_late_ms=voice.MAX_LATE_MS, top_speed=voice.MAX_SPEED)
+    assert step == "later" and voice.overruns(off) == [1]

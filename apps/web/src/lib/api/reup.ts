@@ -216,6 +216,13 @@ export const localizationApi = {
       headers: HEADERS,
       body: JSON.stringify(how),
     }),
+  /** Agree that the lines the video asked about are left unspoken; it is then finished. */
+  approveUnspoken: (id: string) =>
+    apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/approve-unspoken`, {
+      method: "POST",
+      headers: HEADERS,
+      body: "{}",
+    }),
   /** `anyCost`: whatever it comes to, up to the server's stop, not the estimate. */
   approveCost: (id: string, anyCost = false) =>
     apiFetch<StudioLocalization>(`${LOCALIZATIONS}/${id}/approve-cost`, {

@@ -35,6 +35,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { API_V1_PREFIX } from "@/lib/api/client";
 import { absoluteApiUrl } from "@/lib/api/media";
 import { localizationApi, localizationQueries } from "@/lib/api/reup";
+import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const TONES = {
@@ -101,6 +102,14 @@ export function Localizations(props: { workspaceId: string }) {
     onSuccess: () => {
       toast.success("Queued. A new video will await review; the earlier one is kept.");
       setAgain(null);
+      void refresh();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+  const leaveOut = useMutation({
+    mutationFn: (id: string) => localizationApi.approveUnspoken(id),
+    onSuccess: () => {
+      toast.success("Agreed. The video is finished without those lines' voice.");
       void refresh();
     },
     onError: (error: Error) => toast.error(error.message),
@@ -174,6 +183,7 @@ export function Localizations(props: { workspaceId: string }) {
               onCut={() => setCutting(row)}
               busy={retry.isPending || cancel.isPending || rework.isPending || approve.isPending}
               onApprove={(anyCost) => approve.mutate({ id: row.id, anyCost })}
+              onLeaveOut={() => leaveOut.mutate(row.id)}
               onOpen={() => setOpen(row.id)}
               onRetry={() => retry.mutate(row.id)}
               onCancel={() => cancel.mutate(row.id)}
@@ -226,13 +236,16 @@ function Row(props: {
   onRework: () => void;
   onCut: () => void;
   onApprove: (anyCost: boolean) => void;
+  onLeaveOut: () => void;
   onRetry: () => void;
   onCancel: () => void;
 }) {
   const { row } = props;
   const state = LOCALIZATION_STATES[row.state];
   const moving = row.state === "waiting" || row.state === "processing";
-  const asking = row.state === "awaiting_approval"; // its cost needs a yes or a no
+  const asking = row.state === "awaiting_approval"; // it needs a yes or a no
+  // What it asks: lines that cannot be spoken, or (otherwise) its cost.
+  const lines = row.notices.find((n) => n.code === "lines_approval")?.lines ?? null;
   const [noPicture, setNoPicture] = useState(false); // its preview is not made yet
   return (
     <li className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 text-sm">
@@ -257,6 +270,22 @@ function Row(props: {
             {noticeText(notice)}
           </p>
         ))}
+        {lines ? (
+          <ul className="mt-1 space-y-1 text-xs">
+            {lines.map((line) => (
+              <li key={line.number} className="rounded-md bg-muted/60 px-2 py-1">
+                <span className="font-medium">Line {line.number}</span>
+                <span className="text-muted-foreground tabular-nums">
+                  {" "}
+                  · {((line.end_ms - line.start_ms) / 1000).toFixed(1)} s at{" "}
+                  {formatDuration(line.start_ms / 1000)}
+                </span>
+                <span className="block">{line.text}</span>
+                <span className="block text-muted-foreground">{line.source}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {costLine(row) ? (
           <p className="text-xs text-muted-foreground tabular-nums">
             {costLine(row)}
@@ -280,7 +309,12 @@ function Row(props: {
             Try again
           </Button>
         ) : null}
-        {props.canRework && asking ? (
+        {props.canEdit && asking && lines ? (
+          <Button size="sm" disabled={props.busy} onClick={props.onLeaveOut}>
+            Finish without {lines.length === 1 ? "this line's" : "these lines'"} voice
+          </Button>
+        ) : null}
+        {props.canRework && asking && !lines ? (
           <>
             <Button size="sm" disabled={props.busy} onClick={() => props.onApprove(false)}>
               Approve about {dollars(row.cost_estimate_micro_usd)}

@@ -56,7 +56,7 @@ export const LOCALIZATION_STATES: Record<StudioLocalizationState, { label: strin
 export const LOCALIZATION_BADGES: Record<StudioLocalizationState, string> = {
   waiting: "VI · waiting",
   processing: "VI · in progress",
-  awaiting_approval: "VI · approve cost",
+  awaiting_approval: "VI · needs a yes",
   ready: "VI · ready",
   needs_attention: "VI · check it",
   failed: "VI · failed",
@@ -122,7 +122,9 @@ export function localizationLine(row: StudioLocalization): string {
       : step;
   }
   if (row.state === "awaiting_approval")
-    return "Stopped before it costs more than one video should. It continues when someone approves.";
+    return row.notices.some((n) => n.code === "lines_approval")
+      ? "Stopped to ask about lines that cannot be spoken. It is finished when someone agrees."
+      : "Stopped before it costs more than one video should. It continues when someone approves.";
   if (row.state === "failed") return row.error ?? "It stopped with an error.";
   if (row.state === "cancelled") return "Cancelled. Nothing was made.";
   const why = row.reason ? REASONS[row.reason] : undefined;
@@ -145,6 +147,10 @@ export function noticeText(notice: StudioLocalizationNotice): string {
       ? ` ${dollars(notice.cost_micro_usd)} is spent so far.`
       : " Nothing is spent yet.";
     return `Expected to cost about ${dollars(notice.estimate_micro_usd)}, more than the ${dollars(notice.limit_micro_usd)} one video is meant to cost.${spent} It is an estimate.`;
+  }
+  if (notice.code === "lines_approval") {
+    const count = notice.lines?.length ?? 0;
+    return `${count} line${count === 1 ? "" : "s"} cannot be spoken in the time ${count === 1 ? "it has" : "they have"}, whatever was tried. Every other line keeps its voice.`;
   }
   if (notice.code === "over_cost_limit") {
     return `Cost ${dollars(notice.cost_micro_usd)}, more than the ${dollars(notice.limit_micro_usd)} one video is meant to cost. It was finished all the same.`;

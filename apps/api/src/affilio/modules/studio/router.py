@@ -1423,6 +1423,26 @@ def read_costs(session: DbSession, identity: RequireAdmin, settings: SettingsDep
     return costs.summary(session, identity.organization, settings)
 
 
+@router.post(
+    "/localizations/{localization_id}/approve-unspoken", response_model=s.LocalizationResponse
+)
+def approve_localization_unspoken(
+    localization_id: uuid.UUID, session: DbSession, identity: RequireEditor, settings: SettingsDep
+):
+    """Agree that the lines a video asked about are left unspoken, and queue it again."""
+    row = localize.get_row(session, actor_of(identity), localization_id)
+    asked = [line["number"] for line in localize.lines_question(row)]
+    try:
+        row = localize.approve_unspoken(session, row)
+    except localize.ApprovalRefused as exc:
+        raise service.StudioConflictError(str(exc), details={"code": exc.code}) from exc
+    _audit(
+        session, identity, "localization_unspoken_approved", "studio_localization", row, lines=asked
+    )
+    session.commit()
+    return localize.response(session, settings, row)
+
+
 @router.post("/localizations/{localization_id}/approve-cost", response_model=s.LocalizationResponse)
 def approve_localization_cost(
     localization_id: uuid.UUID,

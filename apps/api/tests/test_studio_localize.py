@@ -216,11 +216,32 @@ class Bench:
         )
 
 
+def agree(bench: Bench, row: StudioLocalization, numbers: list[int]) -> StudioLocalization:
+    """The video stopped to ask about lines `numbers`; a person agrees to leave them unspoken
+    and it is run again to the end."""
+    asked = bench.step()
+    assert asked.id == row.id and asked.state == StudioLocalizationState.AWAITING_APPROVAL
+    assert [line["number"] for line in localize.lines_question(asked)] == numbers
+    [notice] = [
+        n for n in localize.notices_of(asked, bench.settings) if n["code"] == "lines_approval"
+    ]
+    assert [line["number"] for line in notice["lines"]] == numbers
+    assert bench.count(StudioArtifactKind.VOICE_TRACK) == 0 and asked.edit is None
+    localize.approve_unspoken(bench.world.session, asked)
+    bench.world.session.commit()
+    return bench.step()
+
+
 def in_place(bench: Bench) -> None:
     """Lines may not leave their slots, as before 2026-12-15: a line that runs long then has
     to be said in fewer words, which is what the tests that call this are about."""
     bench.settings = bench.settings.model_copy(
-        update={"studio_voice_max_early_ms": 0, "studio_voice_max_late_ms": 0}
+        update={
+            "studio_voice_max_early_ms": 0,
+            "studio_voice_max_late_ms": 0,
+            "studio_voice_wide_late_ms": 0,
+            "studio_voice_top_speed": voice.MAX_SPEED,
+        }
     )
 
 
@@ -428,27 +449,48 @@ def test_a_long_line_is_sped_up_then_rewritten_then_given_up(bench: Bench) -> No
     assert load_recipe(done.edit.recipe.body).audio.voice.mode == "track"
 
 
-def test_lines_that_never_fit_fall_back_to_subtitles_on_the_original_sound(bench: Bench) -> None:
-    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
+def test_lines_that_never_fit_are_asked_about_and_never_cost_the_others_their_voice(
+    bench: Bench,
+) -> None:
+    """Owner, 2026-12-15: when every measure was tried, a person is asked before a line is
+    left out, and the video never loses its whole voice for it (it used to fall back to
+    subtitles on the original sound)."""
+    in_place(bench)
     bench.tts.ms_per_char = 3000  # every line takes far too long, however short it gets
     row = bench.ask()
-    done = bench.step()
-    assert (done.reason, done.stage) == ("voice_fallback", Stage.REQUESTED)
-    edit = done.edit
-    assert edit.recipe.schema_version == 4 and edit.voice_artifact_id is None
-    assert load_recipe(edit.recipe.body).audio.original == "keep"
-    assert len(edit.subtitle_track.body["cues"]) == 2 and edit.request_key == f"loc-{row.id}-subs"
-    assert any("could not be spoken in time" in n for n in done.notes)
-    assert bench.count(StudioArtifactKind.VOICE_TRACK) == 0
-    # It was not given up at once: three rounds of shorter words were asked for first.
-    assert done.stats["rewrite_rounds"] == localize.MAX_REWRITES == 3
+    asked = bench.step()
+    assert asked.state == StudioLocalizationState.AWAITING_APPROVAL and asked.reason is None
+    question = localize.lines_question(asked)
+    assert [line["number"] for line in question] == [1, 2]
+    assert question[0]["source"] and question[0]["text"] and question[0]["end_ms"] > 0
+    # It was not asked at once: three rounds of shorter words came first.
     assert [bool(r.shorten) for r in bench.llm.requests] == [False, True, True, True]
+    # The estimate is not what is being asked: approving a cost is refused here.
+    with pytest.raises(localize.ApprovalRefused):
+        localize.approve_cost(bench.world.session, bench.settings, asked, None)
+    bench.world.session.rollback()
+    localize.approve_unspoken(bench.world.session, bench.fresh(row.id))
+    bench.world.session.commit()
+    waiting = bench.fresh(row.id)
+    assert waiting.state == StudioLocalizationState.WAITING
+    assert waiting.options[localize.UNSPOKEN_OK] is True and not localize.lines_question(waiting)
+    spent = len(bench.llm.requests)
+    done = bench.step()
+    assert done.id == row.id and done.reason is None and done.stage == Stage.REQUESTED
+    assert len(bench.llm.requests) == spent  # nothing is written again
+    assert done.stats["unspoken"] == 2 and done.edit.request_key != f"loc-{row.id}-subs"
+    assert any("left unspoken, as agreed" in note for note in done.notes)
+    assert len(done.edit.subtitle_track.body["cues"]) == 2  # their subtitles stay
+    # A video that is not asking about any line has nothing to agree to.
+    with pytest.raises(localize.ApprovalRefused):
+        localize.approve_unspoken(bench.world.session, done)
 
 
 def test_a_line_no_words_can_fit_is_left_unspoken_and_the_voice_is_kept(bench: Bench) -> None:
-    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
     """Production, 2026-12-11: "什么", a fifth of a second long. The shortest Vietnamese the
-    voice can say takes half a second, and the whole video lost its voice for it."""
+    voice can say takes half a second, and the whole video lost its voice for it. Since
+    2026-12-15 a person is asked before it is left out."""
+    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
     bench.asr.transcript = Transcript(
         language="zh",
         phrases=(
@@ -467,7 +509,7 @@ def test_a_line_no_words_can_fit_is_left_unspoken_and_the_voice_is_kept(bench: B
 
     bench.tts = Floor()
     row = bench.ask()
-    done = bench.step()
+    done = agree(bench, row, [2])
     assert (done.reason, done.stage) == (None, Stage.REQUESTED), done.error
     edit = done.edit
     assert edit.request_key == f"loc-{row.id}-over" and edit.voice_artifact_id is not None
@@ -479,8 +521,6 @@ def test_a_line_no_words_can_fit_is_left_unspoken_and_the_voice_is_kept(bench: B
     # Its subtitle still shows, for as long as the source said it.
     cues = edit.subtitle_track.body["cues"]
     assert len(cues) == 3 and (cues[1]["start_ms"], cues[1]["end_ms"]) == (1600, 1900)
-    # More than a tenth of the lines (and more than one): the voice would have holes.
-    assert localize.MAX_UNSPOKEN_PCT == 10
 
 
 def test_the_original_is_set_under_the_voice_by_what_was_measured() -> None:
@@ -1177,6 +1217,7 @@ def test_a_long_video_is_scripted_and_mixed_in_parts(bench: Bench, monkeypatch) 
 
 
 def test_only_the_parts_with_long_lines_are_rewritten(bench: Bench, monkeypatch) -> None:
+    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
     monkeypatch.setattr(providers, "SCRIPT_PART", 2)
     phrases = tuple(Phrase(n * 1000, n * 1000 + 800, f"第{n}句") for n in range(4))
     bench.asr = FakeTranscriber(
@@ -1724,7 +1765,7 @@ def test_one_line_the_writer_will_not_shorten_does_not_cost_the_video_its_voice(
         5000,
     )
     row = bench.ask(seconds=5.0)
-    done = bench.step()
+    done = agree(bench, row, [2])  # only the stubborn line is asked about
     assert done.id == row.id and done.reason is None  # not "voice_fallback"
     assert load_recipe(done.edit.recipe.body).audio.voice.mode == "track"
     # The line that was shortened is spoken; the stubborn one is left to its subtitle.
@@ -1769,3 +1810,73 @@ def test_a_long_line_takes_the_silence_around_it_instead_of_fewer_words(bench: B
     cues = done.edit.subtitle_track.body["cues"]
     assert [c["start_ms"] for c in cues] == sorted(c["start_ms"] for c in cues)
     assert all(a["end_ms"] <= b["start_ms"] for a, b in pairwise(cues))
+
+
+def test_the_heavier_measures_are_said_to_the_reviewer(bench: Bench) -> None:
+    """A line too long even for the ordinary limits: the lines after it begin later, it is
+    spoken faster if that is still not enough, and the reviewer is told. No rewrite."""
+    bench.llm.lines = ["x" * 40 + " " + "y" * 59, "Ngắn", "Ngắn thôi"]  # 6 s spoken
+    bench.asr.transcript = Transcript(
+        "zh",
+        (Phrase(1000, 2000, "一"), Phrase(2100, 3000, "二"), Phrase(3100, 4000, "三")),
+        2800,
+        20_000,
+    )
+    row = bench.ask(seconds=20.0)
+    done = bench.step()
+    assert done.id == row.id and done.reason is None
+    assert done.stats["voice_step"] in ("later", "faster")
+    assert done.stats["shortened"] == 0 and done.stats["unspoken"] == 0
+    assert [r.shorten for r in bench.llm.requests] == [()]
+    assert voice.MAX_LATE_MS < done.stats["latest_ms"] <= voice.WIDE_LATE_MS
+    assert done.stats["fastest"] <= voice.TOP_SPEED
+    assert any("To keep every line spoken" in note for note in done.notes)
+
+
+def test_an_editor_agrees_through_the_api_to_leave_a_line_unspoken(
+    bench: Bench, monkeypatch, media_dirs
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from affilio.app import create_app
+    from affilio.core.config import get_settings
+    from affilio.core.enums import MembershipRole
+    from affilio.db.session import dispose_engine
+    from affilio.modules.identity.models import AuditEvent
+    from tests.auth_helpers import sign_in
+    from tests.engine_helpers import engine_env
+
+    in_place(bench)
+    bench.tts.ms_per_char = 3000  # no line can be spoken in its time
+    row = bench.ask()
+    assert bench.step().state == State.AWAITING_APPROVAL
+    world = bench.world
+    engine_env(monkeypatch, media_dirs, world.organization)
+    monkeypatch.setenv("MEDIA_SOURCES_PATH", str(world.sources))
+    monkeypatch.setenv("MEDIA_STUDIO_PATH", str(world.studio))
+    get_settings.cache_clear()
+    url = f"/api/v1/studio/localizations/{row.id}"
+    try:
+        with TestClient(create_app(), raise_server_exceptions=False) as api:
+            sign_in(api, world.session, world.organization, role=MembershipRole.VIEWER)
+            assert api.post(f"{url}/approve-unspoken").status_code == 403
+            sign_in(api, world.session, world.organization, role=MembershipRole.EDITOR)
+            shown = api.get(url).json()
+            [notice] = shown["notices"]
+            assert notice["code"] == "lines_approval"
+            assert [line["number"] for line in notice["lines"]] == [1, 2]
+            assert set(notice["lines"][0]) == {"number", "text", "source", "start_ms", "end_ms"}
+            agreed = api.post(f"{url}/approve-unspoken")
+            assert agreed.status_code == 200, agreed.text
+            assert agreed.json()["state"] == "waiting" and agreed.json()["notices"] == []
+            again = api.post(f"{url}/approve-unspoken")
+            assert again.status_code == 409
+            assert again.json()["error"]["details"]["code"] == "not_awaiting_lines"
+        world.session.expire_all()
+        event = world.session.scalars(
+            select(AuditEvent).where(AuditEvent.action == "studio.localization_unspoken_approved")
+        ).one()
+        assert event.data == {"lines": [1, 2]}
+    finally:
+        dispose_engine()
+        get_settings.cache_clear()

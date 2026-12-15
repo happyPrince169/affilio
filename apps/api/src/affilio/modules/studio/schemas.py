@@ -1290,10 +1290,20 @@ class LocalizationCostApproval(Body):
     any_cost: bool = False
 
 
+class LocalizationLine(BaseModel):
+    number: int
+    text: str  # the Vietnamese line
+    source: str  # what was said in the video
+    start_ms: int
+    end_ms: int
+
+
 class LocalizationNotice(BaseModel):
     """Something a person should be told about a version that may well have turned out fine."""
 
-    code: Literal["cost_approval", "over_cost_limit", "long_video"]
+    code: Literal["cost_approval", "over_cost_limit", "long_video", "lines_approval"]
+    # lines_approval: the lines that cannot be spoken, for a person to agree to leave out.
+    lines: list[LocalizationLine] | None = None
     cost_micro_usd: int | None = None
     estimate_micro_usd: int | None = None
     stop_micro_usd: int | None = None

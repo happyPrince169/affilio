@@ -91,7 +91,6 @@ ATTENTION = frozenset({"voice_fallback", "script_failed", "over_budget", "speech
 NOTHING_SAID = frozenset({"no_speech", "no_audio"})
 FRAMES = 3
 MAX_REWRITES = 3  # rounds of shorter words for lines that do not fit, then the fallback
-MAX_UNSPOKEN_PCT = 10  # of the lines (one at least) may stay unspoken before the fallback
 State, Stage = StudioLocalizationState, StudioLocalizationStage
 # How a Vietnamese version is made (owner, 2026-12-10; ADR 0023). `voiceover`: the Vietnamese
 # voice over the source's own sound made quieter; `dub`: the Vietnamese voice alone;
@@ -132,6 +131,19 @@ class CostApprovalNeeded(Exception):  # noqa: N818 - control flow
     def __init__(self, estimate_micro_usd: int) -> None:
         super().__init__(f"estimated {estimate_micro_usd} micro-USD")
         self.estimate_micro_usd = estimate_micro_usd
+
+
+UNSPOKEN_OK = "unspoken_ok"  # in a version's options: a person agreed to leave lines out
+LINES_QUESTION = "lines_question"  # in its stats: the lines that are being asked about
+
+
+class LinesDecisionNeeded(Exception):  # noqa: N818 - control flow
+    """Some lines cannot be spoken whatever is tried: a person decides before they are left
+    out. `lines` is what they are shown."""
+
+    def __init__(self, lines: list[dict[str, Any]]) -> None:
+        super().__init__(f"{len(lines)} line(s) do not fit")
+        self.lines = lines
 
 
 # ------------------------------------------------------------------------------ request
@@ -695,6 +707,9 @@ class Localizer:
                 except CostApprovalNeeded as ask:
                     session.rollback()
                     self._ask_approval(session, fence, ask.estimate_micro_usd)
+                except LinesDecisionNeeded as ask:
+                    session.rollback()
+                    self._ask_lines(session, fence, ask.lines)
                 except LocalizeError as exc:
                     session.rollback()
                     self._fail(session, fence, exc)
@@ -759,6 +774,7 @@ class Localizer:
             raise LocalizeError("source_unreadable", "The source has no duration", retry=False)
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         stats: dict[str, Any] = dict(row.stats or {})
+        stats.pop(LINES_QUESTION, None)  # asked again if it still has to be
         notes: list[str] = []
         portrait = (media.height or 0) > (media.width or 0)
         mode, speed = options_of(row)
@@ -955,8 +971,11 @@ class Localizer:
         give = {
             "max_early_ms": self.settings.studio_voice_max_early_ms,
             "max_late_ms": self.settings.studio_voice_max_late_ms,
+            "wide_late_ms": self.settings.studio_voice_wide_late_ms,
+            "top_speed": self.settings.studio_voice_top_speed,
         }
-        placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms, **give)
+        # The lightest measure that is enough: in place, moved, later, faster (`voice.place`).
+        placed, step = voice.place(slots, [wav_ms(c) for c in clips], total_ms, **give)
         long = voice.overruns(placed)
         rewritten: set[int] = set()
         rounds = 0
@@ -999,57 +1018,71 @@ class Localizer:
             rewritten.update(n for n in long if fresh[n - 1] != lines[n - 1])
             lines = fresh
             clips = [self._speak(session, row, fence, line, folder) for line in lines]
-            placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms, **give)
+            placed, step = voice.place(slots, [wav_ms(c) for c in clips], total_ms, **give)
             long = voice.overruns(placed)
         stats["shortened"] = len(rewritten)
         stats["rewrite_rounds"] = rounds
-        # A few lines no words can fit (an exclamation of a fifth of a second) do not cost the
-        # video its voice: they are left unspoken, their subtitles stay (seen on production,
-        # 2026-12-11). Too many, and the voice would have holes: the subtitle fallback.
+        # Lines no measure fits (owner, 2026-12-15): a person is asked before any line loses
+        # its voice, and the other lines never lose theirs because of these. Once they said
+        # yes, the lines are left unspoken and keep their subtitles.
         unspoken: set[int] = set()
-        if long and len(long) <= max(1, len(lines) * MAX_UNSPOKEN_PCT // 100):
+        if long:
+            if not (row.options or {}).get(UNSPOKEN_OK):
+                raise LinesDecisionNeeded(
+                    [
+                        {
+                            "number": n,
+                            "text": lines[n - 1][:300],
+                            "source": phrases[n - 1].text[:300],
+                            "start_ms": slots[n - 1].start_ms,
+                            "end_ms": slots[n - 1].end_ms,
+                        }
+                        for n in sorted(long)
+                    ]
+                )
             unspoken, long = set(long), []
-            notes.append(
-                f"{len(unspoken)} line(s) left unspoken: no words fit their time "
-                f"(line {', '.join(str(n) for n in sorted(unspoken))}); their subtitles show"
+        while True:
+            if not unspoken:
+                break
+            # What is not spoken takes no room: the lines around it are placed again.
+            placed, step = voice.place(
+                slots, [wav_ms(c) for c in clips], total_ms, skip=unspoken, **give
             )
+            still = {n for n in voice.overruns(placed) if n not in unspoken}
+            if not still:
+                break
+            unspoken |= still  # agreed to by the same yes: these fit nowhere either
         stats["unspoken"] = len(unspoken)
         if unspoken:
-            # What is not spoken takes no room: the lines around it are placed again.
-            placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms, skip=unspoken, **give)
-            still = [n for n in voice.overruns(placed) if n not in unspoken]
-            if still:  # cannot happen when only the unspoken ones ran long; never guessed
-                long = still
+            notes.append(
+                f"{len(unspoken)} line(s) left unspoken, as agreed: no words fit their time "
+                f"(line {', '.join(str(n) for n in sorted(unspoken))}); their subtitles show"
+            )
         stats.update(
             lines=len(lines),
             sped_up=sum(item.speed > 1.0 for item in placed),
             fastest=max((item.speed for item in placed), default=1.0),
             borrowed=sum(item.borrowed_ms > 0 for item in placed),
+            voice_step=step,
+            faster=sum(item.speed > voice.MAX_SPEED for item in placed),
             moved=sum(item.shift_ms != 0 for item in placed),
             latest_ms=max((item.shift_ms for item in placed), default=0),
             earliest_ms=min((item.shift_ms for item in placed), default=0),
             voice=self.settings.studio_voice,
         )
+        if not long and step in ("later", "faster"):
+            # Said to the reviewer: worth a listen where the heavier measures were used.
+            said_faster = (
+                f", and {stats['faster']} line(s) are spoken up to "
+                f"{stats['fastest']:g} times faster"
+                if stats["faster"]
+                else ""
+            )
+            notes.append(
+                "To keep every line spoken, the voice begins up to "
+                f"{max(stats['latest_ms'], 0) / 1000:.1f} s after the picture{said_faster}"
+            )
         self._stage(session, row, fence, Stage.VOICED, stats)
-        if long:
-            # Even shorter words do not fit: the source keeps its sound and gets subtitles.
-            recipe = load_recipe({**base, "subtitles": style})
-            track = subtitle_track(
-                lines, [(s.start_ms, s.end_ms) for s in slots], recipe.subtitles, total_ms
-            )
-            note = f"{len(long)} line(s) could not be spoken in time; subtitles instead"
-            return self._request_edit(
-                session,
-                row,
-                fence,
-                recipe,
-                track,
-                None,
-                "subs",
-                "voice_fallback",
-                [*notes, note],
-                stats,
-            )
 
         # ---- mixed
         said = [n for n in range(1, len(lines) + 1) if n not in unspoken]
@@ -1644,6 +1677,19 @@ class Localizer:
             "studio.localize.awaiting_approval", id=str(row.id), estimate=int(estimate_micro_usd)
         )
 
+    def _ask_lines(self, session: Session, fence: _Fence, lines: list[dict[str, Any]]) -> None:
+        """Stop here and wait for a person: these lines cannot be spoken, and they say
+        whether the video is finished without them. What was made is kept. Not a failure."""
+        row = self._mine(session, fence)
+        if row is None:
+            return
+        row.state, row.next_attempt_at = State.AWAITING_APPROVAL, None
+        row.finished_at = None
+        row.error_code = row.error = None
+        row.stats = {**(row.stats or {}), LINES_QUESTION: lines}
+        session.commit()
+        log.info("studio.localize.awaiting_lines", id=str(row.id), lines=len(lines))
+
     def _fail(self, session: Session, fence: _Fence, exc: LocalizeError) -> None:
         row = self._mine(session, fence)
         if row is None:
@@ -1847,7 +1893,7 @@ def approve_cost(
     row = session.scalars(
         select(StudioLocalization).where(StudioLocalization.id == row.id).with_for_update()
     ).one()
-    if row.state != State.AWAITING_APPROVAL:
+    if row.state != State.AWAITING_APPROVAL or lines_question(row):
         raise ApprovalRefused("not_awaiting_approval", "This video is not waiting for approval")
     estimate = estimate_of(row)
     if estimate <= 0:
@@ -1869,6 +1915,33 @@ def approve_cost(
     return row
 
 
+def lines_question(row: StudioLocalization) -> list[dict[str, Any]]:
+    """The lines a person is being asked about, or none."""
+    if row.state != State.AWAITING_APPROVAL:
+        return []
+    asked = (row.stats or {}).get(LINES_QUESTION)
+    return list(asked) if isinstance(asked, list) else []
+
+
+def approve_unspoken(session: Session, row: StudioLocalization) -> StudioLocalization:
+    """A person agrees that the lines asked about are left unspoken (their subtitles stay)
+    and the video is finished with every other line spoken. It goes back into the queue;
+    what was already made is used again."""
+    row = session.scalars(
+        select(StudioLocalization).where(StudioLocalization.id == row.id).with_for_update()
+    ).one()
+    if not lines_question(row):
+        raise ApprovalRefused("not_awaiting_lines", "This video is not asking about any line")
+    now = db_now(session)
+    row.options = {**(row.options or {}), UNSPOKEN_OK: True}
+    row.stats = {k: v for k, v in (row.stats or {}).items() if k != LINES_QUESTION}
+    row.state, row.attempt = State.WAITING, 0
+    row.queued_at = row.next_attempt_at = now
+    row.cancel_requested = False
+    session.flush()
+    return row
+
+
 def _cut_summary(
     session: Session, settings: Settings, row: StudioLocalization
 ) -> dict[str, Any] | None:
@@ -1883,7 +1956,10 @@ def notices_of(row: StudioLocalization, settings: Settings) -> list[dict[str, An
     it is also said of versions made before this existed."""
     out: list[dict[str, Any]] = []
     limit = settings.studio_localization_max_cost_micro_usd
-    if row.state == State.AWAITING_APPROVAL:
+    asked = lines_question(row)
+    if asked:
+        out.append({"code": "lines_approval", "lines": asked})
+    elif row.state == State.AWAITING_APPROVAL:
         out.append(
             {
                 "code": "cost_approval",

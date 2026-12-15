@@ -164,6 +164,44 @@ describe("Vietnamese versions", () => {
     await waitFor(() => expect(sent()).toEqual([{ any_cost: false }, { any_cost: true }]));
   });
 
+  it("asks before a line loses its voice, and shows the line", async () => {
+    const asking = row({
+      id: "l8",
+      source_title: "Pets",
+      state: "awaiting_approval",
+      stage: "scripted",
+      final_asset_id: null,
+      notices: [
+        {
+          code: "lines_approval",
+          lines: [
+            { number: 17, text: "Cái gì cơ", source: "什么", start_ms: 61_000, end_ms: 61_200 },
+          ],
+        },
+      ],
+    });
+    show([asking]);
+
+    expect(
+      await screen.findByText(
+        "1 line cannot be spoken in the time it has, whatever was tried. Every other line keeps its voice.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Line 17")).toBeInTheDocument();
+    expect(screen.getByText("Cái gì cơ")).toBeInTheDocument();
+    expect(screen.getByText("什么")).toBeInTheDocument();
+    // This is not a question of cost: no cost buttons, and it can still be stopped.
+    expect(screen.queryByRole("button", { name: /Approve about/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Finish without this line's voice" }));
+    await waitFor(() =>
+      expect(
+        apiFetch.mock.calls.some(([url]) => String(url).endsWith("/l8/approve-unspoken")),
+      ).toBe(true),
+    );
+  });
+
   it("offers approval only to those who may approve", async () => {
     role.edit = false;
     show([

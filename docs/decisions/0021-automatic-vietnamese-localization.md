@@ -90,3 +90,25 @@ move? It can take the space before and the space after."
   shortened; it is no longer refused whole.
 - Both limits are the worker's settings (the placing is done on the Studio PC). Set to 0,
   every line stays in its slot as before.
+
+### Same day: the measures are taken one at a time, and a person is asked before a line is left out
+
+The owner: "each measure in turn; a heavier one only when the lighter ones were not enough",
+and "when every measure was tried and it still does not fit, ask the person before that line
+is dropped; never drop all the other lines".
+
+- The order, lightest first (`voice.place`, the step used is in the version's stats as
+  `voice_step`): in its slot at up to 1.3 times; moved into the silence around it within
+  the ordinary limits; allowed to begin later (`STUDIO_VOICE_WIDE_LATE_MS`, 3000); then only
+  the lines that still do not fit are spoken faster (`STUDIO_VOICE_TOP_SPEED`, 1.5), the
+  others as they were. After those, fewer words are asked of the writer, as before.
+- A line that fits after none of that is **not left out by itself any more**. The version
+  stops (`awaiting_approval`, notice `lines_approval`) and shows the lines: number, the
+  Vietnamese, what was said, where. A person agrees (`POST …/approve-unspoken`, editor) and
+  the version is finished with every other line spoken and these left to their subtitles;
+  or stops it. What was made before the question is used again, nothing is paid twice.
+- The fallback "subtitles only on the original sound" is gone: a video no longer loses its
+  whole voice because of some lines. `voice_fallback` remains a reason on older versions.
+- Not built yet: slowing the picture where speech is dense (the owner's third measure). The
+  render applies one speed to picture and voice alike today, so it needs the voice track on
+  the output's timeline; it is its own piece of work.
