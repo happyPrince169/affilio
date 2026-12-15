@@ -1920,3 +1920,16 @@ def test_the_coarser_pass_gets_a_request_of_its_own_when_word_times_do_not_fit()
         providers_local.recognise(never, [0.0], {}, out_of_memory=FullError, free=free)
     assert failed.value.code == "gpu_out_of_memory" and failed.value.retry
     assert len(freed) == 3  # freed after each failure
+
+
+def test_the_gpu_is_given_back_between_videos(bench: Bench) -> None:
+    """Production, 2026-12-15: an idle worker sat on 15 of 16 GB and the next long video ran
+    out of memory. After every video, done or failed, the providers are asked to let go."""
+    freed: list[str] = []
+    bench.asr.free = lambda: freed.append("asr")
+    bench.ask()
+    assert bench.step().reason is None and freed == ["asr"]
+    bench.asr.error = ProviderError("asr_down", "no GPU", retry=True)
+    bench.ask(seconds=6.0)
+    bench.step()
+    assert freed == ["asr", "asr"]  # after a failure too

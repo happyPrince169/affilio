@@ -72,6 +72,18 @@ def phrases_from_words(words: list[tuple[int, int, str]]) -> list[Phrase]:
     return phrases
 
 
+def free_gpu() -> None:
+    """Give back the GPU memory this process reserved and no longer uses. The loaded models
+    keep theirs."""
+    import gc
+
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def recognise(asr, samples, bound: dict, *, out_of_memory: type[BaseException], free) -> dict:
     """One window of speech through the recogniser. With word timestamps first; when those do
     not fit in the GPU's memory, the same window with a time for each sentence, which takes a
@@ -98,6 +110,8 @@ def recognise(asr, samples, bound: dict, *, out_of_memory: type[BaseException], 
 
 class WhisperTranscriber:
     name = "whisper-local"
+
+    free = staticmethod(free_gpu)
 
     def __init__(self, settings: Settings) -> None:
         self.model = settings.studio_whisper_model

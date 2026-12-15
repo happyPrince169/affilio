@@ -743,6 +743,14 @@ class Localizer:
                     session.rollback()
                 return
             shutil.rmtree(folder, ignore_errors=True)  # everything worth keeping is an artifact
+            # Between videos the GPU is given back what the last one left reserved: an idle
+            # worker held 15 of 16 GB and the next long video had nowhere to go (production,
+            # 2026-12-15). The models stay loaded; only the unused cache goes.
+            for provider in (self.providers.transcriber, self.providers.speaker):
+                release = getattr(provider, "free", None)
+                if callable(release):
+                    with contextlib.suppress(Exception):
+                        release()
 
     # ------------------------------------------------------------------ pipeline
     def _execute(self, session: Session, fence: _Fence, folder: Path) -> None:
