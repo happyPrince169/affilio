@@ -1,7 +1,7 @@
 "use client";
 
 import type { HandoffBulkResult, MediaAssetSummary } from "@affilio/shared-types";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCheck, LoaderCircle, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -19,8 +19,10 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { mediaQueries, reviewHandoffBulk } from "@/lib/api/media";
+import { reupApi, reupQueries } from "@/lib/api/reup";
 
 export const MAX_BULK_REVIEW = 200;
+const NO_PAGE = "none";
 
 /** Ids of the finals on this page still waiting for review. */
 export function pendingOnPage(assets: MediaAssetSummary[]): string[] {
@@ -70,6 +72,17 @@ export function BulkReviewBar({
     onError: (error) => toast.error("Could not review", { description: error.message }),
   });
 
+  // R1E: the Page the chosen videos will be posted on, once.
+  const pages = useQuery(reupQueries.pages());
+  const send = useMutation({
+    mutationFn: (page: string | null) => reupApi.targetVideos([...selected], page),
+    onSuccess: (result) => {
+      toast.success(`${result.changed} video${result.changed === 1 ? "" : "s"} changed`);
+      void queryClient.invalidateQueries({ queryKey: reupQueries.all() });
+    },
+    onError: (error) => toast.error("Could not set the Page", { description: error.message }),
+  });
+
   const open = (next: Decision) => {
     setNote(next === "approved" ? "Approved in bulk" : "");
     setDecision(next);
@@ -91,6 +104,28 @@ export function BulkReviewBar({
           <Button size="sm" variant="ghost" onClick={() => onSelect(new Set())}>
             Clear
           </Button>
+        ) : null}
+        {(pages.data?.pages ?? []).length ? (
+          <label className="flex items-center gap-2 text-sm">
+            Post on
+            <select
+              className="h-8 rounded-md border bg-background px-2 text-sm outline-none focus-visible:ring-2 disabled:opacity-60"
+              aria-label={`Post ${count} selected on`}
+              value=""
+              disabled={count === 0 || send.isPending}
+              onChange={(e) =>
+                e.target.value && send.mutate(e.target.value === NO_PAGE ? null : e.target.value)
+              }
+            >
+              <option value="">Choose a Page</option>
+              {(pages.data?.pages ?? []).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+              <option value={NO_PAGE}>No Page of its own</option>
+            </select>
+          </label>
         ) : null}
         <div className="ml-auto flex flex-wrap gap-2">
           <Button size="sm" onClick={() => open("approved")} disabled={count === 0}>

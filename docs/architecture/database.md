@@ -816,3 +816,6 @@ ai_job_choices  job gains 'page_choice'
   its place in a series is read from its edit's cut plan (`studio.targets.plans_for`).
 - "Once per platform" needs no column: it is a query over `publication_jobs`.
 
+- Migration `0045_video_target`: `media_assets` + `target_account_id -> social_accounts
+  (SET NULL)`, `target_set_at`: the Page a person chose on the finished video itself, which
+  comes before its source's.

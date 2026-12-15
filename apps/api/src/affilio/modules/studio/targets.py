@@ -26,6 +26,7 @@ from affilio.core.enums import (
     CategoryAiState,
     CategoryOrigin,
     ChannelMatchPolicy,
+    MediaAssetKind,
     MediaAssetStatus,
     Platform,
     SocialAccountStatus,
@@ -413,14 +414,12 @@ def is_reup_final(session: Session, final_asset_id: uuid.UUID) -> bool:
     )
 
 
-def plans_for(
+def _source_targets(
     session: Session, organization_id: uuid.UUID, final_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, FinalPlan]:
-    """For each of `final_ids` that was made from a Reup source: the Page it is for and its
-    place in a series. A final not in the answer is not a Reup video."""
-    if not final_ids:
-        return {}
-    targets: dict[uuid.UUID, set[uuid.UUID | None]] = {}
+) -> dict[uuid.UUID, uuid.UUID | None]:
+    """For finals made from Reup sources: the Page their sources were sent to. A final made
+    from several sources follows their Page only when they agree on one."""
+    found: dict[uuid.UUID, set[uuid.UUID | None]] = {}
     for final_id, target in session.execute(
         select(MediaFinalSource.final_asset_id, StudioAsset.target_account_id)
         .join(StudioAsset, StudioAsset.media_asset_id == MediaFinalSource.source_asset_id)
@@ -430,20 +429,133 @@ def plans_for(
             StudioAsset.source_platform.is_not(None),
         )
     ):
-        targets.setdefault(final_id, set()).add(target)
-    if not targets:
-        return {}
-    # A final made from several sources follows their Page only when they agree on one.
-    target_of = {
-        final_id: next(iter(named)) if len(named := found - {None}) == 1 else None
-        for final_id, found in targets.items()
+        found.setdefault(final_id, set()).add(target)
+    return {
+        final_id: next(iter(named)) if len(named := targets - {None}) == 1 else None
+        for final_id, targets in found.items()
     }
+
+
+def _own_targets(
+    session: Session, organization_id: uuid.UUID, final_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """The Page a person chose on the video itself."""
+    return dict(
+        session.execute(
+            select(MediaAsset.id, MediaAsset.target_account_id).where(
+                MediaAsset.organization_id == organization_id,
+                MediaAsset.id.in_(final_ids),
+                MediaAsset.target_account_id.is_not(None),
+            )
+        ).all()
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ShownTarget:
+    account_id: uuid.UUID
+    name: str
+    origin: str  # video: chosen on the video itself | source: its Reup source's Page
+
+
+def shown_targets(
+    session: Session, organization_id: uuid.UUID, final_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, ShownTarget]:
+    """The Page each of these videos is for, for the video list. A video with none is absent."""
+    if not final_ids:
+        return {}
+    own = _own_targets(session, organization_id, final_ids)
+    inherited = _source_targets(session, organization_id, final_ids)
+    wanted = {*own.values(), *(t for t in inherited.values() if t is not None)}
+    if not wanted:
+        return {}
+    names = dict(
+        session.execute(
+            select(SocialAccount.id, SocialAccount.display_name).where(
+                SocialAccount.organization_id == organization_id, SocialAccount.id.in_(wanted)
+            )
+        ).all()
+    )
+    out: dict[uuid.UUID, ShownTarget] = {}
+    for final_id in final_ids:
+        account_id = own.get(final_id) or inherited.get(final_id)
+        if account_id is not None and account_id in names:
+            origin = "video" if final_id in own else "source"
+            out[final_id] = ShownTarget(account_id, names[account_id], origin)
+    return out
+
+
+def set_videos(
+    session: Session,
+    organization_id: uuid.UUID,
+    ids: list[uuid.UUID],
+    account_id: uuid.UUID | None,
+    *,
+    identity,
+) -> int:
+    """Send the chosen finished videos to a Page; with None they go back to following their
+    source (or to no Page). All or nothing: one unknown video and nothing changes."""
+    page = page_for(session, organization_id, account_id) if account_id else None
+    wanted = sorted(set(ids), key=str)
+    rows = list(
+        session.scalars(
+            select(MediaAsset)
+            .where(
+                MediaAsset.organization_id == organization_id,
+                MediaAsset.id.in_(wanted),
+                MediaAsset.asset_kind == MediaAssetKind.FINAL,
+            )
+            .with_for_update()
+        )
+    )
+    if len(rows) != len(wanted):
+        raise StudioError(
+            "Only finished videos can be sent to a Page", details={"code": "not_a_final"}
+        )
+    now = datetime.now(UTC)
+    changed = 0
+    for row in rows:
+        before = row.target_account_id
+        row.target_account_id = page.id if page else None
+        row.target_set_at = now if page else None
+        if before != row.target_account_id:
+            changed += 1
+            record_audit(
+                session,
+                organization_id=organization_id,
+                identity=identity,
+                action="media.target_set",
+                entity_type="media_asset",
+                entity_id=row.id,
+                data={
+                    "before": str(before) if before else None,
+                    "after": str(page.id) if page else None,
+                },
+            )
+    return changed
+
+
+def plans_for(
+    session: Session, organization_id: uuid.UUID, final_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, FinalPlan]:
+    """For each of `final_ids` that has a Page or was made from a Reup source: the Page it is
+    for and its place in a series. The Page chosen on the video itself comes before its
+    source's. A final not in the answer has no Page and is in no series."""
+    if not final_ids:
+        return {}
+    own = _own_targets(session, organization_id, final_ids)
+    target_of: dict[uuid.UUID, uuid.UUID | None] = {
+        **_source_targets(session, organization_id, final_ids),
+        **own,
+    }
+    if not target_of:
+        return {}
     place: dict[uuid.UUID, tuple[uuid.UUID, int]] = {}
     plan_ids: set[uuid.UUID] = set()
     for final_id, key in session.execute(
         select(StudioEdit.final_asset_id, StudioEdit.request_key).where(
             StudioEdit.organization_id == organization_id,
-            StudioEdit.final_asset_id.in_(list(targets)),
+            StudioEdit.final_asset_id.in_(list(target_of)),
             StudioEdit.request_key.like("cut-%"),
         )
     ):

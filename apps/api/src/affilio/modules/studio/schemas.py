@@ -701,6 +701,18 @@ class TargetResult(BaseModel):
     changed: int
 
 
+class VideoTarget(BaseModel):
+    """The Page a finished video is for, and where that was said."""
+
+    media_asset_id: uuid.UUID
+    target: PageChoice
+    origin: Literal["video", "source"]
+
+
+class VideoTargets(BaseModel):
+    items: list[VideoTarget]
+
+
 class CategoryOptions(BaseModel):
     """The product categories a source can be filed under, and whether AI can choose."""
 

@@ -921,6 +921,42 @@ def target_sources_by_ai(
     return s.TargetResult(changed=asked)
 
 
+@router.get(
+    "/videos/targets",
+    response_model=s.VideoTargets,
+    summary="The Page each of these finished videos is for",
+)
+def read_video_targets(
+    session: DbSession,
+    actor: CurrentActor,
+    ids: Annotated[list[uuid.UUID], Query(min_length=1, max_length=200)],
+):
+    shown = targets.shown_targets(session, actor.organization_id, ids)
+    return s.VideoTargets(
+        items=[
+            s.VideoTarget(
+                media_asset_id=final_id,
+                target=s.PageChoice(id=found.account_id, name=found.name),
+                origin=found.origin,
+            )
+            for final_id, found in shown.items()
+        ]
+    )
+
+
+@router.post(
+    "/videos/target",
+    response_model=s.TargetResult,
+    summary="Send finished videos to a Page (or back to their source's)",
+)
+def target_videos(body: s.BulkTarget, session: DbSession, identity: RequireEditor):
+    changed = targets.set_videos(
+        session, identity.organization.id, body.ids, body.account_id, identity=identity
+    )
+    session.commit()
+    return s.TargetResult(changed=changed)
+
+
 @router.get("/reup/sources/{studio_asset_id}", response_model=s.SourceResponse)
 def read_source(
     studio_asset_id: uuid.UUID, session: DbSession, actor: CurrentActor, settings: SettingsDep

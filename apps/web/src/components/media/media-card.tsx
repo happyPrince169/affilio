@@ -1,4 +1,4 @@
-import type { MediaAssetSummary } from "@affilio/shared-types";
+import type { MediaAssetSummary, VideoTarget } from "@affilio/shared-types";
 import { Check, Copy, Layers, UploadCloud } from "lucide-react";
 import Link from "next/link";
 
@@ -21,6 +21,8 @@ interface MediaCardProps {
   selectable?: boolean;
   selected?: boolean;
   onToggle?: () => void;
+  /** R1E: the Page this video will be posted on, when one is chosen. */
+  target?: VideoTarget;
 }
 
 export function MediaCard({
@@ -28,6 +30,7 @@ export function MediaCard({
   selectable = false,
   selected = false,
   onToggle,
+  target,
 }: MediaCardProps) {
   const picking = selectable && canSelectForReview(asset);
   return (
@@ -87,6 +90,19 @@ export function MediaCard({
         </p>
         {asset.asset_kind === "final" ? (
           <CategoryBadgeList categories={asset.categories} max={2} />
+        ) : null}
+        {target ? (
+          <Badge
+            variant="secondary"
+            className="max-w-full truncate text-[11px]"
+            title={
+              target.origin === "source"
+                ? "From the video it was made from"
+                : "Chosen on this video"
+            }
+          >
+            → {target.target.name}
+          </Badge>
         ) : null}
         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
           <span className="font-mono">{formatResolution(asset.width, asset.height)}</span>

@@ -173,6 +173,15 @@ class MediaAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         server_default=text("'footage'"),
     )
     # Human review gate for finals; NULL for footage.
+    # R1E (ADR 0030): the Page this video is for, when a person said so on the video itself.
+    # A final made from a Reup source without one follows its source's Page.
+    target_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("social_accounts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    target_set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     handoff_status: Mapped[HandoffStatus | None] = mapped_column(
         str_enum(HandoffStatus, "handoff_status"), nullable=True
     )

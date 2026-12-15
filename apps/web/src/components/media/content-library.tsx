@@ -29,6 +29,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { mediaQueries } from "@/lib/api/media";
+import { reupQueries } from "@/lib/api/reup";
 import { formatBytes, formatDuration } from "@/lib/format";
 
 const PAGE_SIZE = 24;
@@ -115,6 +116,12 @@ export function ContentLibrary() {
 
   const assets = useQuery({ ...mediaQueries.assets(filters), placeholderData: keepPreviousData });
   const { can } = useAuth();
+  // R1E: the Page each finished video on this page is for.
+  const targets = useQuery(
+    reupQueries.videoTargets(
+      (assets.data?.items ?? []).filter((a) => a.asset_kind === "final").map((a) => a.id),
+    ),
+  );
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const toggle = (id: string) =>
@@ -239,7 +246,7 @@ export function ContentLibrary() {
       {can("approve") && !selecting ? (
         <div>
           <Button variant="outline" size="sm" onClick={() => setSelecting(true)}>
-            <ListChecks /> Select videos to approve
+            <ListChecks /> Select videos
           </Button>
         </div>
       ) : null}
@@ -286,6 +293,7 @@ export function ContentLibrary() {
           <MediaGrid
             assets={assets.data.items}
             selection={selecting ? { selected, onToggle: toggle } : undefined}
+            targets={targets.data}
           />
           <div className="mt-4">
             <MediaPagination

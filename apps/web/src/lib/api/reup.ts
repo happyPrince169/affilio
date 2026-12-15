@@ -10,6 +10,7 @@ import type {
   UsageContext,
   ReupCategoryOptions,
   ReupPageOptions,
+  VideoTarget,
   ReupImport,
   ReupImportCreate,
   ReupImportState,
@@ -69,6 +70,13 @@ export const reupApi = {
   /** R1E: send sources to a Page; `null` sends them to none. */
   target: (ids: string[], account_id: string | null) =>
     send<{ changed: number }>("POST", "/sources/target", { ids, account_id }),
+  /** R1E: send finished videos to a Page; `null` gives them back to their source's. */
+  targetVideos: (ids: string[], account_id: string | null) =>
+    apiFetch<{ changed: number }>(`${API_V1_PREFIX}/studio/videos/target`, {
+      method: "POST",
+      headers: HEADERS,
+      body: JSON.stringify({ ids, account_id }),
+    }),
   /** R1E: ask AI to choose a Page for those that have none. */
   targetByAi: (ids: string[]) => send<{ changed: number }>("POST", "/sources/target/ai", { ids }),
   classifyAll: async (workspaceId: string, source_class: SourceClass) => {
@@ -162,6 +170,20 @@ export const reupQueries = {
       queryKey: key("categories"),
       queryFn: () => apiFetch<ReupCategoryOptions>(`${BASE}/categories`),
       staleTime: 60_000,
+    }),
+  /** The Page of each of these finished videos; a video without one is absent. */
+  videoTargets: (ids: string[]) =>
+    queryOptions({
+      queryKey: key("video-targets", ids),
+      queryFn: async () => {
+        const query = new URLSearchParams(ids.map((id) => ["ids", id]));
+        const found = await apiFetch<{ items: VideoTarget[] }>(
+          `${API_V1_PREFIX}/studio/videos/targets?${query.toString()}`,
+        );
+        return new Map(found.items.map((item) => [item.media_asset_id, item]));
+      },
+      enabled: ids.length > 0,
+      staleTime: 30_000,
     }),
   pages: () =>
     queryOptions({

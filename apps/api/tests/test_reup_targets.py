@@ -362,3 +362,40 @@ def test_a_part_a_person_dropped_is_skipped_and_the_series_goes_on(
     _reup(monkeypatch, _series(parts, dropped={1}))
     _plan(api)
     assert [j.media_asset_id for j in _jobs(db_session)] == [parts[0].id, parts[2].id]
+
+
+# ------------------------------------------------------------------ from the video list
+
+
+def test_a_finished_video_is_sent_to_a_page_from_the_video_list(
+    api, db_session, organization, media_dirs
+) -> None:
+    pages = _pages(api, autopilot=(ALPHA, GAMMA))
+    gamma = pages[GAMMA]["id"]
+    videos = [_video(db_session, organization, media_dirs, None, api) for _ in range(3)]
+    ids = [str(v.id) for v in videos]
+
+    assert api.get("/api/v1/studio/videos/targets", params={"ids": ids}).json() == {"items": []}
+    sent = api.post("/api/v1/studio/videos/target", json={"ids": ids[:2], "account_id": gamma})
+    assert sent.status_code == 200 and sent.json() == {"changed": 2}
+    shown = api.get("/api/v1/studio/videos/targets", params={"ids": ids}).json()["items"]
+    assert {(s["media_asset_id"], s["target"]["id"], s["origin"]) for s in shown} == {
+        (ids[0], gamma, "video"),
+        (ids[1], gamma, "video"),
+    }
+
+    # The planner obeys it: the two go to that Page, the third wherever the rules say.
+    _plan(api)
+    where = {str(j.media_asset_id): str(j.social_account_id) for j in _jobs(db_session)}
+    assert where[ids[0]] == gamma and where[ids[1]] == gamma
+
+    # Footage and unknown ids are refused, and nothing changes.
+    bad = api.post(
+        "/api/v1/studio/videos/target",
+        json={"ids": [ids[2], str(uuid.uuid4())], "account_id": gamma},
+    )
+    assert bad.status_code == 422 and bad.json()["error"]["details"]["code"] == "not_a_final"
+    cleared = api.post("/api/v1/studio/videos/target", json={"ids": ids[:1], "account_id": None})
+    assert cleared.json() == {"changed": 1}
+    left = api.get("/api/v1/studio/videos/targets", params={"ids": ids}).json()["items"]
+    assert [s["media_asset_id"] for s in left] == [ids[1]]

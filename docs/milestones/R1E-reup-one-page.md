@@ -148,3 +148,17 @@ the library's Page filter, "Post selected on" and "Let AI choose the Page"; the 
 - A series that has started and cannot go on holds its Page: other videos are told "no
   Page capacity"; the waiting parts say which part they wait for.
 - R1's rules "one Page a day" and "never twice on a Page" are now implied by "once".
+
+## From the video list too (owner, 2026-12-15; migration 0045)
+
+"In the general video list it must be possible to attach it too." A finished video can be
+sent to a Page from Videos: "Select videos", then "Post on". The Page shows on each card.
+
+- The choice is kept on the video itself (`media_assets.target_account_id`), so a video the
+  shop filmed can have a Page too.
+- A Page chosen on a raw Reup video is inherited by its Vietnamese version and by every
+  part cut from it (owner, same day). A Page chosen on the finished video itself comes
+  before the inherited one; "No Page of its own" gives the video back to its source's.
+- `GET /studio/videos/targets?ids=…` and `POST /studio/videos/target` (editor). They live in
+  `studio` because the answer needs the lineage; `media` comes before `studio` and cannot
+  read it.

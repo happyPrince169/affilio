@@ -389,6 +389,14 @@ export interface ReupPageOptions {
   ai_available: boolean;
 }
 
+/** The Page a finished video is for (R1E), and where that was said: on the video itself
+ * or on the Reup source it was made from. */
+export interface VideoTarget {
+  media_asset_id: string;
+  target: ReupPage;
+  origin: "video" | "source";
+}
+
 export interface ReupSource {
   /** Where its Vietnamese version stands (S1.2); null or absent when none was asked for. */
   localization_state?: StudioLocalizationState | null;
