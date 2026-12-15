@@ -1323,7 +1323,9 @@ def test_a_window_of_speech_comes_back_as_no_more_than_could_be_said() -> None:
     assert providers_local.MIN_SPEECH_MS == 1500
     body = Path(providers_local.__file__).read_text()
     assert "if speech_ms < MIN_SPEECH_MS:" in body
-    assert body.count("torch.cuda.empty_cache()") >= 3  # also after a failure
+    # The card is freed after every window, and after a failure (the two `free()` in
+    # `recognise`, tested with a recogniser that runs out of memory).
+    assert body.count("torch.cuda.empty_cache") >= 2 and body.count("free()") >= 2
 
 
 def test_recognised_phrases_are_made_safe_to_build_on() -> None:
@@ -1880,3 +1882,41 @@ def test_an_editor_agrees_through_the_api_to_leave_a_line_unspoken(
     finally:
         dispose_engine()
         get_settings.cache_clear()
+
+
+def test_the_coarser_pass_gets_a_request_of_its_own_when_word_times_do_not_fit() -> None:
+    """Production, 2026-12-15: a ten-minute video ran out of GPU memory on word timestamps,
+    the fallback asked again with the dictionary the recogniser had already emptied, and the
+    video failed three times with "needs a raw key"."""
+    from affilio.modules.studio import providers_local
+
+    class FullError(Exception):
+        pass
+
+    freed: list[int] = []
+    asked: list[object] = []
+
+    def free() -> None:
+        freed.append(1)
+
+    def recogniser(clip, *, return_timestamps, generate_kwargs):
+        samples = clip.pop("raw")  # as the real one does: it takes the audio out
+        clip.pop("sampling_rate")
+        asked.append(return_timestamps)
+        if return_timestamps == "word":
+            raise FullError("CUDA out of memory")
+        return {"chunks": [{"timestamp": (0.0, 1.0), "text": "好"}], "samples": len(samples)}
+
+    out = providers_local.recognise(
+        recogniser, [0.0] * 16, {"task": "transcribe"}, out_of_memory=FullError, free=free
+    )
+    assert asked == ["word", True] and out["samples"] == 16 and len(freed) == 1
+
+    def never(clip, *, return_timestamps, generate_kwargs):
+        clip.pop("raw")
+        raise FullError("CUDA out of memory")
+
+    with pytest.raises(ProviderError) as failed:
+        providers_local.recognise(never, [0.0], {}, out_of_memory=FullError, free=free)
+    assert failed.value.code == "gpu_out_of_memory" and failed.value.retry
+    assert len(freed) == 3  # freed after each failure

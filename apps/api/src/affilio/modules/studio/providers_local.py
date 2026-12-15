@@ -72,6 +72,30 @@ def phrases_from_words(words: list[tuple[int, int, str]]) -> list[Phrase]:
     return phrases
 
 
+def recognise(asr, samples, bound: dict, *, out_of_memory: type[BaseException], free) -> dict:
+    """One window of speech through the recogniser. With word timestamps first; when those do
+    not fit in the GPU's memory, the same window with a time for each sentence, which takes a
+    fraction of it: coarser phrases beat no video.
+
+    Each attempt gets a request of its own. The recogniser takes "raw" out of the dictionary
+    it is given, so asking again with the same one failed as "needs a raw key" and a video
+    that only needed the coarser pass was lost (production, 2026-12-15)."""
+
+    def ask(timestamps):
+        clip = {"raw": samples, "sampling_rate": SAMPLE_RATE}
+        return asr(clip, return_timestamps=timestamps, generate_kwargs=bound)
+
+    try:
+        return ask("word")
+    except out_of_memory:
+        free()
+        try:
+            return ask(True)
+        except out_of_memory as exc:
+            free()  # an idle worker does not sit on the whole card
+            raise ProviderError("gpu_out_of_memory", str(exc)[:200], retry=True) from exc
+
+
 class WhisperTranscriber:
     name = "whisper-local"
 
@@ -133,19 +157,14 @@ class WhisperTranscriber:
                 windows.append([span["start"], span["end"]])
         words: list[tuple[int, int, str]] = []
         for start, end in windows:  # one at a time: word timestamps need the memory
-            clip = {"raw": samples[start:end], "sampling_rate": SAMPLE_RATE}
             bound = {"task": "transcribe", "max_new_tokens": token_cap((end - start) / SAMPLE_RATE)}
-            try:
-                out = self._asr(clip, return_timestamps="word", generate_kwargs=bound)
-            except torch.OutOfMemoryError:
-                # Word timestamps did not fit: the same window with a time for each sentence,
-                # which takes a fraction of the memory. Coarser phrases beat no video.
-                torch.cuda.empty_cache()
-                try:
-                    out = self._asr(clip, return_timestamps=True, generate_kwargs=bound)
-                except torch.OutOfMemoryError as exc:
-                    torch.cuda.empty_cache()  # an idle worker does not sit on the whole card
-                    raise ProviderError("gpu_out_of_memory", str(exc)[:200], retry=True) from exc
+            out = recognise(
+                self._asr,
+                samples[start:end],
+                bound,
+                out_of_memory=torch.OutOfMemoryError,
+                free=torch.cuda.empty_cache,
+            )
             offset = start * 1000 / SAMPLE_RATE
             for chunk in out.get("chunks", []):
                 begin, finish = chunk.get("timestamp") or (None, None)
