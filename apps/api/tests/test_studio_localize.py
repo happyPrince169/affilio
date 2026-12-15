@@ -1933,3 +1933,27 @@ def test_the_gpu_is_given_back_between_videos(bench: Bench) -> None:
     bench.ask(seconds=6.0)
     bench.step()
     assert freed == ["asr", "asr"]  # after a failure too
+
+
+def test_no_window_of_speech_is_longer_than_the_recogniser_hears_at_once() -> None:
+    """Production, 2026-12-15: ten minutes of talk over music was one stretch of speech with
+    no pause; given whole to the recogniser it took the entire GPU, twice."""
+    from affilio.modules.studio import providers_local
+
+    rate = providers_local.SAMPLE_RATE
+    limit = providers_local.WINDOW_SECONDS * rate
+    # Stretches close together share a window, as before.
+    assert providers_local.windows_of([(0, 5 * rate), (6 * rate, 20 * rate)]) == [(0, 20 * rate)]
+    # Too far apart for one window: two.
+    near = providers_local.windows_of([(0, 20 * rate), (25 * rate, 40 * rate)])
+    assert near == [(0, 20 * rate), (25 * rate, 40 * rate)]
+    # One stretch of ten minutes: cut into pieces, every sample kept, none over the limit.
+    long = providers_local.windows_of([(3 * rate, 603 * rate)])
+    assert len(long) == 22 and long[0][0] == 3 * rate and long[-1][1] == 603 * rate
+    assert all(b - a <= limit for a, b in long)
+    assert all(a[1] == b[0] for a, b in pairwise(long))
+    # After a long stretch the next short one starts a window of its own or joins the last
+    # piece, and still nothing is over the limit.
+    mixed = providers_local.windows_of([(0, 70 * rate), (71 * rate, 75 * rate)])
+    assert all(b - a <= limit for a, b in mixed) and mixed[-1][1] == 75 * rate
+    assert providers_local.windows_of([]) == [] and providers_local.windows_of([(5, 5)]) == []

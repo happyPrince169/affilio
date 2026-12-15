@@ -72,6 +72,28 @@ def phrases_from_words(words: list[tuple[int, int, str]]) -> list[Phrase]:
     return phrases
 
 
+def windows_of(
+    spans: list[tuple[int, int]], limit: int = WINDOW_SECONDS * SAMPLE_RATE
+) -> list[tuple[int, int]]:
+    """Stretches of speech (in samples) gathered into windows the recogniser hears at once,
+    none longer than `limit`. Stretches close together share a window. One stretch longer
+    than a window, as when people talk over music for minutes without a pause, is cut into
+    equal pieces: given whole, it took the entire GPU and the video failed (production,
+    2026-12-15). A cut may fall inside a word; that beats no transcript."""
+    windows: list[list[int]] = []
+    for start, end in spans:
+        if end <= start:
+            continue
+        if windows and end - windows[-1][0] <= limit:
+            windows[-1][1] = end
+            continue
+        pieces = -(-(end - start) // limit)  # how many windows this stretch needs
+        size = -(-(end - start) // pieces)
+        for index in range(pieces):
+            windows.append([start + index * size, min(end, start + (index + 1) * size)])
+    return [(a, b) for a, b in windows]
+
+
 def free_gpu() -> None:
     """Give back the GPU memory this process reserved and no longer uses. The loaded models
     keep theirs."""
@@ -163,12 +185,7 @@ class WhisperTranscriber:
         speech_ms = sum(b - a for a, b in speech)
         if speech_ms < MIN_SPEECH_MS:
             return Transcript(None, (), 0, duration_ms)
-        windows: list[list[int]] = []
-        for span in spans:
-            if windows and span["end"] - windows[-1][0] <= WINDOW_SECONDS * SAMPLE_RATE:
-                windows[-1][1] = span["end"]
-            else:
-                windows.append([span["start"], span["end"]])
+        windows = windows_of([(span["start"], span["end"]) for span in spans])
         words: list[tuple[int, int, str]] = []
         for start, end in windows:  # one at a time: word timestamps need the memory
             bound = {"task": "transcribe", "max_new_tokens": token_cap((end - start) / SAMPLE_RATE)}
