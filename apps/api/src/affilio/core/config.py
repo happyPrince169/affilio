@@ -134,6 +134,11 @@ class Settings(BaseSettings):
     studio_whisper_model: str = "openai/whisper-large-v3"
     studio_voice: str = "Hải Đăng"  # a preset voice of the speaker; never a cloned one
     studio_script_model: str = "claude-sonnet-5-5"
+    # How far a spoken Vietnamese line may leave its place in the source (owner,
+    # 2026-12-15): begin this much before it when nothing is said there, and begin at most
+    # this much after it when the lines before ran long. Past that, shorter words are asked for.
+    studio_voice_max_early_ms: int = Field(default=800, ge=0, le=5_000)
+    studio_voice_max_late_ms: int = Field(default=1_500, ge=0, le=10_000)
     # List price of the script model, micro-USD per token, to record what a script cost.
     studio_script_input_micro_usd_per_token: float = Field(default=2.0, ge=0)
     studio_script_output_micro_usd_per_token: float = Field(default=10.0, ge=0)

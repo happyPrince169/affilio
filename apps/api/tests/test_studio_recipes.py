@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import unicodedata
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -679,13 +680,31 @@ def test_lines_are_sped_up_within_the_bound_and_never_cut() -> None:
     # 1.5 s in 0.9 s: the bound, then the silence after it (5.9 s until the next line).
     assert (third.speed, third.length_ms, third.fits) == (1.3, 1154, True)
     assert third.borrowed_ms == 254
-    # 2 s in 0.5 s with one second left of the video: it does not fit and says so.
-    assert (last.speed, last.fits) == (1.3, False) and voice.overruns(placed) == [4]
+    # 2 s in 0.5 s with one second left of the video: it begins in the silence before its
+    # slot and ends with the video (owner, 2026-12-15: a line may take the space around it).
+    assert (last.speed, last.fits, last.shift_ms) == (1.3, True, -538)
+    assert last.start_ms + last.length_ms == 10_000 and voice.overruns(placed) == []
+    # Kept in its slot, it does not fit and says so.
+    pinned = voice.fit(
+        slots, [1000, 1800, 1500, 2000], total_ms=10_000, max_early_ms=0, max_late_ms=0
+    )
+    assert pinned[:3] == placed[:3] and not pinned[3].fits and voice.overruns(pinned) == [4]
     assert max(item.speed for item in placed) <= voice.MAX_SPEED == 1.3
     assert voice.fit(slots, [1000, 1800, 1500, 2000], total_ms=10_000) == placed
-    # A line may not run into the next one.
+    # A line that runs past the next one's start pushes it later; it never overlaps it.
     tight = voice.fit([voice.Slot(0, 1000), voice.Slot(1100, 2000)], [1500, 500], total_ms=3000)
-    assert not tight[0].fits and tight[1].fits
+    assert tight[0].fits and tight[1].fits
+    assert (tight[0].start_ms, tight[0].length_ms) == (0, 1154)
+    assert (tight[1].start_ms, tight[1].shift_ms) == (1154, 54)
+    # Kept in their slots, the first one does not fit.
+    still = voice.fit(
+        [voice.Slot(0, 1000), voice.Slot(1100, 2000)],
+        [1500, 500],
+        total_ms=3000,
+        max_early_ms=0,
+        max_late_ms=0,
+    )
+    assert not still[0].fits and still[1].fits
     # It may use the short silence before it: 25 ms over the gap is no reason to lose a dub.
     near = voice.fit([voice.Slot(0, 920), voice.Slot(1040, 2000)], [1280, 500], total_ms=3000)
     assert (near[0].speed, near[0].length_ms, near[0].fits) == (1.3, 985, True)
@@ -853,3 +872,36 @@ def test_a_real_voice_track_puts_each_line_where_it_belongs(settings, tmp_path: 
     assert (
         _loud(target, 0.6, 0.8) > -30 and _loud(target, 1.8, 1.0) < -60
     )  # the 200 Hz tone is gone
+
+
+def test_lines_take_the_silence_around_them_within_limits() -> None:
+    """A long line begins early when nothing is said before it, the lines after it begin
+    later and catch up at the next silence; past the limits the long line is to blame."""
+    slots = [
+        voice.Slot(1000, 2000),
+        voice.Slot(2100, 3000),
+        voice.Slot(3100, 4000),
+        voice.Slot(8000, 9000),
+    ]
+    # Line 1: 2.6 s spoken, 2 s at the top speed, in a 1 s slot with 1 s of silence before.
+    placed = voice.fit(slots, [2600, 900, 900, 900], total_ms=10_000)
+    first, second, third, last = placed
+    assert (first.start_ms, first.length_ms, first.shift_ms) == (200, 2000, -800)  # early
+    assert (second.start_ms, second.shift_ms) == (2200, 100)  # pushed 0.1 s
+    assert (third.start_ms, third.shift_ms) == (3100, 0)  # caught up
+    assert last.shift_ms == 0 and voice.overruns(placed) == []
+    assert all(a.start_ms + a.length_ms <= b.start_ms for a, b in pairwise(placed))
+    # The same lines always give the same places.
+    assert voice.fit(slots, [2600, 900, 900, 900], total_ms=10_000) == placed
+    # Too long for the limits: the long line is named, not the ones it pushed.
+    far = voice.fit(slots, [6000, 900, 900, 900], total_ms=10_000)
+    assert voice.overruns(far) == [1]
+    # A line that is not spoken takes no room and keeps its slot.
+    skipped = voice.fit(slots, [6000, 900, 900, 900], total_ms=10_000, skip={1})
+    assert voice.overruns(skipped) == [] and [p.shift_ms for p in skipped] == [0, 0, 0, 0]
+    assert (skipped[0].start_ms, skipped[0].length_ms) == (1000, 1000)
+    # Nothing begins before the video does or ends after it.
+    edge_slots = [voice.Slot(100, 600), voice.Slot(1000, 1900), voice.Slot(9000, 9900)]
+    edge = voice.fit(edge_slots, [1300, 500, 2000], total_ms=10_000)
+    assert (edge[0].start_ms, edge[0].shift_ms) == (0, -100) and edge[1].start_ms == 1000
+    assert edge[2].start_ms + edge[2].length_ms <= 10_000 and voice.overruns(edge) == []

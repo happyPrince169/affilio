@@ -952,7 +952,11 @@ class Localizer:
         # ---- voiced
         lines = [line.strip() for line in script.lines]
         clips = [self._speak(session, row, fence, line, folder) for line in lines]
-        placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms)
+        give = {
+            "max_early_ms": self.settings.studio_voice_max_early_ms,
+            "max_late_ms": self.settings.studio_voice_max_late_ms,
+        }
+        placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms, **give)
         long = voice.overruns(placed)
         rewritten: set[int] = set()
         rounds = 0
@@ -987,13 +991,15 @@ class Localizer:
             )
             if shorter is None:
                 break
-            rewritten.update(long)
-            lines = [
+            fresh = [
                 new.strip() if n in long else old
                 for n, (old, new) in enumerate(zip(lines, shorter.lines, strict=True), 1)
             ]
+            # A line the writer left as it was is not counted as shortened.
+            rewritten.update(n for n in long if fresh[n - 1] != lines[n - 1])
+            lines = fresh
             clips = [self._speak(session, row, fence, line, folder) for line in lines]
-            placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms)
+            placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms, **give)
             long = voice.overruns(placed)
         stats["shortened"] = len(rewritten)
         stats["rewrite_rounds"] = rounds
@@ -1008,11 +1014,20 @@ class Localizer:
                 f"(line {', '.join(str(n) for n in sorted(unspoken))}); their subtitles show"
             )
         stats["unspoken"] = len(unspoken)
+        if unspoken:
+            # What is not spoken takes no room: the lines around it are placed again.
+            placed = voice.fit(slots, [wav_ms(c) for c in clips], total_ms, skip=unspoken, **give)
+            still = [n for n in voice.overruns(placed) if n not in unspoken]
+            if still:  # cannot happen when only the unspoken ones ran long; never guessed
+                long = still
         stats.update(
             lines=len(lines),
             sped_up=sum(item.speed > 1.0 for item in placed),
             fastest=max((item.speed for item in placed), default=1.0),
             borrowed=sum(item.borrowed_ms > 0 for item in placed),
+            moved=sum(item.shift_ms != 0 for item in placed),
+            latest_ms=max((item.shift_ms for item in placed), default=0),
+            earliest_ms=min((item.shift_ms for item in placed), default=0),
             voice=self.settings.studio_voice,
         )
         self._stage(session, row, fence, Stage.VOICED, stats)
@@ -1254,6 +1269,14 @@ class Localizer:
                 self._put_json(session, row, StudioArtifactKind.SCRIPT, key, script.to_json())
                 return script
             log.warning("studio.localize.script_refused", attempt=attempt, problems=problems[:5])
+        # A rewrite that made most lines shorter and left a stubborn one as it was is still
+        # worth having: refusing it whole cost two videos their voice (production,
+        # 2026-12-15: five of six lines shortened, all six thrown away). The lines that did
+        # not get shorter keep their old words; the caller measures them again.
+        if ask.shorten and problems and all(p.NOT_SHORTER in problem for problem in problems):
+            kept = p.keep_unshortened(script, ask)
+            self._put_json(session, row, StudioArtifactKind.SCRIPT, key, kept.to_json())
+            return kept
         return None
 
     def _script_whole(

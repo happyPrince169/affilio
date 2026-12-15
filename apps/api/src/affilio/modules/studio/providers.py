@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -349,6 +349,9 @@ def named_type(script: Script, request: ScriptRequest) -> str | None:
     return script.content_type if script.content_type in request.content_types else None
 
 
+NOT_SHORTER = "was not made shorter"
+
+
 def check_script(script: Script, request: ScriptRequest) -> list[str]:
     """Why a script may not be used. The same rules for a model's and a person's."""
     problems = []
@@ -364,8 +367,21 @@ def check_script(script: Script, request: ScriptRequest) -> list[str]:
         elif any("一" <= ch <= "鿿" for ch in text):
             problems.append(f"line {number} still has Chinese in it")
         elif number in request.shorten and len(text) >= len(request.previous[number - 1].strip()):
-            problems.append(f"line {number} was not made shorter")
+            problems.append(f"line {number} {NOT_SHORTER}")
     return problems
+
+
+def keep_unshortened(script: Script, request: ScriptRequest) -> Script:
+    """`script` with the old words back on every line that was asked to be shorter and was
+    not: a rewrite is then used for the lines it did shorten."""
+    lines = tuple(
+        request.previous[number - 1]
+        if number in request.shorten
+        and len(line.strip()) >= len(request.previous[number - 1].strip())
+        else line
+        for number, line in enumerate(script.lines, 1)
+    )
+    return replace(script, lines=lines)
 
 
 SYSTEM_PROMPT = """You write the Vietnamese voice-over for short Chinese videos that a \

@@ -10,6 +10,7 @@ import math
 import struct
 import wave
 from datetime import timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -215,6 +216,14 @@ class Bench:
         )
 
 
+def in_place(bench: Bench) -> None:
+    """Lines may not leave their slots, as before 2026-12-15: a line that runs long then has
+    to be said in fewer words, which is what the tests that call this are about."""
+    bench.settings = bench.settings.model_copy(
+        update={"studio_voice_max_early_ms": 0, "studio_voice_max_late_ms": 0}
+    )
+
+
 @pytest.fixture
 def bench(db_session, organization, media_dirs, tmp_path) -> Bench:
     return Bench(World(db_session, organization, media_dirs, tmp_path))
@@ -395,6 +404,7 @@ def test_vietnamese_speech_and_silent_files_are_left_as_they_are(bench: Bench) -
 
 
 def test_a_long_line_is_sped_up_then_rewritten_then_given_up(bench: Bench) -> None:
+    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
     # 1.3 s and 1.5 s slots at 60 ms a character: 26 characters need 1.56 s, 1.2 times faster.
     bench.llm.lines = ["Hai mươi sáu ký tự cho vừa", "Ngắn thôi"]
     first = bench.ask()
@@ -419,6 +429,7 @@ def test_a_long_line_is_sped_up_then_rewritten_then_given_up(bench: Bench) -> No
 
 
 def test_lines_that_never_fit_fall_back_to_subtitles_on_the_original_sound(bench: Bench) -> None:
+    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
     bench.tts.ms_per_char = 3000  # every line takes far too long, however short it gets
     row = bench.ask()
     done = bench.step()
@@ -435,6 +446,7 @@ def test_lines_that_never_fit_fall_back_to_subtitles_on_the_original_sound(bench
 
 
 def test_a_line_no_words_can_fit_is_left_unspoken_and_the_voice_is_kept(bench: Bench) -> None:
+    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
     """Production, 2026-12-11: "什么", a fifth of a second long. The shortest Vietnamese the
     voice can say takes half a second, and the whole video lost its voice for it."""
     bench.asr.transcript = Transcript(
@@ -783,6 +795,7 @@ def test_a_rewrite_that_is_not_shorter_is_refused() -> None:
 
 
 def test_lines_that_run_long_are_rewritten_to_a_measured_length(bench: Bench) -> None:
+    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
     """Shorter words, as near the meaning as fits: the limit comes from how fast the voice
     spoke that very line, and it is asked again while a line still runs long."""
 
@@ -924,8 +937,10 @@ def test_approval_is_for_what_waits_and_never_above_the_servers_stop(bench: Benc
 
 
 def test_whatever_it_costs_is_the_servers_stop_and_is_not_asked_about_again(bench: Bench) -> None:
+    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
     """Owner, 2026-12-14: a person may agree to a video at any cost; the stop stays 5 USD."""
     bench = Bench(bench.world, studio_localization_max_cost_micro_usd=1000)
+    in_place(bench)
     bench.llm = FakeWriter(
         lines=["Đây là một câu rất dài không thể nói kịp trong thời gian của nó", "Ngắn gọn"],
         tokens=(15_000, 500),
@@ -1081,9 +1096,11 @@ def test_the_costs_of_a_day_and_a_month_are_read_from_what_was_paid(bench: Bench
 
 
 def test_a_rewrite_that_would_pass_the_limit_asks_first(bench: Bench) -> None:
+    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
     """The estimate was under the limit, the rewrites take it over: asked then, with what was
     written and spoken kept."""
     bench = Bench(bench.world, studio_localization_max_cost_micro_usd=40_000)
+    in_place(bench)
     bench.llm = FakeWriter(
         lines=["Đây là một câu rất dài không thể nói kịp trong thời gian của nó", "Ngắn gọn"],
         tokens=(15_000, 500),  # 35,000 micro-USD: the first script fits, a second does not
@@ -1680,3 +1697,75 @@ def test_another_machine_asks_the_server_for_its_script(
         )
     )
     assert not providers.configured(bench.settings)
+
+
+def test_one_line_the_writer_will_not_shorten_does_not_cost_the_video_its_voice(
+    bench: Bench,
+) -> None:
+    in_place(bench)  # these lines keep their slots: what is tested is the rewrite
+    """Seen on production (2026-12-15): six lines ran long, the writer shortened five and
+    left one as it was, the rewrite was refused whole and the video got subtitles only."""
+
+    class Stubborn(FakeWriter):
+        def write(self, request: providers.ScriptRequest) -> Script:
+            script = super().write(request)
+            if not request.shorten:
+                return script
+            lines = list(script.lines)
+            lines[1] = request.previous[1]  # line 2 comes back exactly as it was
+            return Script(lines=tuple(lines), input_tokens=1000, output_tokens=200)
+
+    long_line = "x" * 20 + " " + "y" * 39
+    bench.llm = Stubborn([long_line, long_line, "Ngắn thôi"])
+    bench.asr.transcript = Transcript(
+        "zh",
+        (Phrase(200, 1500, "一"), Phrase(1600, 2900, "二"), Phrase(3000, 4600, "三")),
+        4000,
+        5000,
+    )
+    row = bench.ask(seconds=5.0)
+    done = bench.step()
+    assert done.id == row.id and done.reason is None  # not "voice_fallback"
+    assert load_recipe(done.edit.recipe.body).audio.voice.mode == "track"
+    # The line that was shortened is spoken; the stubborn one is left to its subtitle.
+    assert done.stats["shortened"] == 1 and done.stats["unspoken"] == 1
+    assert any("left unspoken" in note and "line 2" in note for note in done.notes)
+    assert bench.llm.requests[1].shorten == (1, 2)
+    assert bench.llm.requests[-1].shorten == (2,)  # asked again for that line alone
+
+
+def test_a_rewrite_keeps_the_old_words_of_a_line_that_did_not_get_shorter() -> None:
+    request = providers.ScriptRequest(
+        phrases=(Phrase(0, 1, "一"), Phrase(1, 2, "二")),
+        budgets=(10, 10),
+        shorten=(1, 2),
+        previous=("Câu thứ nhất dài", "Câu thứ hai dài"),
+    )
+    answer = Script(lines=("Ngắn", "Câu thứ hai rất dài"))
+    assert providers.check_script(answer, request) == ["line 2 was not made shorter"]
+    kept = providers.keep_unshortened(answer, request)
+    assert kept.lines == ("Ngắn", "Câu thứ hai dài")
+
+
+def test_a_long_line_takes_the_silence_around_it_instead_of_fewer_words(bench: Bench) -> None:
+    """Owner, 2026-12-15: "just dub it and let the lines move; it can take the space before
+    and the space after". Nothing is rewritten, nothing is left unspoken."""
+    # Line 2 needs about 2.8 s at the top speed and has 1.3 s before line 3 begins.
+    bench.llm.lines = ["Ngắn", "x" * 20 + " " + "y" * 39, "Ngắn thôi"]
+    bench.asr.transcript = Transcript(
+        "zh",
+        (Phrase(200, 700, "一"), Phrase(1600, 2900, "二"), Phrase(3000, 3600, "三")),
+        2400,
+        8000,
+    )
+    row = bench.ask(seconds=8.0)
+    done = bench.step()
+    assert done.id == row.id and done.reason is None
+    assert done.stats["shortened"] == 0 and done.stats["unspoken"] == 0
+    assert [r.shorten for r in bench.llm.requests] == [()]  # the writer was asked once
+    assert done.stats["moved"] == 2 and done.stats["earliest_ms"] < 0 < done.stats["latest_ms"]
+    assert done.stats["latest_ms"] <= bench.settings.studio_voice_max_late_ms
+    # The subtitles follow the voice: no cue begins before the one before it ends.
+    cues = done.edit.subtitle_track.body["cues"]
+    assert [c["start_ms"] for c in cues] == sorted(c["start_ms"] for c in cues)
+    assert all(a["end_ms"] <= b["start_ms"] for a, b in pairwise(cues))

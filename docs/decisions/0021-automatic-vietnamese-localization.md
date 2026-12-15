@@ -71,3 +71,22 @@ owner on 2026-12-09.
 - A synthetic voice may require the platform's AI-content label. The final records that its
   voice is synthetic; applying a label when publishing is a publishing decision, not made here.
 - One Vietnamese voice per video; several speakers are not told apart in the first version.
+
+## Amended 2026-12-15: a spoken line may leave its place before asking for fewer words
+
+Seen on production: two videos got subtitles only because six lines ran long and one of
+them could not be said in fewer words. The owner: "can't we just dub it and let the lines
+move? It can take the space before and the space after."
+
+- A line that does not fit its slot even at the top speed takes the silence around it: it
+  may begin up to `STUDIO_VOICE_MAX_EARLY_MS` (800) before its slot when nothing is said
+  there, and run past its slot; the lines after it then begin later and catch up at the next
+  silence. No line begins more than `STUDIO_VOICE_MAX_LATE_MS` (1500) after its own slot or
+  runs past the end of the video. Lines never overlap. Subtitles follow the voice.
+- Only past those limits are fewer words asked for, and then of the lines that are too long,
+  not of the ones they pushed. Leaving a line unspoken stays the last resort, and what is
+  unspoken takes no room from the others.
+- A rewrite that shortened some lines and left others as they were is used for the ones it
+  shortened; it is no longer refused whole.
+- Both limits are the worker's settings (the placing is done on the Studio PC). Set to 0,
+  every line stays in its slot as before.
