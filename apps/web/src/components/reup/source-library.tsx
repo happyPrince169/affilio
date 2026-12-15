@@ -34,6 +34,7 @@ import { formatDuration } from "@/lib/format";
 
 const ALL = "All";
 const NO_CATEGORY = "none";
+const NO_PAGE = "none";
 
 export function SourceLibrary(props: {
   workspaceId: string;
@@ -49,6 +50,7 @@ export function SourceLibrary(props: {
   const [platform, setPlatform] = useState("");
   const [status, setStatus] = useState("");
   const [category, setCategory] = useState("");
+  const [target, setTarget] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
@@ -64,6 +66,7 @@ export function SourceLibrary(props: {
 
   const platforms = useQuery(reupQueries.platforms(workspaceId));
   const categories = useQuery(reupQueries.categories());
+  const pageOptions = useQuery(reupQueries.pages());
   const sources = useQuery({
     ...reupQueries.sources({
       workspace_id: workspaceId,
@@ -74,6 +77,8 @@ export function SourceLibrary(props: {
       status,
       category_id: category === NO_CATEGORY ? "" : category,
       uncategorized: category === NO_CATEGORY,
+      target_account_id: target === NO_PAGE ? "" : target,
+      untargeted: target === NO_PAGE,
       date_from: from,
       date_to: to,
       page,
@@ -83,6 +88,20 @@ export function SourceLibrary(props: {
   const classify = useReupChange(
     (v: { ids: string[]; value: SourceClass }) => reupApi.classify(v.ids, v.value),
     (r) => `${r.changed} classified`,
+    () => setPicked([]),
+  );
+  // R1E: the Page a video will be posted on, once. For many at once, or left to AI.
+  const sendTo = useReupChange(
+    (v: { ids: string[]; page: string | null }) => reupApi.target(v.ids, v.page),
+    (r) => `${r.changed} video${r.changed === 1 ? "" : "s"} changed`,
+    () => setPicked([]),
+  );
+  const sendByAi = useReupChange(
+    (ids: string[]) => reupApi.targetByAi(ids),
+    (r) =>
+      r.changed
+        ? `AI is choosing a Page for ${r.changed} video${r.changed === 1 ? "" : "s"}`
+        : "Every selected video already has a Page",
     () => setPicked([]),
   );
   const projects = useQuery({
@@ -125,7 +144,9 @@ export function SourceLibrary(props: {
   const pages = sources.data
     ? Math.max(1, Math.ceil(sources.data.total / sources.data.page_size))
     : 1;
-  const filtered = Boolean(q || sourceClass || platform || status || category || from || to);
+  const filtered = Boolean(
+    q || sourceClass || platform || status || category || target || from || to,
+  );
   const opened = items.find((i) => i.id === open);
   const waiting = props.summary?.unclassified ?? 0;
 
@@ -173,6 +194,16 @@ export function SourceLibrary(props: {
           options={[
             { value: NO_CATEGORY, label: "No category" },
             ...(categories.data?.categories ?? []).map((c) => ({ value: c.id, label: c.name })),
+          ]}
+        />
+        <Choice
+          label="Page"
+          empty={ALL}
+          value={target}
+          onChange={set(setTarget)}
+          options={[
+            { value: NO_PAGE, label: "No Page yet" },
+            ...(pageOptions.data?.pages ?? []).map((p) => ({ value: p.id, label: p.name })),
           ]}
         />
         <Choice
@@ -238,6 +269,32 @@ export function SourceLibrary(props: {
                       }
                       options={CLASS_OPTIONS}
                     />
+                    <Choice
+                      label={`Post ${picked.length} selected on`}
+                      empty="Choose"
+                      value=""
+                      disabled={sendTo.isPending}
+                      onChange={(v) =>
+                        v && sendTo.mutate({ ids: picked, page: v === NO_PAGE ? null : v })
+                      }
+                      options={[
+                        ...(pageOptions.data?.pages ?? []).map((p) => ({
+                          value: p.id,
+                          label: p.name,
+                        })),
+                        { value: NO_PAGE, label: "No Page (AFFILIO chooses)" },
+                      ]}
+                    />
+                    {pageOptions.data?.ai_available ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={sendByAi.isPending}
+                        onClick={() => sendByAi.mutate(picked)}
+                      >
+                        Let AI choose the Page
+                      </Button>
+                    ) : null}
                     <Button
                       size="sm"
                       disabled={newProject.isPending}
@@ -383,6 +440,14 @@ export function SourceCard(props: {
               </Badge>
             ) : item.category_ai_state === "pending" ? (
               <Badge variant="outline">AI choosing…</Badge>
+            ) : null}
+            {item.target ? (
+              <Badge variant="secondary">
+                → {item.target.name}
+                {item.target_origin === "ai" ? " · AI" : ""}
+              </Badge>
+            ) : item.target_ai_state === "pending" ? (
+              <Badge variant="outline">AI choosing a Page…</Badge>
             ) : null}
             {item.problem ? <Badge variant="destructive">No preview</Badge> : null}
           </div>

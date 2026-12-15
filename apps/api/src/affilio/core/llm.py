@@ -21,9 +21,16 @@ from affilio.core.config import Settings
 
 # The things AFFILIO asks a language model to do. A new job is added here and to the CHECK
 # constraint of `ai_job_choices`.
-JOBS: tuple[str, ...] = ("caption", "source_category", "script", "screen_text", "cut")
+JOBS: tuple[str, ...] = (
+    "caption",
+    "source_category",
+    "page_choice",
+    "script",
+    "screen_text",
+    "cut",
+)
 # Jobs whose content carries images: they are offered only choices that take them.
-JOBS_WITH_IMAGES = frozenset({"caption", "source_category", "script", "screen_text"})
+JOBS_WITH_IMAGES = frozenset({"caption", "source_category", "page_choice", "script", "screen_text"})
 # Providers this build has an adapter for.
 PROVIDERS: tuple[str, ...] = ("anthropic",)
 
@@ -146,7 +153,7 @@ def _has_key(settings: Settings, provider: str) -> bool:
 
 def default_choice(settings: Settings, job: str) -> Choice:
     """What does `job` when an organization chose nothing: the models named in settings."""
-    if job in ("caption", "source_category"):
+    if job in ("caption", "source_category", "page_choice"):
         return Choice(
             "anthropic",
             settings.ai_caption_model,

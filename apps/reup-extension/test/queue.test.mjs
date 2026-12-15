@@ -54,6 +54,11 @@ function affilio() {
       if (!server.options) refuse("Not Found", { status: 404, code: "not_found" });
       return server.options;
     }
+    if (path === "/studio/reup/pages") {
+      // An AFFILIO that knows no Pages yet answers 404 and is told nothing about one (R1E).
+      if (!server.pages) refuse("Not Found", { status: 404, code: "not_found" });
+      return server.pages;
+    }
     if (path.startsWith("/studio/reup/summary"))
       return { can_import: true, max_file_bytes: 1 << 30 };
     if (path === "/studio/reup/imports" && method === "POST") {

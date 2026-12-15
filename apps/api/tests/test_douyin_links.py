@@ -244,6 +244,7 @@ def test_import_metadata() -> None:
         "source_video_id": VIDEO,
         "creator_name": "小明",
         "category_ai": False,  # R1D: nothing is asked of AI unless the operator says so
+        "target_ai": False,  # R1E: nor is a Page chosen by AI unless asked
     }
     with pytest.raises(ValueError):
         douyin.import_item(douyin.Link("x", "invalid"))

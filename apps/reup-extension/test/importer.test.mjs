@@ -8,6 +8,7 @@ import {
   fetchMedia,
   fileName,
   importItem,
+  pageOptions,
   settle,
   sha256Hex,
   StepError,
@@ -321,4 +322,26 @@ test("a request to AFFILIO that is cancelled is not mistaken for a network failu
     (e) => e.kind === "cancelled",
   );
   assert.equal(calls, 2, "create, one chunk, and no retry");
+});
+
+test("a video is sent to the Page the operator chose, or AI is asked, or nothing is said", async () => {
+  const pages = { pages: [{ id: "p1", name: "Shop" }], ai_available: true };
+  assert.deepEqual(await pageOptions(async () => pages), pages);
+  const missing = async () => {
+    throw Object.assign(new Error("no"), { status: 404 });
+  };
+  assert.equal(await pageOptions(missing), null);
+  const video = { id: "1", url: "https://www.douyin.com/video/1", creator: "c" };
+  assert.equal(importItem(video, { page: "p1", pages }).target_account_id, "p1");
+  assert.equal(importItem(video, { page: "ai", pages }).target_ai, true);
+  const none = importItem(video, { page: "", pages });
+  assert.equal(none.target_account_id, undefined);
+  assert.equal(none.target_ai, undefined);
+  // A Page AFFILIO no longer offers is left out, and an older AFFILIO is told nothing.
+  assert.equal(importItem(video, { page: "gone", pages }).target_account_id, undefined);
+  assert.equal(importItem(video, { page: "p1", pages: null }).target_account_id, undefined);
+  assert.equal(
+    importItem(video, { page: "ai", pages: { pages: [], ai_available: false } }).target_ai,
+    undefined,
+  );
 });

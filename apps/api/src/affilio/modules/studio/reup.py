@@ -33,6 +33,7 @@ from affilio.core.enums import (
 )
 from affilio.core.errors import AppError, NotFoundError
 from affilio.core.redaction import Redactor
+from affilio.modules.accounts.models import SocialAccount
 from affilio.modules.identity import workspaces
 from affilio.modules.identity.workspaces import Actor
 from affilio.modules.media import ingest as media_ingest
@@ -196,6 +197,15 @@ def _register(
             category = product_category(session, actor.organization_id, body.category_id)
         except AppError:
             category = None
+    # R1E. Checked when the import began; a Page gone since then is simply not applied.
+    target = None
+    if body.target_account_id is not None:
+        target = session.scalar(
+            select(SocialAccount.id).where(
+                SocialAccount.organization_id == actor.organization_id,
+                SocialAccount.id == body.target_account_id,
+            )
+        )
     row = StudioAsset(
         organization_id=actor.organization_id,
         workspace_id=workspace_id,
@@ -226,6 +236,10 @@ def _register(
         source_details=(
             body.details.model_dump(mode="json", exclude_none=True) if body.details else None
         ),
+        target_account_id=target,
+        target_origin=CategoryOrigin.IMPORT if target else None,
+        target_set_at=datetime.now(UTC) if target else None,
+        target_ai_state=CategoryAiState.PENDING if body.target_ai and target is None else None,
     )
     session.add(row)
     session.flush()
@@ -374,6 +388,8 @@ class SourceFilters:
     batch: str | None = None
     category_id: uuid.UUID | None = None
     uncategorized: bool = False
+    target_account_id: uuid.UUID | None = None
+    untargeted: bool = False
     date_from: date | None = None
     date_to: date | None = None
     page: int = 1
@@ -416,6 +432,10 @@ def list_sources(session: Session, actor: Actor, f: SourceFilters) -> tuple[list
         stmt = stmt.where(StudioAsset.category_id == f.category_id)
     if f.uncategorized:
         stmt = stmt.where(StudioAsset.category_id.is_(None))
+    if f.target_account_id:
+        stmt = stmt.where(StudioAsset.target_account_id == f.target_account_id)
+    if f.untargeted:
+        stmt = stmt.where(StudioAsset.target_account_id.is_(None))
     if f.date_from:
         stmt = stmt.where(StudioAsset.acquired_on >= f.date_from)
     if f.date_to:
@@ -425,6 +445,7 @@ def list_sources(session: Session, actor: Actor, f: SourceFilters) -> tuple[list
         stmt.options(
             selectinload(StudioAsset.media_asset).selectinload(MediaAsset.variants),
             selectinload(StudioAsset.category),
+            selectinload(StudioAsset.target_account),
         )
         .order_by(StudioAsset.created_at.desc(), StudioAsset.id)
         .offset((f.page - 1) * f.page_size)
@@ -485,6 +506,13 @@ def source_response(row: StudioAsset, *, prefix: str = "/api/v1/studio") -> s.So
         ),
         category_origin=row.category_origin,
         category_ai_state=row.category_ai_state,
+        target=(
+            s.PageChoice(id=row.target_account.id, name=row.target_account.display_name)
+            if row.target_account
+            else None
+        ),
+        target_origin=row.target_origin,
+        target_ai_state=row.target_ai_state,
         details=_details(row.source_details),
     )
 

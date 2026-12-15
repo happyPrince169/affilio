@@ -381,6 +381,9 @@
       <label class="pick" id="pick" hidden>Category
         <select id="category" title="Filed under this category in AFFILIO when sent or queued"></select>
       </label>
+      <label class="pick" id="pick-page" hidden>Post on
+        <select id="page" title="The Page this video will be posted on, once"></select>
+      </label>
     </div>
     <div class="box mini" id="mini" hidden><svg class="mark" style="vertical-align:-4px;margin-right:6px" viewBox="0 0 64 64" aria-hidden="true"><path fill="#e11d2e" d="M60 32C52 16 31 12 19 25L5 14c2.6 6.4 3.6 12 3.6 18S7.6 43.6 5 50l14-11c12 13 33 9 41-7Z"/><path fill="#e11d2e" d="M27 19c3-7.5 11-9.500 17-6.500l-4 6.500Z"/><path fill="#fff" d="M26.500 23.500v17a1.600 1.600 0 0 0 2.400 1.400l14.200-8.500a1.600 1.600 0 0 0 0-2.800l-14.200-8.500a1.600 1.600 0 0 0-2.400 1.400Z"/><circle cx="50.500" cy="28" r="3.200" fill="#fff"/><circle cx="51.200" cy="28" r="1.400" fill="#7f0d18"/></svg>AFFILIO Reup</div>`;
   const $ = (id) => root.getElementById(id);
@@ -520,7 +523,42 @@
     );
     $("pick").hidden = options.length < 2;
     select.value = options.some(([value]) => value === chosenCategory) ? chosenCategory : "";
+    showPages(m);
   }
+
+  // R1E: the Page new videos are for. One choice, kept, shared with the popup.
+  let chosenPage = "";
+  function showPages(m) {
+    const select = $("page");
+    const options = [
+      ["", "AFFILIO chooses"],
+      ...(m.ai_available && (m.pages ?? []).length ? [["ai", "AI chooses"]] : []),
+      ...(m.pages ?? []).map((p) => [p.id, p.name]),
+    ];
+    select.replaceChildren(
+      ...options.map(([value, label]) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = label;
+        return option;
+      }),
+    );
+    $("pick-page").hidden = options.length < 2;
+    select.value = options.some(([value]) => value === chosenPage) ? chosenPage : "";
+  }
+  chrome.storage.sync.get("page").then(({ page }) => {
+    chosenPage = page ?? "";
+    $("page").value = chosenPage;
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "sync" || !changes.page) return;
+    chosenPage = changes.page.newValue ?? "";
+    $("page").value = chosenPage;
+  });
+  $("page").addEventListener("change", () => {
+    chosenPage = $("page").value;
+    void chrome.storage.sync.set({ page: chosenPage });
+  });
   chrome.storage.sync.get("category").then(({ category }) => {
     chosenCategory = category ?? "";
     $("category").value = chosenCategory;

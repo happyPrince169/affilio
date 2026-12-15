@@ -9,7 +9,10 @@ For one organization and one local day it turns approved videos into publication
    archived. R1.9: a video showing several products carries every product's link (primary
    first, one comment each). Products with fewer posts come first, then newer videos.
 4. Placement: channel routing ranks the Pages for each video (a BLOCK rule keeps a video off a
-   Page). A video goes to at most one Page per day and never twice to the same Page.
+   Page). R1E, ADR 0030: a video is posted once on a platform, so a video that has a post on
+   a Facebook Page is not planned again. A video made from a Reup source that was sent to a
+   Page goes only there. The parts of a cut are a series: planned in order on one Page, each
+   in that Page's next free slot, and while parts remain the Page takes no other video.
 5. Each placement becomes a publication submitted for review, filed in the week's autopilot
    campaign, with the product's link attached and a caption from the Page's template. Pages set
    to fully automatic are approved and scheduled at once.
@@ -65,6 +68,7 @@ from affilio.modules.products.models import Product
 from affilio.modules.publishing import service as publishing_service
 from affilio.modules.publishing.link_delivery import MAX_LINK_COMMENTS
 from affilio.modules.publishing.schemas import PublicationCreate, ScheduleRequest
+from affilio.modules.studio import targets as studio_targets
 from affilio.modules.taxonomy import service as taxonomy_service
 
 log = structlog.get_logger("affilio.autopilot.planner")
@@ -459,6 +463,10 @@ def _plan(
     posts_per_asset: dict[uuid.UUID, int] = {}
     for asset_id, _, _ in placed:
         posts_per_asset[asset_id] = posts_per_asset.get(asset_id, 0) + 1
+    # R1E: posted once on the platform; the Page a Reup video is for; the series it is in.
+    posted = publishing_service.posted_on(session, org_id, Platform.FACEBOOK)
+    placed_page = {asset_id: page_id for asset_id, page_id, _ in placed}
+    reup = studio_targets.plans_for(session, org_id, [a.id for a in assets])
 
     candidates: list[tuple[MediaAsset, list[Product]]] = []
     no_link: list[MediaAsset] = []  # R1.8: the link is optional
@@ -468,6 +476,8 @@ def _plan(
         if obstacle is not None:
             result.skipped.append(SkippedVideo(asset.id, asset.title, obstacle.code))
             continue
+        if asset.id in posted:
+            continue  # posted once: nothing more to plan, and nothing to say about it
         products = linked.get(asset.id, [])
         if not products:
             if asset.id in today_assets:
@@ -508,24 +518,94 @@ def _plan(
     identity = system_identity(organization)
     tree = taxonomy_service.load_tree(session, org_id)
     campaign = None
-    for asset, items in candidates:
-        open_pages = [p for p in pages if free.get(p.id) and (asset.id, p.id) not in on_page]
-        if not open_pages:
-            reason = (
-                "already_on_every_page"
-                if all((asset.id, p.id) in on_page for p in pages)
-                else "no_page_capacity"
-            )
-            result.skipped.append(SkippedVideo(asset.id, asset.title, reason))
-            continue
+
+    def ranked_for(asset: MediaAsset, among: list[SocialAccount]):
         klass = classification.classification_of(asset)
-        ranked = routing_engine.rank(
-            open_pages,
+        return routing_engine.rank(
+            among,
             primary_id=klass.primary.category_id if klass.primary else None,
             secondary_ids=[a.category_id for a in klass.secondary],
             tree=tree,
             content_type_ids=classification.facet_ids(asset, CategoryFacet.CONTENT_TYPE),
         )
+
+    def put(asset: MediaAsset, items: list[Product] | None, page: SocialAccount) -> bool:
+        """Plan `asset` in the next free slot of `page`. `items` are its products with a link,
+        or None for a post without one."""
+        nonlocal campaign
+        when = free[page.id].pop(0)
+        if campaign is None:
+            campaign = publishing_service.get_or_create_campaign(
+                session, org_id, week_campaign_name(result.day), identity=identity
+            )
+        try:
+            if items:
+                link_ids = [
+                    content_service.ensure_product_link(session, org_id, item, actor=ACTOR).id
+                    for item in items[:MAX_LINK_COMMENTS]  # one comment each (R1.9)
+                ]
+                post = _create(
+                    session,
+                    settings,
+                    identity,
+                    organization,
+                    campaign_id=campaign.id,
+                    asset=asset,
+                    product=items[0],
+                    page=page,
+                    link_ids=link_ids,
+                    when=when,
+                    day=result.day,
+                )
+            else:
+                post = _create(
+                    session,
+                    settings,
+                    identity,
+                    organization,
+                    campaign_id=campaign.id,
+                    asset=asset,
+                    product=None,
+                    page=page,
+                    link_ids=[],
+                    when=when,
+                    day=result.day,
+                    title=video_title(asset, linked.get(asset.id, [])),
+                )
+        except AppError as exc:
+            free[page.id].insert(0, when)
+            result.skipped.append(
+                SkippedVideo(asset.id, asset.title, "could_not_create", exc.message[:200])
+            )
+            return False
+        on_page.add((asset.id, page.id))
+        placed_page[asset.id] = page.id
+        posted.add(asset.id)
+        summary[page.id].planned += 1
+        result.planned.append(post)
+        return True
+
+    def place(asset: MediaAsset, items: list[Product] | None) -> SocialAccount | None:
+        """Plan `asset` on the Page it is for, or on the best Page the routing rules allow."""
+        open_pages = [p for p in pages if free.get(p.id)]
+        info = reup.get(asset.id)
+        if info is not None and info.target_account_id is not None:
+            target = summary.get(info.target_account_id)
+            if target is None or not target.usable:
+                result.skipped.append(
+                    SkippedVideo(
+                        asset.id,
+                        asset.title,
+                        "target_page_unavailable",
+                        target.reason if target is not None else "autopilot_off",
+                    )
+                )
+                return None
+            open_pages = [p for p in open_pages if p.id == info.target_account_id]
+        if not open_pages:
+            result.skipped.append(SkippedVideo(asset.id, asset.title, "no_page_capacity"))
+            return None
+        ranked = ranked_for(asset, open_pages)
         choice = next((r for r in ranked if r.eligible), None)
         if choice is None:
             result.skipped.append(
@@ -533,101 +613,90 @@ def _plan(
                     asset.id, asset.title, "blocked_by_page_rules", ranked[0].blocking_reason
                 )
             )
-            continue
+            return None
         page = next(p for p in open_pages if p.id == choice.account_id)
-        when = free[page.id].pop(0)
-        link_ids = [
-            content_service.ensure_product_link(session, org_id, item, actor=ACTOR).id
-            for item in items[:MAX_LINK_COMMENTS]  # one comment each (R1.9)
-        ]
-        if campaign is None:
-            campaign = publishing_service.get_or_create_campaign(
-                session, org_id, week_campaign_name(result.day), identity=identity
-            )
-        try:
-            post = _create(
-                session,
-                settings,
-                identity,
-                organization,
-                campaign_id=campaign.id,
-                asset=asset,
-                product=items[0],
-                page=page,
-                link_ids=link_ids,
-                when=when,
-                day=result.day,
-            )
-        except AppError as exc:
-            free[page.id].insert(0, when)
-            result.skipped.append(
-                SkippedVideo(asset.id, asset.title, "could_not_create", exc.message[:200])
-            )
-            continue
-        on_page.add((asset.id, page.id))
-        summary[page.id].planned += 1
-        result.planned.append(post)
+        return page if put(asset, items, page) else None
+
+    # ---- R1E: series first. The parts of a cut go out in order on one Page, and while parts
+    # remain that Page takes nothing else, so nothing lands between two parts.
+    plannable: dict[uuid.UUID, tuple[MediaAsset, list[Product] | None]] = {
+        **{asset.id: (asset, items) for asset, items in candidates},
+        **{asset.id: (asset, None) for asset in no_link},
+    }
+    series_seen: dict[uuid.UUID, studio_targets.Series] = {}
+    for info in reup.values():
+        if info.series is not None:
+            series_seen.setdefault(info.series.plan_id, info.series)
+    in_series: set[uuid.UUID] = set()
+
+    def started(series: studio_targets.Series) -> bool:
+        return any(part.final_asset_id in posted for part in series.parts)
+
+    by_page = {p.id: p for p in pages}
+    # A series already under way goes before one that has not begun.
+    for series in sorted(series_seen.values(), key=lambda sr: (not started(sr), str(sr.plan_id))):
+        total = len(series.parts)
+        page_id = next(
+            (
+                placed_page[part.final_asset_id]
+                for part in reversed(series.parts)
+                if part.final_asset_id in placed_page
+            ),
+            None,
+        )
+        waiting: str | None = None  # why the series stopped before its end
+        for number, part in enumerate(series.parts, start=1):
+            if part.final_asset_id is not None:
+                in_series.add(part.final_asset_id)
+            if part.dropped or part.final_asset_id in posted:
+                continue
+            if waiting is not None:
+                if part.final_asset_id in plannable:
+                    asset = plannable[part.final_asset_id][0]
+                    result.skipped.append(
+                        SkippedVideo(asset.id, asset.title, "waiting_for_earlier_part", waiting)
+                    )
+                continue
+            if part.final_asset_id not in plannable:
+                waiting = f"part {number} of {total} is not approved yet"
+                continue
+            asset, items = plannable[part.final_asset_id]
+            if page_id is None:
+                page = place(asset, items)  # the first part chooses the Page of the series
+                if page is None:
+                    waiting = f"part {number} of {total} could not be planned"
+                    continue
+                page_id = page.id
+                continue
+            page = by_page.get(page_id)
+            if page is None or not free.get(page_id):
+                waiting = f"part {number} of {total} is waiting for a free slot"
+                result.skipped.append(SkippedVideo(asset.id, asset.title, "no_page_capacity"))
+                continue
+            if not put(asset, items, page):
+                waiting = f"part {number} of {total} could not be planned"
+        if waiting is not None and page_id is not None and started(series):
+            free[page_id] = []  # held for the rest of the series
+
+    if not any(free.values()):
+        for asset, _ in candidates:
+            if asset.id not in in_series:
+                result.skipped.append(SkippedVideo(asset.id, asset.title, "no_page_capacity"))
+        for asset in no_link:
+            if asset.id not in in_series:
+                result.skipped.append(SkippedVideo(asset.id, asset.title, "no_page_capacity"))
+        return
+
+    for asset, items in candidates:
+        if asset.id not in in_series:
+            place(asset, items)
 
     # ---- R1.8: free slots left go to videos without a link (the link is optional).
     # Fewest posts first, then oldest (the backlog goes out in order).
     no_link.sort(key=lambda a: (posts_per_asset.get(a.id, 0), a.created_at))
     for asset in no_link:
-        products = linked.get(asset.id, [])
-        open_pages = [p for p in pages if free.get(p.id) and (asset.id, p.id) not in on_page]
-        if not open_pages:
-            reason = (
-                "already_on_every_page"
-                if all((asset.id, p.id) in on_page for p in pages)
-                else "no_page_capacity"
-            )
-            result.skipped.append(SkippedVideo(asset.id, asset.title, reason))
-            continue
-        klass = classification.classification_of(asset)
-        ranked = routing_engine.rank(
-            open_pages,
-            primary_id=klass.primary.category_id if klass.primary else None,
-            secondary_ids=[a.category_id for a in klass.secondary],
-            tree=tree,
-            content_type_ids=classification.facet_ids(asset, CategoryFacet.CONTENT_TYPE),
-        )
-        choice = next((r for r in ranked if r.eligible), None)
-        if choice is None:
-            result.skipped.append(
-                SkippedVideo(
-                    asset.id, asset.title, "blocked_by_page_rules", ranked[0].blocking_reason
-                )
-            )
-            continue
-        page = next(p for p in open_pages if p.id == choice.account_id)
-        when = free[page.id].pop(0)
-        if campaign is None:
-            campaign = publishing_service.get_or_create_campaign(
-                session, org_id, week_campaign_name(result.day), identity=identity
-            )
-        try:
-            post = _create(
-                session,
-                settings,
-                identity,
-                organization,
-                campaign_id=campaign.id,
-                asset=asset,
-                product=None,
-                page=page,
-                link_ids=[],
-                when=when,
-                day=result.day,
-                title=video_title(asset, products),
-            )
-        except AppError as exc:
-            free[page.id].insert(0, when)
-            result.skipped.append(
-                SkippedVideo(asset.id, asset.title, "could_not_create", exc.message[:200])
-            )
-            continue
-        on_page.add((asset.id, page.id))
-        summary[page.id].planned += 1
-        result.planned.append(post)
+        if asset.id not in in_series:
+            place(asset, None)
 
 
 def _create(

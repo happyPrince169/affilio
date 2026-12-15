@@ -60,11 +60,14 @@ def world(api: TestClient, db_session: Session, organization, media_dirs) -> dic
     return {"pages": pages, "asset": asset, "campaign": campaign}
 
 
-def _job(api: TestClient, world: dict, page: str, *, campaign: dict | None = None) -> dict:
+def _job(
+    api: TestClient, world: dict, page: str, *, campaign: dict | None = None, asset=None
+) -> dict:
+    """`asset` is the video when it is not the world's: a video is posted once (R1E)."""
     return make_job(
         api,
         (campaign or world["campaign"])["id"],
-        str(world["asset"].id),
+        str((asset or world["asset"]).id),
         world["pages"][page]["id"],
     )
 
@@ -121,13 +124,14 @@ def test_jobs_beyond_grace_wait_for_operator_review(
 
 
 def test_release_requires_a_due_job_and_an_editor(
-    api: TestClient, world: dict, db_session: Session, organization
+    api: TestClient, world: dict, db_session: Session, organization, media_dirs
 ) -> None:
     future = _job(api, world, ALPHA)
     set_scheduled(db_session, future["id"], datetime.now(UTC) + timedelta(hours=3))
     not_due = act(api, refresh(api, future["id"]), "release", expected=409)
     assert not_due["error"]["code"] == "invalid_publication_transition"
-    overdue = _job(api, world, GAMMA)
+    second = make_final(db_session, organization, media_dirs, "overdue_v2.mp4")
+    overdue = _job(api, world, GAMMA, asset=second)
     set_scheduled(db_session, overdue["id"], _ago(10 * 60))
     drive()
     viewer = create_member(db_session, organization, role=MembershipRole.VIEWER)
@@ -160,14 +164,16 @@ def test_publish_policy_releases_overdue_jobs_with_an_audited_reason(
 
 
 def test_nas_downtime_scenario_after_worker_restart(
-    api: TestClient, world: dict, db_session: Session
+    api: TestClient, world: dict, db_session: Session, organization, media_dirs
 ) -> None:
     """The publisher was down for hours: one job is slightly late, one far beyond the grace
     window, one still in the future; a held Page keeps its hold across the restart."""
     other = create_campaign(api, "Downtime campaign")
+    second = make_final(db_session, organization, media_dirs, "overdue_v2.mp4")
+    third = make_final(db_session, organization, media_dirs, "overdue_v3.mp4")
     slightly_late = _job(api, world, ALPHA)
-    far_overdue = _job(api, world, GAMMA)
-    future = _job(api, world, ALPHA, campaign=other)
+    far_overdue = _job(api, world, GAMMA, asset=second)
+    future = _job(api, world, ALPHA, campaign=other, asset=third)
     set_scheduled(db_session, slightly_late["id"], _ago(20))
     set_scheduled(db_session, far_overdue["id"], _ago(8 * 60))
     set_scheduled(db_session, future["id"], datetime.now(UTC) + timedelta(hours=1))

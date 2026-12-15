@@ -60,6 +60,7 @@ from affilio.core.enums import (
 )
 from affilio.db.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from affilio.db.types import str_enum
+from affilio.modules.accounts.models import SocialAccount
 from affilio.modules.media.models import MediaAsset
 from affilio.modules.products.models import Product
 from affilio.modules.taxonomy import service as taxonomy_service
@@ -271,8 +272,21 @@ class StudioAsset(WorkspaceScoped, Base):
         str_enum(CategoryAiState, "category_ai_state"), nullable=True
     )
     source_details: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # Reup (R1E, ADR 0030): the Page this source is for, who said so, and whether AI was
+    # asked. Every final made from the source inherits it by lineage.
+    target_account_id: Mapped[uuid.UUID | None] = _fk(
+        "social_accounts.id", ondelete="SET NULL", nullable=True, index=True
+    )
+    target_origin: Mapped[CategoryOrigin | None] = mapped_column(
+        str_enum(CategoryOrigin, "target_origin"), nullable=True
+    )
+    target_set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    target_ai_state: Mapped[CategoryAiState | None] = mapped_column(
+        str_enum(CategoryAiState, "target_ai_state"), nullable=True
+    )
 
     media_asset: Mapped[MediaAsset] = relationship()
+    target_account: Mapped[SocialAccount | None] = relationship()
     category: Mapped[ContentCategory | None] = relationship()
     job: Mapped[StudioIngestJob | None] = relationship(back_populates="asset", uselist=False)
 

@@ -210,7 +210,8 @@ def test_running_twice_adds_nothing(api, db_session, organization, media_dirs):
     assert len(_plan(api)["planned"]) == 1
     again = _plan(api)
     assert again["planned"] == []
-    assert {s["reason"] for s in again["skipped"]} == {"already_planned_today"}
+    # R1E, ADR 0030: the video has its post, so it is not planned again and not reported.
+    assert again["skipped"] == []
     assert len(_jobs(db_session)) == 1
 
 

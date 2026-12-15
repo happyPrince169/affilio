@@ -85,13 +85,16 @@ def make_job(api: TestClient, campaign_id: str, asset_id: str, account_id: str, 
     return approve_flow(api, create_publication(api, campaign_id, asset_id, account_id, **content))
 
 
-def publish(api: TestClient, world: dict, page: str = ALPHA, *, with_link: bool = True, **kw):
-    """Approve, start and drive one Reel to PUBLISHED. Returns the refreshed publication."""
+def publish(
+    api: TestClient, world: dict, page: str = ALPHA, *, with_link: bool = True, asset=None, **kw
+):
+    """Approve, start and drive one Reel to PUBLISHED. Returns the refreshed publication.
+
+    `asset` is the video to post when it is not the world's (a video is posted once, R1E)."""
     if with_link:
         kw.setdefault("link_ids", [world["link"]["id"]])
-    job = make_job(
-        api, world["campaign"]["id"], str(world["asset"].id), world["pages"][page]["id"], **kw
-    )
+    video = world["asset"] if asset is None else asset
+    job = make_job(api, world["campaign"]["id"], str(video.id), world["pages"][page]["id"], **kw)
     start_job(api, job)
     drive()
     job = refresh(api, job["id"])
@@ -418,9 +421,25 @@ def test_opening_twice_keeps_one_delivery_per_publication(api, world, db_session
     assert len(rows) == 1 and again.id == rows[0].id
 
 
-def test_multiple_pages_each_get_their_own_comment(api, world, db_session):
+def test_multiple_pages_each_get_their_own_comment(
+    api, world, db_session, organization, media_dirs
+):
     a = publish(api, world, ALPHA)
-    g = publish(api, world, GAMMA)
+    # R1E, ADR 0030: a video is posted once on a platform, so the second Page gets its own.
+    refused = api.post(
+        "/api/v1/publishing/publications",
+        json={
+            "campaign_id": world["campaign"]["id"],
+            "media_asset_id": str(world["asset"].id),
+            "social_account_id": world["pages"][GAMMA]["id"],
+            "link_ids": [world["link"]["id"]],
+        },
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "duplicate_publication"
+    assert refused.json()["error"]["details"]["code"] == "posted_once"
+    other = make_final(db_session, organization, media_dirs, "reel_v2.mp4")
+    g = publish(api, world, GAMMA, asset=other)
     drive_links()
     da, dg = delivery_of(db_session, a["id"]), delivery_of(db_session, g["id"])
     assert da.link_status == dg.link_status == "posted"
@@ -453,7 +472,7 @@ def test_both_placement_needs_the_comment_to_count_as_posted(api, world, db_sess
     assert done.pin_status == "not_required"
 
 
-def test_page_default_and_publication_override(api, world, db_session):
+def test_page_default_and_publication_override(api, world, db_session, organization, media_dirs):
     page = world["pages"][GAMMA]["id"]
     patched = api.patch(
         f"/api/v1/accounts/{page}", json={"link_placement": "caption", "pin_if_supported": False}
@@ -464,10 +483,12 @@ def test_page_default_and_publication_override(api, world, db_session):
     assert delivery_of(db_session, inherits["id"]).placement == "caption"
 
     campaign = create_campaign(api, "Override campaign")
+    # A video is posted once on a platform (R1E): the override is shown on another video.
+    other = make_final(db_session, organization, media_dirs, "reel_v2.mp4")
     job = make_job(
         api,
         campaign["id"],
-        str(world["asset"].id),
+        str(other.id),
         page,
         link_ids=[world["link"]["id"]],
         link_placement="first_comment",

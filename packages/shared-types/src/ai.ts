@@ -1,6 +1,13 @@
 /** AI jobs and the model that does each (AI1, ADR 0029). Mirrors apps/api/src/affilio/modules/ai/schemas.py. */
 
-export const AI_JOBS = ["caption", "source_category", "script", "screen_text", "cut"] as const;
+export const AI_JOBS = [
+  "caption",
+  "source_category",
+  "page_choice",
+  "script",
+  "screen_text",
+  "cut",
+] as const;
 export type AiJobName = (typeof AI_JOBS)[number];
 
 export interface AiChoice {

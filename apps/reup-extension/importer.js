@@ -76,11 +76,29 @@ export async function categoryOptions(api) {
 }
 
 /**
+ * The Pages a video can be sent to (R1E). `null` for an AFFILIO that does not know them yet:
+ * nothing about a Page is sent to it then.
+ */
+export async function pageOptions(api) {
+  try {
+    const options = await api("/studio/reup/pages");
+    return {
+      pages: Array.isArray(options?.pages) ? options.pages : [],
+      ai_available: Boolean(options?.ai_available),
+    };
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+}
+
+/**
  * What AFFILIO is told about one Douyin video. The category is the operator's choice when the
  * video was sent or queued: "" (none), "ai" (AFFILIO's AI chooses) or a category id. A choice
- * AFFILIO no longer offers is left out, never guessed.
+ * AFFILIO no longer offers is left out, never guessed. The Page works the same way: ""
+ * (AFFILIO's rules choose when the video is planned), "ai" or a Page id.
  */
-export function importItem(video, { choice = "", options = null } = {}) {
+export function importItem(video, { choice = "", options = null, page = "", pages = null } = {}) {
   const item = {
     source_platform: "douyin",
     source_url: video.url,
@@ -89,6 +107,13 @@ export function importItem(video, { choice = "", options = null } = {}) {
     source_class: "third_party",
   };
   if (video.creatorId) item.creator_id = video.creatorId;
+  if (pages) {
+    if (page === "ai") {
+      if (pages.ai_available) item.target_ai = true;
+    } else if (page && pages.pages.some((p) => p.id === page)) {
+      item.target_account_id = page;
+    }
+  }
   if (!options) return item;
   if (video.details) item.details = video.details;
   if (choice === "ai") {

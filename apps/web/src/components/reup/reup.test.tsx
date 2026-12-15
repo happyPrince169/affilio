@@ -351,3 +351,64 @@ describe("categories (R1D)", () => {
     expect(posts[1]?.body).toMatchObject({ category_ai: true });
   });
 });
+
+describe("the Page a video is for (R1E)", () => {
+  const pages = { pages: [{ id: "p1", name: "Shop Page" }], ai_available: true };
+  const sent: ReupSource = {
+    ...source("1"),
+    target: { id: "p1", name: "Shop Page" },
+    target_origin: "ai",
+    target_ai_state: null,
+  };
+  const waiting: ReupSource = { ...source("2"), target: null, target_ai_state: "pending" };
+  const urls: string[] = [];
+  const library = () => {
+    urls.length = 0;
+    serve((url, init) => {
+      urls.push(url);
+      if (init?.method) return { changed: 2 };
+      if (url.endsWith("/pages")) return pages;
+      return url.includes("/platforms") ? [] : page([sent, waiting]);
+    });
+    return render(<SourceLibrary workspaceId="w" summary={summary()} />, { wrapper });
+  };
+
+  it("shows the Page on the card, who chose it, and filters by it", async () => {
+    library();
+    expect(await screen.findByText("→ Shop Page · AI")).toBeTruthy();
+    expect(screen.getByText("AI choosing a Page…")).toBeTruthy();
+    const filter = await screen.findByLabelText("Page");
+    await waitFor(() => expect(filter.querySelectorAll("option")).toHaveLength(3));
+    fireEvent.change(filter, { target: { value: "p1" } });
+    await waitFor(() => expect(urls.some((u) => u.includes("target_account_id=p1"))).toBe(true));
+    fireEvent.change(filter, { target: { value: "none" } });
+    await waitFor(() => expect(urls.some((u) => u.includes("untargeted=true"))).toBe(true));
+  });
+
+  it("sends the chosen videos to a Page, to none, or leaves it to AI", async () => {
+    library();
+    await screen.findByText("Video 1");
+    fireEvent.click(screen.getByRole("button", { name: "Select page" }));
+    const choose = await screen.findByLabelText("Post 2 selected on");
+    await waitFor(() => expect(choose.querySelectorAll("option")).toHaveLength(3));
+    fireEvent.change(choose, { target: { value: "p1" } });
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]?.url).toMatch(/\/sources\/target$/);
+    expect(posts[0]?.body).toEqual({ ids: ["1", "2"], account_id: "p1" });
+
+    await waitFor(() => expect(screen.queryByLabelText("Post 2 selected on")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Select page" }));
+    fireEvent.change(await screen.findByLabelText("Post 2 selected on"), {
+      target: { value: "none" },
+    });
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]?.body).toEqual({ ids: ["1", "2"], account_id: null });
+
+    await waitFor(() => expect(screen.queryByLabelText("Post 2 selected on")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Select page" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Let AI choose the Page" }));
+    await waitFor(() => expect(posts).toHaveLength(3));
+    expect(posts[2]?.url).toMatch(/\/sources\/target\/ai$/);
+    expect(posts[2]?.body).toEqual({ ids: ["1", "2"] });
+  });
+});

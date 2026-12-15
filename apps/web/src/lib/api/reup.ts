@@ -9,6 +9,7 @@ import type {
   UploadSession,
   UsageContext,
   ReupCategoryOptions,
+  ReupPageOptions,
   ReupImport,
   ReupImportCreate,
   ReupImportState,
@@ -47,6 +48,8 @@ export interface SourceQuery {
   unclassified?: boolean;
   category_id?: string;
   uncategorized?: boolean;
+  target_account_id?: string;
+  untargeted?: boolean;
   date_from?: string;
   date_to?: string;
   page?: number;
@@ -63,6 +66,11 @@ export const reupApi = {
       ids,
       source_class,
     }),
+  /** R1E: send sources to a Page; `null` sends them to none. */
+  target: (ids: string[], account_id: string | null) =>
+    send<{ changed: number }>("POST", "/sources/target", { ids, account_id }),
+  /** R1E: ask AI to choose a Page for those that have none. */
+  targetByAi: (ids: string[]) => send<{ changed: number }>("POST", "/sources/target/ai", { ids }),
   classifyAll: async (workspaceId: string, source_class: SourceClass) => {
     let changed = 0;
     for (;;) {
@@ -153,6 +161,12 @@ export const reupQueries = {
     queryOptions({
       queryKey: key("categories"),
       queryFn: () => apiFetch<ReupCategoryOptions>(`${BASE}/categories`),
+      staleTime: 60_000,
+    }),
+  pages: () =>
+    queryOptions({
+      queryKey: key("pages"),
+      queryFn: () => apiFetch<ReupPageOptions>(`${BASE}/pages`),
       staleTime: 60_000,
     }),
   platforms: (workspace_id: string) =>

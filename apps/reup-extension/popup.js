@@ -297,6 +297,18 @@ async function showCategory() {
   const { category } = await chrome.storage.sync.get("category");
   select.value = list.some(([value]) => value === category) ? category : "";
   select.addEventListener("change", () => chrome.storage.sync.set({ category: select.value }));
+  // R1E: the Page new videos are for, the same choice as on the Douyin panel.
+  const pick = $("page");
+  const pages = [
+    ["", "AFFILIO chooses"],
+    ...(options?.ai_available && (options?.pages ?? []).length ? [["ai", "AI chooses"]] : []),
+    ...(options?.pages ?? []).map((p) => [p.id, p.name]),
+  ];
+  pick.replaceChildren(...pages.map(([value, label]) => new Option(label, value)));
+  $("pick-page").hidden = pages.length < 2;
+  const { page } = await chrome.storage.sync.get("page");
+  pick.value = pages.some(([value]) => value === page) ? page : "";
+  pick.addEventListener("change", () => chrome.storage.sync.set({ page: pick.value }));
 }
 
 async function showQueue() {

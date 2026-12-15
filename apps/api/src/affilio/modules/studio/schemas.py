@@ -674,6 +674,33 @@ class CategoryChoice(BaseModel):
     name: str
 
 
+class PageChoice(BaseModel):
+    """A Page a source may be sent to: its id and its name, nothing else."""
+
+    id: uuid.UUID
+    name: str
+
+
+class PageOptions(BaseModel):
+    pages: list[PageChoice]
+    ai_available: bool
+
+
+class BulkTarget(Body):
+    """Send the chosen sources to a Page; `account_id` null sends them to none."""
+
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+    account_id: uuid.UUID | None = None
+
+
+class BulkTargetAi(Body):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+
+
+class TargetResult(BaseModel):
+    changed: int
+
+
 class CategoryOptions(BaseModel):
     """The product categories a source can be filed under, and whether AI can choose."""
 
@@ -703,6 +730,8 @@ class SourceRegistration(BaseModel):
     sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] | None = None
     category_id: uuid.UUID | None = None
     category_ai: bool = False
+    target_account_id: uuid.UUID | None = None
+    target_ai: bool = False
     details: SourceDetails | None = None
 
 
@@ -737,6 +766,10 @@ class SourceResponse(BaseModel):
     category: CategoryChoice | None = None
     category_origin: CategoryOrigin | None = None
     category_ai_state: CategoryAiState | None = None
+    # R1E: the Page this source is for, who chose it, and whether AI is choosing.
+    target: PageChoice | None = None
+    target_origin: CategoryOrigin | None = None
+    target_ai_state: CategoryAiState | None = None
     details: SourceDetails | None = None
     # S1.2: where this video's Vietnamese version stands; None when none was asked for.
     localization_state: str | None = None
@@ -802,12 +835,17 @@ class ManifestItem(BaseModel):
     # R1D. Either a product category, or AI is asked to choose one; never both.
     category_id: uuid.UUID | None = None
     category_ai: bool = False
+    # R1E. Either the Page the video is for, or AI is asked to choose; never both.
+    target_account_id: uuid.UUID | None = None
+    target_ai: bool = False
     details: SourceDetails | None = None
 
     @model_validator(mode="after")
     def _one_way_to_a_category(self) -> ManifestItem:
         if self.category_id is not None and self.category_ai:
             raise ValueError("Choose a category or let AI choose, not both")
+        if self.target_account_id is not None and self.target_ai:
+            raise ValueError("Choose a Page or let AI choose, not both")
         return self
 
 

@@ -4,7 +4,7 @@ idempotency, concurrency, scheduling, reconciliation, adapters. Needs TEST_DATAB
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -17,6 +17,7 @@ from affilio.core.config import get_settings
 from affilio.core.enums import MembershipRole, Platform, PublicationStatus
 from affilio.db.session import dispose_engine
 from affilio.modules.identity.models import AuditEvent
+from affilio.modules.media.models import MediaAsset
 from affilio.modules.publishing import lifecycle
 from affilio.modules.publishing.adapters import get_adapter, register_adapter
 from affilio.modules.publishing.adapters.facebook import FacebookReelsAdapter
@@ -72,6 +73,18 @@ def world(api: TestClient, db_session: Session, organization, media_dirs) -> dic
         api, media_asset_ids=[str(final.id)], social_account_ids=[page_a["id"]]
     )
     return {"final": final, "page_a": page_a, "page_b": page_b, "link": link, "campaign": campaign}
+
+
+@pytest.fixture
+def new_final(db_session: Session, organization, media_dirs) -> Callable[[], MediaAsset]:
+    """Another approved final. R1E, ADR 0030: a video is posted once on a platform, so a
+    test that needs several Facebook publications gives each one its own video."""
+    made = iter(range(2, 100))
+
+    def make() -> MediaAsset:
+        return make_final(db_session, organization, media_dirs, f"final_v{next(made)}.mp4")
+
+    return make
 
 
 def _future(minutes: int = 120) -> str:
@@ -388,32 +401,52 @@ def test_unapproved_media_and_disabled_target_rejected(
     )
 
 
-def test_multi_page_unique_content_and_multi_link_order(api: TestClient, world: dict) -> None:
+def test_multi_page_unique_content_and_multi_link_order(
+    api: TestClient, world: dict, new_final
+) -> None:
     link2 = add_link(api, "Second link")
     link3 = add_link(api, "Third link")
-    resp = api.post(
+    item_a = {
+        "social_account_id": world["page_a"]["id"],
+        "caption": "Caption for A",
+        "link_ids": [link3["id"], world["link"]["id"]],
+    }
+    item_b = {
+        "social_account_id": world["page_b"]["id"],
+        "caption": "Caption for B",
+        "link_ids": [world["link"]["id"], link2["id"], link3["id"]],
+        "hashtags": ["b"],
+    }
+    # R1E, ADR 0030: one video on two Facebook Pages is refused, and nothing is created.
+    both = api.post(
         "/api/v1/publishing/publications/batch",
         json={
             "campaign_id": world["campaign"]["id"],
             "media_asset_id": str(world["final"].id),
-            "items": [
-                {
-                    "social_account_id": world["page_a"]["id"],
-                    "caption": "Caption for A",
-                    "link_ids": [link3["id"], world["link"]["id"]],
-                },
-                {
-                    "social_account_id": world["page_b"]["id"],
-                    "caption": "Caption for B",
-                    "link_ids": [world["link"]["id"], link2["id"], link3["id"]],
-                    "hashtags": ["b"],
-                },
-            ],
+            "items": [item_a, item_b],
         },
     )
-    assert resp.status_code == 201, resp.text
-    created = resp.json()["created"]
-    assert len(created) == 2 and resp.json()["reused"] == []
+    assert both.status_code == 409, both.text
+    assert both.json()["error"]["code"] == "duplicate_publication"
+    assert both.json()["error"]["details"]["code"] == "posted_once"
+    assert both.json()["error"]["details"]["platform"] == "facebook"
+    assert api.get("/api/v1/publishing/publications").json()["total"] == 0
+    # Each Page gets its own video, with its own content.
+    created = []
+    for video, item in [(world["final"], item_a), (new_final(), item_b)]:
+        resp = api.post(
+            "/api/v1/publishing/publications/batch",
+            json={
+                "campaign_id": world["campaign"]["id"],
+                "media_asset_id": str(video.id),
+                "items": [item],
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["reused"] == []
+        created += resp.json()["created"]
+    assert len(created) == 2
+    assert created[0]["media_asset_id"] != created[1]["media_asset_id"]
     by_account = {c["social_account_id"]: c for c in created}
     a, b = by_account[world["page_a"]["id"]], by_account[world["page_b"]["id"]]
     assert a["caption"] == "Caption for A" and b["caption"] == "Caption for B"
@@ -467,7 +500,7 @@ def test_multi_page_unique_content_and_multi_link_order(api: TestClient, world: 
 
 
 def test_edit_after_approval_invalidates_snapshot(
-    api: TestClient, db_session: Session, world: dict
+    api: TestClient, db_session: Session, world: dict, new_final
 ) -> None:
     job = create_publication(
         api, world["campaign"]["id"], str(world["final"].id), world["page_a"]["id"]
@@ -497,7 +530,7 @@ def test_edit_after_approval_invalidates_snapshot(
     submitted = act(
         api,
         create_publication(
-            api, world["campaign"]["id"], str(world["final"].id), world["page_b"]["id"]
+            api, world["campaign"]["id"], str(new_final().id), world["page_b"]["id"]
         ),
         "submit",
     )
@@ -570,7 +603,7 @@ def test_invalid_transitions_and_rbac_on_actions(
     )
 
 
-def test_scheduling_rules_and_conflicts(api: TestClient, world: dict) -> None:
+def test_scheduling_rules_and_conflicts(api: TestClient, world: dict, new_final) -> None:
     job_a = approve_flow(
         api,
         create_publication(
@@ -594,12 +627,12 @@ def test_scheduling_rules_and_conflicts(api: TestClient, world: dict) -> None:
     assert job_a["scheduled_at"].startswith("2030-01-01T17:00:00")  # stored in UTC
 
     make_second = create_publication(
-        api, world["campaign"]["id"], str(world["final"].id), world["page_b"]["id"]
+        api, world["campaign"]["id"], str(new_final().id), world["page_b"]["id"]
     )
-    # Same account, second intent via another campaign → conflict window applies.
+    # Same account, another video via another campaign → conflict window applies.
     campaign2 = create_campaign(api, "Second campaign")
     job_a2 = approve_flow(
-        api, create_publication(api, campaign2["id"], str(world["final"].id), world["page_a"]["id"])
+        api, create_publication(api, campaign2["id"], str(new_final().id), world["page_a"]["id"])
     )
     conflict = act(api, job_a2, "schedule", expected=409, scheduled_at="2030-01-01T17:20:00+00:00")
     assert conflict["error"]["code"] == "schedule_conflict"
@@ -676,19 +709,33 @@ def test_idempotency_and_duplicate_publications(api: TestClient, world: dict) ->
     no_key = {k: v for k, v in body.items() if k != "idempotency_key"}
     dup = api.post("/api/v1/publishing/publications", json=no_key)
     assert dup.status_code == 409 and dup.json()["error"]["code"] == "duplicate_publication"
+    assert dup.json()["error"]["details"]["publication_id"] == first.json()["id"]
     # Batch reuse reports the existing job instead of failing.
+    reuse = {"social_account_id": world["page_a"]["id"], "idempotency_key": "composer-1"}
     batch = api.post(
         "/api/v1/publishing/publications/batch",
         json={
             "campaign_id": body["campaign_id"],
             "media_asset_id": body["media_asset_id"],
-            "items": [
-                {"social_account_id": world["page_a"]["id"], "idempotency_key": "composer-1"},
-                {"social_account_id": world["page_b"]["id"], "caption": "new"},
-            ],
+            "items": [reuse],
         },
-    ).json()
-    assert len(batch["reused"]) == 1 and len(batch["created"]) == 1
+    )
+    assert batch.status_code == 201, batch.text
+    assert [j["id"] for j in batch.json()["reused"]] == [first.json()["id"]]
+    assert batch.json()["created"] == []
+    # R1E, ADR 0030: the reused job is this video's one post on the platform, so the same
+    # batch cannot add a second Page for it; the whole batch is refused.
+    mixed = api.post(
+        "/api/v1/publishing/publications/batch",
+        json={
+            "campaign_id": body["campaign_id"],
+            "media_asset_id": body["media_asset_id"],
+            "items": [reuse, {"social_account_id": world["page_b"]["id"], "caption": "new"}],
+        },
+    )
+    assert mixed.status_code == 409, mixed.text
+    assert mixed.json()["error"]["details"]["code"] == "posted_once"
+    assert api.get("/api/v1/publishing/publications").json()["total"] == 1
 
 
 def test_optimistic_locking_rejects_stale_versions(api: TestClient, world: dict) -> None:
@@ -727,6 +774,7 @@ def test_failure_retry_and_reconciliation(
     organization,
     world: dict,
     fake_adapter: FakeNetworkAdapter,
+    new_final,
 ) -> None:
     job = approve_flow(
         api,
@@ -782,7 +830,7 @@ def test_failure_retry_and_reconciliation(
     other = approve_flow(
         api,
         create_publication(
-            api, world["campaign"]["id"], str(world["final"].id), world["page_b"]["id"]
+            api, world["campaign"]["id"], str(new_final().id), world["page_b"]["id"]
         ),
     )
     other = act(api, act(api, other, "start"), "fail", reason="unsure", outcome="ambiguous")
@@ -795,7 +843,7 @@ def test_failure_retry_and_reconciliation(
     assert act(api, not_published, "revise")["status"] == "draft"
 
 
-def test_duplicate_evidence_is_rejected(api: TestClient, world: dict) -> None:
+def test_duplicate_evidence_is_rejected(api: TestClient, world: dict, new_final) -> None:
     job_a = act(
         api,
         approve_flow(
@@ -811,7 +859,7 @@ def test_duplicate_evidence_is_rejected(api: TestClient, world: dict) -> None:
         api,
         approve_flow(
             api,
-            create_publication(api, campaign2["id"], str(world["final"].id), world["page_a"]["id"]),
+            create_publication(api, campaign2["id"], str(new_final().id), world["page_a"]["id"]),
         ),
         "start",
     )
@@ -820,7 +868,7 @@ def test_duplicate_evidence_is_rejected(api: TestClient, world: dict) -> None:
         approve_flow(
             api,
             create_publication(
-                api, world["campaign"]["id"], str(world["final"].id), world["page_b"]["id"]
+                api, world["campaign"]["id"], str(new_final().id), world["page_b"]["id"]
             ),
         ),
         "start",
@@ -862,11 +910,23 @@ def test_cancel_and_listing_filters(api: TestClient, world: dict) -> None:
     job = create_publication(
         api, world["campaign"]["id"], str(world["final"].id), world["page_a"]["id"], title="Alpha"
     )
+    on_b = {
+        "campaign_id": world["campaign"]["id"],
+        "media_asset_id": str(world["final"].id),
+        "social_account_id": world["page_b"]["id"],
+        "title": "Beta",
+    }
+    # R1E, ADR 0030: while the draft stands, the video cannot go to another Facebook Page.
+    refused = api.post("/api/v1/publishing/publications", json=on_b)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["details"]["code"] == "posted_once"
+    assert refused.json()["error"]["details"]["publication_id"] == job["id"]
+    cancelled = act(api, job, "cancel", note="not needed")
+    assert cancelled["status"] == "cancelled" and cancelled["allowed_actions"] == []
+    # A cancelled post does not count: the same video may now go to the other Page.
     other = create_publication(
         api, world["campaign"]["id"], str(world["final"].id), world["page_b"]["id"], title="Beta"
     )
-    cancelled = act(api, job, "cancel", note="not needed")
-    assert cancelled["status"] == "cancelled" and cancelled["allowed_actions"] == []
     listing = api.get("/api/v1/publishing/publications", params={"status": "draft"}).json()
     assert [i["id"] for i in listing["items"]] == [other["id"]]
     assert api.get("/api/v1/publishing/publications", params={"q": "alph"}).json()["total"] == 1

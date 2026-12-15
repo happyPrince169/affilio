@@ -64,13 +64,18 @@ def world(api: TestClient, db_session: Session, organization, media_dirs) -> dic
     pages = connect_pages(api)
     asset = make_final(db_session, organization, media_dirs, "reel_v1.mp4")
     campaign = create_campaign(api, "Engine campaign")
-    return {"pages": pages, "asset": asset, "campaign": campaign}
+
+    def another(name: str):
+        """One more approved final: a video is posted once on a platform (R1E, ADR 0030)."""
+        return make_final(db_session, organization, media_dirs, name)
+
+    return {"pages": pages, "asset": asset, "campaign": campaign, "another": another}
 
 
-def _job(api: TestClient, world: dict, page: str = ALPHA, **kw) -> dict:
-    return make_job(
-        api, world["campaign"]["id"], str(world["asset"].id), world["pages"][page]["id"], **kw
-    )
+def _job(api: TestClient, world: dict, page: str = ALPHA, *, asset=None, **kw) -> dict:
+    """`asset` is the video when it is not the world's: each publication has its own."""
+    video = world["asset"] if asset is None else asset
+    return make_job(api, world["campaign"]["id"], str(video.id), world["pages"][page]["id"], **kw)
 
 
 def _mock_fault(api: TestClient, account_id: str, fault: str) -> None:
@@ -87,8 +92,25 @@ def _mock_fault(api: TestClient, account_id: str, fault: str) -> None:
 def test_one_video_publishes_to_two_pages_independently(
     api: TestClient, world: dict, db_session: Session
 ) -> None:
+    """R1E, ADR 0030: a video is posted once on a platform, so the second Page is refused the
+    same video; with a video each, the two Pages still publish independently."""
     alpha = start_job(api, _job(api, world, ALPHA, caption="Alpha caption"))
-    gamma = start_job(api, _job(api, world, GAMMA, caption="Gamma caption"))
+    refused = api.post(
+        "/api/v1/publishing/publications",
+        json={
+            "campaign_id": world["campaign"]["id"],
+            "media_asset_id": str(world["asset"].id),
+            "social_account_id": world["pages"][GAMMA]["id"],
+            "caption": "Gamma caption",
+        },
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "duplicate_publication"
+    assert refused.json()["error"]["details"]["code"] == "posted_once"
+    assert refused.json()["error"]["details"]["publication_id"] == alpha["id"]
+    gamma = start_job(
+        api, _job(api, world, GAMMA, asset=world["another"]("reel_v2.mp4"), caption="Gamma caption")
+    )
     for job in (alpha, gamma):
         assert job["status"] == "publishing" and job["publish_mode"] == "api"
         assert job["upload"]["phase"] == "pending" and job["upload"]["is_mock"]
@@ -158,9 +180,10 @@ def test_scheduled_jobs_publish_only_after_their_time_and_only_when_eligible(
     api: TestClient, world: dict, db_session: Session
 ) -> None:
     due = _job(api, world, ALPHA)
-    future = _job(api, world, GAMMA)
+    future = _job(api, world, GAMMA, asset=world["another"]("reel_v2.mp4"))
     manual = register_page(api, "Manual page", external_account_id="555")
-    assisted = make_job(api, world["campaign"]["id"], str(world["asset"].id), manual["id"])
+    third = world["another"]("reel_v3.mp4")
+    assisted = make_job(api, world["campaign"]["id"], str(third.id), manual["id"])
     set_scheduled(db_session, due["id"], past())
     set_scheduled(db_session, future["id"], datetime.now(UTC) + timedelta(hours=2))
     set_scheduled(db_session, assisted["id"], past())
@@ -259,7 +282,7 @@ def test_approval_revocation_and_cancellation_stop_the_engine(
     drive()
     assert upload_rows(db_session, job["id"]) == []  # no approved snapshot → never dispatched
     # A job that leaves PUBLISHING while an upload is live is abandoned, never finished.
-    other = start_job(api, _job(api, world, GAMMA))
+    other = start_job(api, _job(api, world, GAMMA, asset=world["another"]("reel_v2.mp4")))
     drive(stop_when=lambda r: r.phase_after == UploadPhase.UPLOADING)
     row = db_session.get(PublicationJob, uuid.UUID(other["id"]))
     row.status = "cancelled"
@@ -514,7 +537,7 @@ def test_concurrent_claims_never_hand_the_same_upload_to_two_workers(
     api: TestClient, world: dict, db_session: Session
 ) -> None:
     alpha = start_job(api, _job(api, world, ALPHA))
-    gamma = start_job(api, _job(api, world, GAMMA))
+    gamma = start_job(api, _job(api, world, GAMMA, asset=world["another"]("reel_v2.mp4")))
     factory = get_session_factory()
     claimed: dict[str, list[uuid.UUID]] = {}
     barrier = threading.Barrier(2)
@@ -544,8 +567,9 @@ def test_per_page_serialization_one_upload_at_a_time(
 ) -> None:
     second = create_campaign(api, "Second campaign")
     first_job = start_job(api, _job(api, world, ALPHA))
+    other = world["another"]("reel_v2.mp4")
     second_job = start_job(
-        api, make_job(api, second["id"], str(world["asset"].id), world["pages"][ALPHA]["id"])
+        api, make_job(api, second["id"], str(other.id), world["pages"][ALPHA]["id"])
     )
     with get_session_factory()() as session:
         ids = engine.claim_uploads(session, worker_id="w", limit=10, lease_seconds=60)
@@ -571,9 +595,8 @@ def test_daily_quota_holds_the_page(
     drive()
     assert refresh(api, first["id"])["status"] == "published"
     second_campaign = create_campaign(api, "Quota campaign")
-    second = make_job(
-        api, second_campaign["id"], str(world["asset"].id), world["pages"][ALPHA]["id"]
-    )
+    other = world["another"]("reel_v2.mp4")
+    second = make_job(api, second_campaign["id"], str(other.id), world["pages"][ALPHA]["id"])
     set_scheduled(db_session, second["id"], past())
     drive()
     after = refresh(api, second["id"])

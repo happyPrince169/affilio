@@ -314,3 +314,55 @@ def test_the_api_is_for_admins_and_says_why_it_refuses(long, monkeypatch, media_
         get_settings.cache_clear()
     assert world.session.scalar(select(func.count()).select_from(StudioLocalization)) == 1
     assert localize is not None
+
+
+def test_the_planner_is_told_the_page_and_the_order_of_the_parts(long, organization) -> None:
+    """R1E: what Autopilot learns about finals made from a Reup source (`targets.plans_for`)."""
+    from affilio.modules.accounts.models import SocialAccount
+    from affilio.modules.studio import targets
+
+    bench, row = long
+    session, settings = bench.world.session, bench.settings
+    plan = cut_plans.ask(session, bench.fresh(row.id))
+    session.commit()
+    assert cut_plans.run_next(bench.world.factory, settings, cutter=FakeCutter(starts=(1, 3, 5)))
+    cut_plans.confirm(session, settings, _plan(bench, plan.id), None)
+    session.commit()
+    for _ in range(2):  # the third part is not rendered yet
+        assert bench.world.run().status == StudioEditStatus.SUCCEEDED
+    view = cut_plans.response(session, settings, _plan(bench, plan.id))
+    made = [p["final_asset_id"] for p in view["parts"]]
+    assert made[0] and made[1] and made[2] is None
+    long_final = bench.fresh(row.id).edit.final_asset_id
+
+    # The source is a video taken from elsewhere, sent to a Page.
+    page = SocialAccount(
+        organization_id=organization.id,
+        platform="facebook",
+        account_type="page",
+        display_name="Shop Page",
+    )
+    session.add(page)
+    session.flush()
+    source = bench.fresh(row.id).source
+    source.source_platform = source.source_platform or "douyin"
+    source.target_account_id = page.id
+    session.commit()
+
+    known = targets.plans_for(session, organization.id, [made[0], made[1], long_final])
+    assert {k: v.target_account_id for k, v in known.items()} == {
+        made[0]: page.id,
+        made[1]: page.id,
+        long_final: page.id,
+    }
+    first, second = known[made[0]], known[made[1]]
+    assert (first.index, second.index) == (0, 1) and first.series == second.series
+    assert [(p.final_asset_id, p.dropped) for p in first.series.parts] == [
+        (made[0], False),
+        (made[1], False),
+        (None, False),
+    ]
+    assert known[long_final].series is None  # the long version is not a part
+    assert targets.is_reup_final(session, made[0])
+    # A video that came from nowhere else is not in the answer.
+    assert targets.plans_for(session, organization.id, [organization.id]) == {}

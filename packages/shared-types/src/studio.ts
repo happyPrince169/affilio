@@ -378,6 +378,17 @@ export interface ReupCategoryOptions {
   ai_available: boolean;
 }
 
+/** A Page a source can be sent to (R1E): its id and its name. */
+export interface ReupPage {
+  id: string;
+  name: string;
+}
+
+export interface ReupPageOptions {
+  pages: ReupPage[];
+  ai_available: boolean;
+}
+
 export interface ReupSource {
   /** Where its Vietnamese version stands (S1.2); null or absent when none was asked for. */
   localization_state?: StudioLocalizationState | null;
@@ -407,6 +418,10 @@ export interface ReupSource {
   category: ReupCategory | null;
   category_origin: "import" | "ai" | "operator" | null;
   category_ai_state: "pending" | "failed" | null;
+  /** R1E: the Page this video will be posted on, once; null while none is chosen. */
+  target?: ReupPage | null;
+  target_origin?: "import" | "ai" | "operator" | null;
+  target_ai_state?: "pending" | "failed" | null;
   details: ReupSourceDetails | null;
 }
 

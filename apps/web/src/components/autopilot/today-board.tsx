@@ -44,6 +44,8 @@ export const SKIP_LABEL: Record<SkipReason, string> = {
   no_affiliate_link: "product has no affiliate link",
   already_planned_today: "already planned today",
   already_on_every_page: "already posted on every autopilot Page",
+  target_page_unavailable: "the Page it was sent to cannot take posts now",
+  waiting_for_earlier_part: "waiting for an earlier part of the same video",
   no_page_capacity: "no free time left on the Pages today",
   blocked_by_page_rules: "blocked by a Page's category rules",
   could_not_create: "could not be created",

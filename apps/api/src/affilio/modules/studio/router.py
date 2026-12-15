@@ -40,6 +40,7 @@ from affilio.modules.studio import (
     reup,
     screen_text,
     service,
+    targets,
     workers,
 )
 from affilio.modules.studio import schemas as s
@@ -810,6 +811,22 @@ def list_source_categories(session: DbSession, actor: CurrentActor, settings: Se
     )
 
 
+@router.get(
+    "/reup/pages",
+    response_model=s.PageOptions,
+    summary="Pages a source can be sent to",
+)
+def list_source_pages(session: DbSession, actor: CurrentActor, settings: SettingsDep):
+    """The organization's Pages by id and name, for the library and for the extension."""
+    return s.PageOptions(
+        pages=[
+            s.PageChoice(id=page.id, name=page.display_name)
+            for page in targets.page_choices(session, actor.organization_id)
+        ],
+        ai_available=reup.ai_available(settings),
+    )
+
+
 @router.get("/reup/sources", response_model=s.SourcePage, summary="Search the source library")
 def list_sources(
     workspace_id: uuid.UUID,
@@ -824,6 +841,8 @@ def list_sources(
     batch: Annotated[str | None, Query(max_length=128)] = None,
     category_id: uuid.UUID | None = None,
     uncategorized: bool = False,
+    target_account_id: uuid.UUID | None = None,
+    untargeted: bool = False,
     date_from: date | None = None,
     date_to: date | None = None,
     page: Page = 1,
@@ -842,6 +861,8 @@ def list_sources(
             batch=batch,
             category_id=category_id,
             uncategorized=uncategorized,
+            target_account_id=target_account_id,
+            untargeted=untargeted,
             date_from=date_from,
             date_to=date_to,
             page=page,
@@ -872,6 +893,32 @@ def classify_sources(body: s.BulkClassify, session: DbSession, identity: Require
     result = reup.classify_many(session, actor_of(identity), body, identity=identity)
     session.commit()
     return result
+
+
+@router.post(
+    "/reup/sources/target",
+    response_model=s.TargetResult,
+    summary="Send sources to a Page (or to none)",
+)
+def target_sources(body: s.BulkTarget, session: DbSession, identity: RequireEditor):
+    changed = targets.set_many(
+        session, actor_of(identity), body.ids, body.account_id, identity=identity
+    )
+    session.commit()
+    return s.TargetResult(changed=changed)
+
+
+@router.post(
+    "/reup/sources/target/ai",
+    response_model=s.TargetResult,
+    summary="Ask AI to choose a Page for sources that have none",
+)
+def target_sources_by_ai(
+    body: s.BulkTargetAi, session: DbSession, identity: RequireEditor, settings: SettingsDep
+):
+    asked = targets.ask_ai(session, actor_of(identity), body.ids, settings)
+    session.commit()
+    return s.TargetResult(changed=asked)
 
 
 @router.get("/reup/sources/{studio_asset_id}", response_model=s.SourceResponse)

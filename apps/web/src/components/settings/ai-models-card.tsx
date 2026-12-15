@@ -16,6 +16,10 @@ export const AI_JOB_LABELS: Record<AiJobName, { name: string; what: string }> = 
     name: "Category of a Reup source",
     what: "Picks a product category for an imported video.",
   },
+  page_choice: {
+    name: "Page of a Reup source",
+    what: "Picks the Page an imported video will be posted on.",
+  },
   script: {
     name: "Vietnamese script",
     what: "Writes the Vietnamese lines of a localized video.",

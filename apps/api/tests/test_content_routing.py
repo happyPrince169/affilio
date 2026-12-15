@@ -648,8 +648,11 @@ def test_recommendations_to_drafts_preserve_safeguards(
     rule(api, root, "home-living", taxonomy["home"]["id"])
     rule(api, root, "home-living/kitchen", taxonomy["kitchen"]["id"])
     drop_final(media_dirs, "home-living/kitchen/airfryer.mp4", seed=21)
+    drop_final(media_dirs, "home-living/kitchen/blender.mp4", seed=22)
     scan_root(db_session, organization.id, media_dirs, "finals")
     asset = asset_by_path(db_session, organization, "home-living/kitchen/airfryer.mp4")
+    # R1E, ADR 0030: a video is posted once on a platform, so the second Page gets its own.
+    second = asset_by_path(db_session, organization, "home-living/kitchen/blender.mp4")
     home = register_page(api, "Home Page")
     deals = register_page(api, "Deals Page")
     set_profile(
@@ -686,8 +689,9 @@ def test_recommendations_to_drafts_preserve_safeguards(
         params={"media_asset_id": str(asset.id), "campaign_id": campaign["id"]},
     ).json()
     assert rec["media_approved"] is True
-    # Operator picks the recommended page and, explicitly, the low-relevance one
-    batch = api.post(
+    api.post(f"/api/v1/media/assets/{second.id}/handoff", json={"status": "approved", "note": "ok"})
+    # One video on two Facebook Pages is refused as a whole: nothing is created.
+    both = api.post(
         "/api/v1/publishing/publications/batch",
         json={
             "campaign_id": campaign["id"],
@@ -697,14 +701,42 @@ def test_recommendations_to_drafts_preserve_safeguards(
                 {"social_account_id": deals["id"], "caption": "Deals caption"},
             ],
         },
-    ).json()
+    )
+    assert both.status_code == 409 and both.json()["error"]["code"] == "duplicate_publication"
+    assert both.json()["error"]["details"]["code"] == "posted_once"
+    listed = api.get("/api/v1/publishing/publications", params={"campaign_id": campaign["id"]})
+    assert listed.json()["total"] == 0
+    # Operator picks the recommended page and, explicitly with another video, the
+    # low-relevance one
+    created = []
+    for video, page, caption in [
+        (asset, home, "Home caption"),
+        (second, deals, "Deals caption"),
+    ]:
+        made = api.post(
+            "/api/v1/publishing/publications/batch",
+            json={
+                "campaign_id": campaign["id"],
+                "media_asset_id": str(video.id),
+                "items": [{"social_account_id": page["id"], "caption": caption}],
+            },
+        )
+        assert made.status_code == 201, made.text
+        created += made.json()["created"]
+    batch = {"created": created}
     assert len(batch["created"]) == 2 and {c["status"] for c in batch["created"]} == {"draft"}
     assert {c["caption"] for c in batch["created"]} == {"Home caption", "Deals caption"}
     rec = api.get(
         "/api/v1/distribution/recommendations",
         params={"media_asset_id": str(asset.id), "campaign_id": campaign["id"]},
     ).json()
-    assert all(r["already_targeted"] for r in rec["recommended"] + rec["low_relevance"])
+    assert all(r["already_targeted"] for r in rec["recommended"])
+    assert not any(r["already_targeted"] for r in rec["low_relevance"])
+    rec = api.get(
+        "/api/v1/distribution/recommendations",
+        params={"media_asset_id": str(second.id), "campaign_id": campaign["id"]},
+    ).json()
+    assert [r["already_targeted"] for r in rec["low_relevance"]] == [True]
     # Duplicate drafts prevented
     dup = api.post(
         "/api/v1/publishing/publications",
@@ -725,6 +757,10 @@ def test_recommendations_to_drafts_preserve_safeguards(
         media_dirs.finals / "home-living/kitchen/airfryer.mp4",
         media_dirs.finals / "home-living/airfryer.mp4",
     )
+    shutil.move(
+        media_dirs.finals / "home-living/kitchen/blender.mp4",
+        media_dirs.finals / "home-living/blender.mp4",
+    )
     scan_root(db_session, organization.id, media_dirs, "finals")
     detail = api.get(f"/api/v1/publishing/publications/{job['id']}").json()
     assert detail["classification_stale"] is True and detail["status"] == "approved"
@@ -734,7 +770,7 @@ def test_recommendations_to_drafts_preserve_safeguards(
     assert (
         row.media["relative_path"] == "home-living/kitchen/airfryer.mp4"
     )  # immutable snapshot keeps the old path
-    # Draft (unapproved) publication is not flagged
+    # Draft (unapproved) publication is not flagged, though its video moved as well
     other = next(c for c in batch["created"] if c["social_account_id"] == deals["id"])
     assert (
         api.get(f"/api/v1/publishing/publications/{other['id']}").json()["classification_stale"]

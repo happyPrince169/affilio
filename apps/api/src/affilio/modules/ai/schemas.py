@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-AiJobName = Literal["caption", "source_category", "script", "screen_text", "cut"]
+AiJobName = Literal["caption", "source_category", "page_choice", "script", "screen_text", "cut"]
 
 
 class AiChoice(BaseModel):

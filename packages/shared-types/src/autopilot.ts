@@ -32,6 +32,8 @@ export type SkipReason =
   | "no_affiliate_link"
   | "already_planned_today"
   | "already_on_every_page"
+  | "target_page_unavailable"
+  | "waiting_for_earlier_part"
   | "no_page_capacity"
   | "blocked_by_page_rules"
   | "could_not_create";

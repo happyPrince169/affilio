@@ -46,7 +46,7 @@ from affilio.modules.media.upload_storage import (
     new_staging_name,
     sanitize_filename,
 )
-from affilio.modules.studio import ingest, localize, reup
+from affilio.modules.studio import ingest, localize, reup, targets
 from affilio.modules.studio import schemas as s
 from affilio.modules.studio.models import StudioAsset
 
@@ -127,6 +127,10 @@ def create(
         reup.product_category(session, actor.organization_id, body.item.category_id)
     if body.item.category_ai and not reup.ai_available(settings):
         raise reup.StudioError("AI categorising is not set up on this server")
+    if body.item.target_account_id is not None:
+        targets.page_for(session, actor.organization_id, body.item.target_account_id)
+    if body.item.target_ai and not reup.ai_available(settings):
+        raise reup.StudioError("AI is not set up on this server")
     _refuse_known_video(session, workspace.id, body.item)
     _drop_partials(session, actor, identity.user.id, workspace.id, body, staging)
     uploads.check_quotas(

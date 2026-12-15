@@ -1,6 +1,7 @@
 import { canonicalUrl, readPage } from "./douyin.js";
 import {
   categoryOptions,
+  pageOptions,
   createApi,
   fetchMedia,
   fileName,
@@ -38,14 +39,17 @@ async function connection() {
 }
 
 const chosenCategory = async () => (await chrome.storage.sync.get("category")).category ?? "";
+const chosenPage = async () => (await chrome.storage.sync.get("page")).page ?? "";
 
 /** For the panel and the popup: the choices, or none when AFFILIO cannot be asked right now. */
 async function categoryChoices() {
   try {
     const { api } = await connection();
-    return (await categoryOptions(api)) ?? { categories: [], ai_available: false };
+    const options = (await categoryOptions(api)) ?? { categories: [], ai_available: false };
+    // R1E: the Pages a video can be sent to travel with the categories.
+    return { ...options, pages: (await pageOptions(api))?.pages ?? [] };
   } catch {
-    return { categories: [], ai_available: false };
+    return { categories: [], ai_available: false, pages: [] };
   }
 }
 
@@ -116,7 +120,12 @@ async function importSteps(page, media, report, signal) {
           creatorId: media.creatorId,
           details: media.details,
         },
-        { choice: await chosenCategory(), options: await categoryOptions(api) },
+        {
+          choice: await chosenCategory(),
+          options: await categoryOptions(api),
+          page: await chosenPage(),
+          pages: await pageOptions(api),
+        },
       ),
     },
     {
@@ -274,7 +283,7 @@ chrome.runtime.onConnect.addListener((port) => {
             url,
             message.media,
             (p) => reply({ type: "queue", id, event: "progress", ...p }),
-            { choice: await chosenCategory() },
+            { choice: await chosenCategory(), target: await chosenPage() },
           );
           reply({ type: "queue", id, event: "done", ...result });
         } catch (error) {

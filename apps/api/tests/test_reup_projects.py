@@ -336,14 +336,27 @@ def test_confirmed_once_until_the_sources_change(desk: Desk, db_session) -> None
 
     confirm(desk, final_id)
     act(desk.client, first, "approve")
+    # R1E, ADR 0030: a video is posted once on a platform, so the same video on another
+    # Facebook Page is refused; its next destination is a channel on another platform.
+    next_campaign = create_campaign(desk.client, "D")
+    other_page = register_page(desk.client, "Second Page")
+    taken = desk.client.post(
+        "/api/v1/publishing/publications",
+        json={
+            "campaign_id": next_campaign["id"],
+            "media_asset_id": str(final_id),
+            "social_account_id": other_page["id"],
+        },
+    )
+    assert taken.status_code == 409, taken.text
+    assert taken.json()["error"]["details"]["code"] == "posted_once"
+    channel = register_page(desk.client, "Clips channel", platform="tiktok", account_type="channel")
     second = act(
         desk.client,
-        create_publication(
-            desk.client, create_campaign(desk.client, "D")["id"], str(final_id), page["id"]
-        ),
+        create_publication(desk.client, next_campaign["id"], str(final_id), channel["id"]),
         "submit",
     )
-    act(desk.client, second, "approve")  # another Page: no second question
+    act(desk.client, second, "approve")  # another destination: no second question
     confirm(desk, final_id)  # repeating it records nothing new
     count = select(func.count()).where(MediaUsageConfirmation.final_asset_id == final_id)
     assert db_session.scalar(count) == 1

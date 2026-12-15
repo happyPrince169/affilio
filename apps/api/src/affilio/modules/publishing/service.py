@@ -1070,6 +1070,28 @@ def create_job(
         raise CampaignClosedError("Campaign is closed; reopen it to add publications")
     asset = _require_approved_final(session, organization_id, data.media_asset_id)
     account = _require_usable_account(session, organization_id, data.social_account_id)
+    # R1E, ADR 0030: a video is posted once on a platform. Another channel may have it only
+    # on another platform. A cancelled post does not count; a failed one is retried in place.
+    taken = session.scalar(
+        select(PublicationJob.id)
+        .where(
+            PublicationJob.organization_id == organization_id,
+            PublicationJob.media_asset_id == asset.id,
+            PublicationJob.platform == account.platform,
+            PublicationJob.status != PublicationStatus.CANCELLED,
+        )
+        .limit(1)
+    )
+    if taken is not None:
+        raise DuplicatePublicationError(
+            "This video already has a post on this platform; a video is posted once",
+            details={
+                "code": "posted_once",
+                "publication_id": str(taken),
+                "media_asset_id": str(asset.id),
+                "platform": account.platform.value,
+            },
+        )
     add_campaign_media(session, organization_id, campaign, [asset.id])
     add_campaign_targets(session, organization_id, campaign, [account.id])
     if data.scheduled_at is not None:
@@ -2387,6 +2409,19 @@ def placements(
             )
         )
     ]
+
+
+def posted_on(session: Session, organization_id: uuid.UUID, platform: Platform) -> set[uuid.UUID]:
+    """The videos that already have a post on `platform` that is not cancelled."""
+    return set(
+        session.scalars(
+            select(PublicationJob.media_asset_id).where(
+                PublicationJob.organization_id == organization_id,
+                PublicationJob.platform == platform,
+                PublicationJob.status != PublicationStatus.CANCELLED,
+            )
+        )
+    )
 
 
 def autopilot_jobs(

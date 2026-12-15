@@ -686,7 +686,10 @@ def test_every_publishing_step_refuses_until_confirmed(
     assert "confirm" in shown["target_blocked_reason"] and not shown["revalidation_required"]
     listed = api.get("/api/v1/publishing/publications").json()["items"][0]
     assert listed["target_blocked_reason"] == shown["target_blocked_reason"]
-    second = create_publication(api, create_campaign(api, "D")["id"], str(final.id), page["id"])
+    # R1E, ADR 0030: a video is posted once on a platform, so its second destination is a
+    # channel on another platform.
+    channel = register_page(api, "Clips channel", platform="tiktok", account_type="channel")
+    second = create_publication(api, create_campaign(api, "D")["id"], str(final.id), channel["id"])
     second = act(api, second, "submit")  # a draft may be prepared …
     assert (
         act(api, second, "approve", expected=409)["error"]["code"] == "usage_confirmation_required"
@@ -759,16 +762,32 @@ def test_nothing_becomes_visible_when_sources_change_during_the_upload(
     assert MockMetaProvider.finish_count(upload.provider_video_id) == 0
     assert refresh(api, job["id"])["status"] == "failed"
     # Confirmed once, the ordinary retry goes through without another prompt, as does the
-    # next Page.
+    # next destination.
     confirm(api, final)
     retried = act(api, refresh(api, job["id"]), "retry")
     start_job(api, retried)
     drive()
     assert refresh(api, job["id"])["status"] == "published"
-    other = make_job(api, create_campaign(api, "D")["id"], str(final.id), pages[GAMMA]["id"])
-    start_job(api, other)
-    drive()
-    assert refresh(api, other["id"])["status"] == "published"
+    # R1E, ADR 0030: the video has its Facebook post, so the next Page is refused and the
+    # next destination is a channel on another platform, posted by hand.
+    next_campaign = create_campaign(api, "D")
+    refused = api.post(
+        "/api/v1/publishing/publications",
+        json={
+            "campaign_id": next_campaign["id"],
+            "media_asset_id": str(final.id),
+            "social_account_id": pages[GAMMA]["id"],
+        },
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["details"]["code"] == "posted_once"
+    channel = register_page(api, "Clips channel", platform="tiktok", account_type="channel")
+    other = start_job(api, make_job(api, next_campaign["id"], str(final.id), channel["id"]))
+    assert other["status"] == "publishing" and other["publish_mode"] == "assisted"
+    done = act(
+        api, other, "confirm", external_post_url="https://www.tiktok.com/@clips/video/7300000001"
+    )
+    assert done["status"] == "published"
 
 
 def test_upload_never_starts_for_a_blocked_final(

@@ -8,6 +8,7 @@
 import { canonicalUrl, readPage } from "./douyin.js";
 import {
   categoryOptions,
+  pageOptions,
   fetchMedia,
   fileName,
   importItem,
@@ -80,7 +81,7 @@ export function createQueue({
   }
 
   /** One click on one video: fetch its file now and keep it. */
-  async function add(url, media, report = () => undefined, { choice = "" } = {}) {
+  async function add(url, media, report = () => undefined, { choice = "", target = "" } = {}) {
     const page = readPage(url);
     if (page.kind !== "video") {
       throw new StepError(
@@ -124,6 +125,8 @@ export function createQueue({
       // The operator's choice when it was added: "" (none), "ai" or a category id.
       category: choice,
       categoryName: choice === "ai" ? "AI chooses" : null,
+      // R1E: the Page it is for, chosen the same way: "" (AFFILIO's rules), "ai" or an id.
+      page: target,
       filename: fileName(media.title, id),
       size: Number(media.size) || 0,
       sha256: null,
@@ -273,6 +276,8 @@ export function createQueue({
           item: importItem(entry, {
             choice: entry.category ?? "",
             options: await categoryOptions(api),
+            page: entry.page ?? "",
+            pages: await pageOptions(api),
           }),
         },
         {

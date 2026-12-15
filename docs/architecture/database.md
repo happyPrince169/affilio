@@ -802,3 +802,17 @@ ai_job_choices  organization_id -> organizations (CASCADE),
   (`ANTHROPIC_API_KEY`, `AI_CHOICES`, the model and price settings).
 - Written by the API only, on an admin's request. The Studio worker's account has no grant.
 
+## A Reup source's Page (migration `0044_reup_source_target`)
+
+R1E, ADR 0030.
+
+```
+studio_assets   + target_account_id -> social_accounts (SET NULL), target_origin
+                  (import|ai|operator), target_set_at, target_ai_state (pending|failed)
+ai_job_choices  job gains 'page_choice'
+```
+
+- Finals carry nothing: a final's Page is its source's, read through `media_final_sources`;
+  its place in a series is read from its edit's cut plan (`studio.targets.plans_for`).
+- "Once per platform" needs no column: it is a query over `publication_jobs`.
+
