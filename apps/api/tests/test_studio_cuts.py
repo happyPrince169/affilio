@@ -201,3 +201,64 @@ def test_a_cut_across_a_blurred_moment_still_gives_recipes_the_renderer_takes() 
     # Every part of a whole plan is a recipe, wherever the cuts fall.
     for start in range(0, 50_000, 3_333):
         load_recipe(cuts.part_recipe(body, start, start + 3_333))
+
+
+def test_a_part_repeats_the_end_of_the_one_before_and_never_all_of_it() -> None:
+    # Eight sentences of 2 s: silences of 1 s, except that 3 and 4 touch (said in one breath).
+    spans = [(0, 2), (3, 5), (6, 8), (8, 10), (11, 13), (14, 16), (17, 19), (20, 22)]
+    track = load_track(
+        {
+            "language": "vi",
+            "cues": [
+                {"start_ms": a * 1000, "end_ms": b * 1000, "text": f"câu {n}"}
+                for n, (a, b) in enumerate(spans, 1)
+            ],
+        }
+    )
+    said = cuts.lines_of(track)  # seven lines: sentences 3 and 4 are one
+    assert len(said) == 7
+    parts = cuts.parts_of(said, [4, 7], 26_000)  # sentences 1-4, 5-6-7, 8
+    assert [(p.start_ms, p.end_ms) for p in parts] == [
+        (0, 10_500),
+        (10_500, 19_500),
+        (19_500, 26_000),
+    ]
+
+    assert cuts.recap_start(parts, track, 0, 1) == 0  # the first part has nothing to repeat
+    # Part 2 opens with sentence 4 alone, although it is half of a line: cut where it begins,
+    # for there is no silence before it. Part 3 opens with sentence 7, cut mid-silence.
+    assert cuts.recap_start(parts, track, 1, 1) == 8_000
+    assert cuts.recap_start(parts, track, 2, 1) == 16_500
+    # Two asked: sentences 3 and 4 (cut mid-silence before 3), and 6 and 7.
+    assert cuts.recap_start(parts, track, 1, 2) == 5_500
+    assert cuts.recap_start(parts, track, 2, 2) == 13_500
+    # Never the whole part before: three asked of a part of three gives two.
+    assert cuts.recap_start(parts, track, 2, 3) == 13_500
+    # Never more than the cap: fewer sentences are repeated instead, or none.
+    assert cuts.MAX_RECAP_MS == 8_000
+    long = load_track(
+        {
+            "language": "vi",
+            "cues": [
+                {"start_ms": 0, "end_ms": 2_000, "text": "a"},
+                {"start_ms": 3_000, "end_ms": 13_000, "text": "mười giây liền"},
+                {"start_ms": 14_000, "end_ms": 16_000, "text": "c"},
+            ],
+        }
+    )
+    two = cuts.parts_of(cuts.lines_of(long), [3], 20_000)
+    assert cuts.recap_start(two, long, 1, 1) == two[1].start_ms  # 10 s is too much to repeat
+    # A part of one sentence is not repeated; and none asked means none.
+    alone = load_track(
+        {
+            "language": "vi",
+            "cues": [
+                {"start_ms": 0, "end_ms": 6_000, "text": "một mình"},
+                {"start_ms": 7_000, "end_ms": 9_000, "text": "b"},
+                {"start_ms": 10_000, "end_ms": 14_000, "text": "c"},
+            ],
+        }
+    )
+    single = cuts.parts_of(cuts.lines_of(alone), [2], 15_000)
+    assert len(single) == 2 and cuts.recap_start(single, alone, 1, 1) == single[1].start_ms
+    assert cuts.recap_start(parts, track, 1, 0) == parts[1].start_ms

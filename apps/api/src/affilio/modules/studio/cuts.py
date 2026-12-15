@@ -166,6 +166,33 @@ def parts_of(
     return parts
 
 
+MAX_RECAP_MS = 8_000  # a part never opens with more than this of the one before
+
+
+def recap_start(parts: list[Part], track: SubtitleTrack, index: int, recap_lines: int) -> int:
+    """Where part `index` (from 0) begins when it opens by saying again the last
+    `recap_lines` sentences of the part before it (owner, 2026-12-16: "the next episode
+    repeats one line of the one before"). A sentence is one subtitle: where people talk
+    without a pause, a "line" of the plan can be a minute long (measured on a real video),
+    which nobody means by "one line". The cut is in the silence before the sentence, or where
+    it begins when there is none. The first part has nothing to repeat; a part never repeats
+    the whole of the one before, nor more than `MAX_RECAP_MS`."""
+    part = parts[index]
+    if index == 0 or recap_lines <= 0:
+        return part.start_ms
+    before = parts[index - 1]
+    said = [
+        cue for cue in track.cues if before.start_ms <= cue.start_ms and cue.end_ms <= part.start_ms
+    ]
+    for take in range(min(recap_lines, len(said) - 1), 0, -1):
+        first = said[-take]
+        earlier = said[-take - 1]
+        start = max(earlier.end_ms, (earlier.end_ms + first.start_ms) // 2)
+        if part.start_ms - start <= MAX_RECAP_MS:
+            return max(start, before.start_ms)
+    return part.start_ms
+
+
 def starts_of(parts: list[Part]) -> list[int]:
     return [part.first_line for part in parts]
 

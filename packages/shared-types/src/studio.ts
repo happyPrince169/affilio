@@ -758,6 +758,8 @@ export interface StudioCutPart {
   duration_ms: number;
   /** Longer than AFFILIO posts as a Reel. */
   over_reel: boolean;
+  /** Of `duration_ms`: the end of the part before, said again at the start of this one. */
+  recap_ms?: number;
   first_line: number;
   last_line: number;
   lines: number;

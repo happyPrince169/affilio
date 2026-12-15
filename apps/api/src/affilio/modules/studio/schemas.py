@@ -1245,6 +1245,7 @@ class CutPart(BaseModel):
     end_ms: int
     duration_ms: int
     over_reel: bool  # longer than AFFILIO posts as a Reel
+    recap_ms: int = 0  # of `duration_ms`: said again from the part before
     first_line: int
     last_line: int
     lines: int

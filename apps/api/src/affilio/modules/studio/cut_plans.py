@@ -317,9 +317,11 @@ def confirm(
     edit, track, _total = _material(plan.localization)
     voice = session.get(StudioArtifact, edit.voice_artifact_id) if edit.voice_artifact_id else None
     made: list[str] = []
-    for part in parts:
-        body = cuts.part_recipe(edit.recipe.body, part.start_ms, part.end_ms)
-        part_track = cuts.part_track(track, part.start_ms, part.end_ms)
+    for index, part in enumerate(parts):
+        # A part after the first opens with the end of the one before it.
+        start_ms = cuts.recap_start(parts, track, index, settings.studio_cut_recap_lines)
+        body = cuts.part_recipe(edit.recipe.body, start_ms, part.end_ms)
+        part_track = cuts.part_track(track, start_ms, part.end_ms)
         if part_track is None:
             body = {**body, "subtitles": {"enabled": False}}
         part_edit, _created = edits.request(
@@ -528,21 +530,31 @@ def response(session: Session, settings: Settings, plan: StudioCutPlan) -> dict[
     settle(session, plan)
     reel_ms = round(settings.reels_max_duration_seconds * 1000)
     lines: tuple[cuts.Line, ...] = ()
+    shown_track = None
     try:
-        _edit, track, _total = _material(plan.localization)
-        lines = cuts.lines_of(track)
+        _edit, shown_track, _total = _material(plan.localization)
+        lines = cuts.lines_of(shown_track)
     except CutRefused:
         pass  # reworked since: the parts are shown as they were proposed
     part_edits = {index: edit for index, edit in enumerate(_part_edits(session, plan), 1)}
     parts = []
-    for part in _parts(plan):
+    planned = _parts(plan)
+    for index, part in enumerate(planned):
         made = part_edits.get(part.number)
+        # As it will be rendered: with the lines it repeats from the part before.
+        begins = (
+            cuts.recap_start(planned, shown_track, index, settings.studio_cut_recap_lines)
+            if shown_track is not None
+            else part.start_ms
+        )
+        length = part.end_ms - begins
         inside = lines[part.first_line - 1 : part.last_line] if lines else ()
         parts.append(
             {
                 **part.to_json(),
-                "duration_ms": part.duration_ms,
-                "over_reel": part.duration_ms > reel_ms,
+                "duration_ms": length,
+                "over_reel": length > reel_ms,
+                "recap_ms": part.start_ms - begins,
                 "first_text": inside[0].text if inside else None,
                 "last_text": inside[-1].text if inside else None,
                 "lines": len(inside),

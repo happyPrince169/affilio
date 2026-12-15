@@ -400,6 +400,9 @@ class Settings(BaseSettings):
     # Media acceptance for Reels (feasibility B3); the engine never transcodes.
     reels_min_duration_seconds: float = 3.0
     reels_max_duration_seconds: float = 90.0
+    # C1: each part of a cut after the first opens by saying again this many of the last
+    # lines of the part before it, so a viewer picks the story up. 0: parts do not overlap.
+    studio_cut_recap_lines: int = Field(default=1, ge=0, le=5)
     reels_min_width: int = 540
     reels_min_height: int = 960
     reels_max_file_bytes: int = 2 * 1024 * 1024 * 1024

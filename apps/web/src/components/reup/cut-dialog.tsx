@@ -300,6 +300,14 @@ function PartList(props: {
             >
               {clock(part.duration_ms)}
             </span>
+            {part.recap_ms ? (
+              <span
+                className="shrink-0 text-xs text-muted-foreground tabular-nums"
+                title="It opens by saying again the end of the part before"
+              >
+                +{(part.recap_ms / 1000).toFixed(1)} s repeated
+              </span>
+            ) : null}
             {part.edit_status ? (
               <span className="shrink-0 text-xs text-muted-foreground">
                 {PART_STATUS[part.edit_status] ?? part.edit_status}

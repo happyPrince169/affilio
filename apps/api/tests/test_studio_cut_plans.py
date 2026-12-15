@@ -15,6 +15,7 @@ from affilio.modules.studio.models import (
     StudioProviderCall,
 )
 from affilio.modules.studio.providers import Phrase, Transcript
+from affilio.modules.studio.recipes import load_recipe
 from tests.media_helpers import FFPROBE
 from tests.test_studio_edits import World, needs_font, restricted  # noqa: F401
 from tests.test_studio_localize import Bench, FakeTranscriber
@@ -44,8 +45,11 @@ def long(db_session, organization, media_dirs, tmp_path, monkeypatch) -> tuple[B
     """A finished Vietnamese version of 12 s with six lines, where a Reel is 5 s at most and
     a part may be as short as 2 s: long enough to cut, short enough to render in a test."""
     monkeypatch.setattr(cuts, "MIN_PART_MS", 2_000)
+    # Parts that do not overlap: the repeated line at the start of a part has tests of its own.
     bench = Bench(
-        World(db_session, organization, media_dirs, tmp_path), reels_max_duration_seconds=5.0
+        World(db_session, organization, media_dirs, tmp_path),
+        reels_max_duration_seconds=5.0,
+        studio_cut_recap_lines=0,
     )
     phrases = tuple(Phrase(n * 2_000 + 200, n * 2_000 + 1_500, f"第{n}句") for n in range(6))
     bench.asr = FakeTranscriber(
@@ -366,3 +370,44 @@ def test_the_planner_is_told_the_page_and_the_order_of_the_parts(long, organizat
     assert targets.is_reup_final(session, made[0])
     # A video that came from nowhere else is not in the answer.
     assert targets.plans_for(session, organization.id, [organization.id]) == {}
+
+
+def test_a_part_opens_by_saying_again_the_last_line_of_the_one_before(long) -> None:
+    """Owner, 2026-12-16: "at the cuts, the next episode repeats one line of the one before"."""
+    bench, row = long
+    bench.settings = bench.settings.model_copy(update={"studio_cut_recap_lines": 1})
+    session, settings = bench.world.session, bench.settings
+    plan = cut_plans.ask(session, bench.fresh(row.id))
+    session.commit()
+    assert cut_plans.run_next(bench.world.factory, settings, cutter=FakeCutter(starts=(1, 3, 5)))
+    proposed = _plan(bench, plan.id)
+
+    # The plan itself is the video once, in order; what is shown says what each part repeats.
+    assert [(p["first_line"], p["last_line"]) for p in proposed.parts] == [(1, 2), (3, 4), (5, 6)]
+    view = cut_plans.response(session, settings, proposed)
+    assert [p["recap_ms"] > 0 for p in view["parts"]] == [False, True, True]
+    for shown, planned in zip(view["parts"], proposed.parts, strict=True):
+        assert shown["duration_ms"] == planned["end_ms"] - planned["start_ms"] + shown["recap_ms"]
+
+    cut_plans.confirm(session, settings, proposed, None)
+    session.commit()
+    for _ in range(3):
+        assert bench.world.run().status == StudioEditStatus.SUCCEEDED
+    done = cut_plans.response(session, settings, _plan(bench, plan.id))
+    _edit, track, _total = cut_plans._material(bench.fresh(row.id))
+    lines = cuts.lines_of(track)
+    edits_ = [session.get(StudioEdit, p["edit_id"]) for p in done["parts"]]
+    # Part 1 begins the video; parts 2 and 3 begin with line 2 and line 4, said again.
+    trims = [load_recipe(e.recipe.body).trim for e in edits_]
+    assert trims[0].start_ms == 0
+    assert trims[1].start_ms == cuts.cut_before(lines, 2) < proposed.parts[1]["start_ms"]
+    assert trims[2].start_ms == cuts.cut_before(lines, 4) < proposed.parts[2]["start_ms"]
+    assert all(p["recap_ms"] <= cuts.MAX_RECAP_MS for p in done["parts"])
+    assert [t.end_ms for t in trims] == [p["end_ms"] for p in proposed.parts]
+    # The repeated line is shown again as the part's first subtitle.
+    second = [cue["text"] for cue in edits_[1].subtitle_track.body["cues"]]
+    assert second[0] == lines[1].text and lines[2].text in second
+    # And each part is as long as what it shows.
+    for part, edit in zip(done["parts"], edits_, strict=True):
+        final = session.get(MediaAsset, edit.final_asset_id)
+        assert final.duration_seconds == pytest.approx(part["duration_ms"] / 1000, abs=0.3)

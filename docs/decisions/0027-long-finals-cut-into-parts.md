@@ -86,3 +86,16 @@ is. A cut placed in a silence never cuts a word.
 - **A person marks every cut.** The 47 minutes again.
 - **Cut before localizing.** Fifteen scripts without each other's context, and fifteen
   approvals of cost.
+
+## Amended 2026-12-16: a part opens with the end of the one before
+
+The owner: "at the cuts, can the next episode repeat one line of the one before?" Each part
+after the first begins a little before its own first line, with the last sentence of the part
+before (`STUDIO_CUT_RECAP_LINES`, 1; 0 for parts that do not overlap).
+
+- A sentence is one subtitle, not a "line" of the plan: where people talk without a pause a
+  line was measured at 56 s on a real video. Never more than 8 s is repeated, and never the
+  whole of the part before.
+- The plan stays what it was, the video once and in order; the overlap is applied when the
+  parts are rendered, and each part's shown length includes what it repeats (`recap_ms`).
+- Picture, voice and subtitles repeat together: a part is still a trim of the long version.
