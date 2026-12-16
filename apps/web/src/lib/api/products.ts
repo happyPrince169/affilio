@@ -3,6 +3,7 @@ import type {
   LinkedProduct,
   ProductImport,
   PaginatedProducts,
+  ProductCategoryResult,
   ProductCreate,
   ProductDetail,
   ProductFilters,
@@ -35,6 +36,20 @@ export const fetchProducts = (filters: ProductFilters) =>
   apiFetch<PaginatedProducts>(`${PRODUCTS}${toSearchParams(filters)}`);
 export const fetchProduct = (id: string) =>
   apiFetch<ProductDetail>(`${PRODUCTS}/${encodeURIComponent(id)}`);
+/** File products under one product category, or none (`categoryId` null). */
+export const assignProductCategory = (ids: string[], categoryId: string | null) =>
+  apiFetch<ProductCategoryResult>(`${PRODUCTS}/categories/assign`, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ ids, category_id: categoryId }),
+  });
+/** Ask AI to file these products; without ids, every product that has no category. */
+export const askAiProductCategory = (ids?: string[]) =>
+  apiFetch<ProductCategoryResult>(`${PRODUCTS}/categories/ask-ai`, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(ids?.length ? { ids } : {}),
+  });
 export const fetchProductStats = () => apiFetch<ProductStats>(`${PRODUCTS}/stats`);
 export const fetchProductMedia = (id: string) =>
   apiFetch<ProductMediaLink[]>(`${PRODUCTS}/${encodeURIComponent(id)}/media`);

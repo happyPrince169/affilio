@@ -819,3 +819,23 @@ ai_job_choices  job gains 'page_choice'
 - Migration `0045_video_target`: `media_assets` + `target_account_id -> social_accounts
   (SET NULL)`, `target_set_at`: the Page a person chose on the finished video itself, which
   comes before its source's.
+
+## A Page's products (migration `0047_page_products`)
+
+ADR 0031.
+
+```
+products                   + category_id -> content_categories (RESTRICT), category_origin
+                             (import|ai|operator), category_ai_state (pending|failed)
+social_accounts            + products_per_post INT (0..5, default 0)
+channel_product_categories organization_id, social_account_id -> social_accounts (CASCADE),
+                           category_id -> content_categories (RESTRICT),
+                           UNIQUE (social_account_id, category_id)
+publication_jobs           + products_chosen_by (autopilot|human)
+```
+
+- `products.category` (free text from research) is unchanged; `category_id` is what a Page's
+  categories are matched against. Ingest never writes it.
+- "How often a Page showed a product" is a query over `publication_links`, not a column.
+- Migration `0046_cut_again`: `studio_cut_plans` may hold several plans per version; the
+  newest counts.

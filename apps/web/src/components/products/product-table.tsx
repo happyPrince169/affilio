@@ -35,6 +35,7 @@ export function ProductTable({
           <TableRow>
             {selection ? <TableHead className="w-8" /> : null}
             <TableHead>Product</TableHead>
+            <TableHead>Category</TableHead>
             <TableHead>Next step</TableHead>
             <TableHead className="text-right">Price</TableHead>
             <TableHead className="text-right">Est. commission</TableHead>
@@ -96,6 +97,28 @@ export function ProductTable({
                     </div>
                   </div>
                 </div>
+              </TableCell>
+              <TableCell className="text-xs whitespace-nowrap">
+                {product.category_ai_state === "pending" ? (
+                  <span className="text-muted-foreground">AI is choosing…</span>
+                ) : product.category_name ? (
+                  <>
+                    {product.category_name}
+                    {product.category_origin === "ai" ? (
+                      <span className="text-muted-foreground"> · AI</span>
+                    ) : null}
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">
+                    {product.category_ai_state === "failed"
+                      ? "AI could not choose"
+                      : product.category_origin === "ai"
+                        ? "no fit (AI)"
+                        : product.category_origin === "operator"
+                          ? "none"
+                          : "not filed yet"}
+                  </span>
+                )}
               </TableCell>
               <TableCell>
                 <ProductStepBadge step={stepOf.get(product.id)} />

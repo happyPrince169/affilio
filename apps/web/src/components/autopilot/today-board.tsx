@@ -228,6 +228,14 @@ function PostCard({
             <Badge variant="destructive">video not publish-ready</Badge>
           ) : null}
           <span className="truncate text-sm text-muted-foreground">· {pub.media_title}</span>
+          {card.products_chosen_by === "autopilot" && card.pending ? (
+            <Badge
+              variant="outline"
+              title="Autopilot added products from this Page's product categories. Check them, change them if you like, then approve."
+            >
+              products chosen by Autopilot
+            </Badge>
+          ) : null}
           {card.caption_source === "pending_ai" ? (
             <Badge variant="outline" className="gap-1">
               <Sparkles className="size-3" /> AI writing caption…

@@ -30,6 +30,7 @@ from affilio.core.enums import (
     MediaVariantKind,
     MediaVariantStatus,
     PlannedBy,
+    ProductsChosenBy,
 )
 from affilio.core.errors import AppError
 from affilio.modules.ai import service as ai_service
@@ -387,6 +388,8 @@ def _auto_approve(session: Session, settings: Settings, job: PublicationJob) -> 
     """Fully automatic Pages: approve and schedule once the caption is settled."""
     if not job.social_account.auto_approve or job.status not in today.PENDING:
         return
+    if job.products_chosen_by == ProductsChosenBy.AUTOPILOT:
+        return  # a person looks at the products Autopilot chose before the post goes out
     organization = session.get(Organization, job.organization_id)
     if organization is None:
         return

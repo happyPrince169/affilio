@@ -52,6 +52,10 @@ export interface SocialAccount {
   daily_post_limit: number;
   posting_window_start_hour: number;
   posting_window_end_hour: number;
+  /** How many products an Autopilot post carries. 0: only the video's own products. */
+  products_per_post: number;
+  /** The product categories Autopilot takes them from; empty: any product. */
+  product_category_ids: string[];
   caption_template: string | null;
   /** R1.8: caption for videos posted without an affiliate link (null = the video's title). */
   no_link_caption_template: string | null;
@@ -90,6 +94,8 @@ export interface SocialAccountUpdate {
   daily_post_limit?: number;
   posting_window_start_hour?: number;
   posting_window_end_hour?: number;
+  products_per_post?: number;
+  product_category_ids?: string[];
   caption_template?: string | null;
   no_link_caption_template?: string | null;
   caption_voice?: string | null;

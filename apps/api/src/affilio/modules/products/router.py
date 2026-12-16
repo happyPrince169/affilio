@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, Path, Query, Request, Response, UploadFile, status
 from starlette.concurrency import run_in_threadpool
@@ -18,13 +18,16 @@ from affilio.api.deps import (
     SettingsDep,
 )
 from affilio.core.enums import Platform, ProductStatus
-from affilio.modules.products import imports, ingest, service
+from affilio.modules.products import categories, imports, ingest, service
 from affilio.modules.products.schemas import (
     ImportPreviewResponse,
     ImportRowPreview,
     IngestResponse,
     LinkedProductResponse,
     PaginatedProducts,
+    ProductCategoryAsk,
+    ProductCategoryAssign,
+    ProductCategoryResult,
     ProductCreate,
     ProductDetail,
     ProductImportResponse,
@@ -54,6 +57,7 @@ def list_products(
     status_filter: Annotated[ProductStatus | None, Query(alias="status")] = None,
     platform: Platform | None = None,
     category: Annotated[str | None, Query(max_length=120)] = None,
+    category_id: uuid.UUID | Literal["none"] | None = None,
     has_media: bool | None = None,
     sort: ProductSortKey = "newest",
     page: Annotated[int, Query(ge=1)] = 1,
@@ -64,6 +68,7 @@ def list_products(
         status=status_filter,
         platform=platform,
         category=category,
+        category_id=category_id,
         has_media=has_media,
         sort=sort,
         page=page,
@@ -260,6 +265,43 @@ def read_product(
     return service.product_detail(
         session, service.get_product(session, organization.id, product_id)
     )
+
+
+@router.post(
+    "/categories/assign",
+    response_model=ProductCategoryResult,
+    summary="File products under one product category, or none (editor)",
+)
+def assign_category(
+    body: ProductCategoryAssign,
+    session: DbSession,
+    organization: CurrentOrganization,
+    identity: RequireEditor,
+) -> ProductCategoryResult:
+    changed = categories.assign(
+        session, organization.id, body.ids, body.category_id, identity=identity
+    )
+    session.commit()
+    return ProductCategoryResult(changed=changed)
+
+
+@router.post(
+    "/categories/ask-ai",
+    response_model=ProductCategoryResult,
+    summary="Ask AI to file products; without ids, every product that has no category (editor)",
+)
+def ask_ai_category(
+    body: ProductCategoryAsk,
+    session: DbSession,
+    organization: CurrentOrganization,
+    settings: SettingsDep,
+    _editor: RequireEditor,
+) -> ProductCategoryResult:
+    if not categories.ai_available(settings):
+        return ProductCategoryResult(changed=0, ai_available=False)
+    asked = categories.ask_ai(session, organization.id, body.ids)
+    session.commit()
+    return ProductCategoryResult(changed=asked)
 
 
 @router.patch("/{product_id}", response_model=ProductDetail, summary="Edit a product (editor)")

@@ -24,6 +24,7 @@ from affilio.modules.media.scanner import JobFence, MediaScanner
 from affilio.modules.media.service import recover_stale_scan_jobs, scan_retry_backoff
 from affilio.modules.media.thumbnails import ThumbnailGenerator
 from affilio.modules.media.upload_finalize import Finalizer
+from affilio.modules.products import categories as product_categories
 from affilio.modules.studio import categorize, cut_plans, targets, titles
 from affilio.modules.studio.imports import SourceImporter
 from affilio.worker import deletions
@@ -208,6 +209,9 @@ def run_once(
     if settings.anthropic_api_key is None:
         return False
     if cut_plans.run_next(session_factory, settings):
+        return True
+    # Products waiting for AI to file them under a product category.
+    if product_categories.run_next(session_factory, settings):
         return True
     # Last, so nothing a person waits for is behind it: a Vietnamese title for versions whose
     # script gave none (one small request each).

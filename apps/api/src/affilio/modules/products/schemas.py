@@ -11,7 +11,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
-from affilio.core.enums import ImportStatus, Platform, ProductSource, ProductStatus
+from affilio.core.enums import (
+    CategoryAiState,
+    CategoryOrigin,
+    ImportStatus,
+    Platform,
+    ProductSource,
+    ProductStatus,
+)
 from affilio.modules.media.schemas import MediaAssetSummary
 from affilio.modules.products.urls import validate_http_url
 
@@ -144,6 +151,29 @@ class ProductUpdate(BaseModel):
     _validate_images = ProductFieldsBase._validate_images  # type: ignore[assignment]
 
 
+class ProductCategoryAssign(BaseModel):
+    """Put these products in one product category, or in none (`category_id` null)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+    category_id: uuid.UUID | None
+
+
+class ProductCategoryAsk(BaseModel):
+    """Ask AI to choose a category. Without `ids`: every product that has none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=200)
+
+
+class ProductCategoryResult(BaseModel):
+    changed: int
+    # False when AI is not set up on this server: nothing was asked.
+    ai_available: bool = True
+
+
 class ProductStatusChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -180,6 +210,12 @@ class ProductSummary(ProductModel):
     platform_product_id: str | None
     seller_name: str | None
     category: str | None
+    # Its place in the organization's product categories: what a Page's product
+    # categories are matched against. `category` above is the free text it arrived with.
+    category_id: uuid.UUID | None = None
+    category_name: str | None = None
+    category_origin: CategoryOrigin | None = None  # ai until a person changes it
+    category_ai_state: CategoryAiState | None = None  # pending | failed
     images: list[str]
     currency: str | None
     observed_price: Decimal | None

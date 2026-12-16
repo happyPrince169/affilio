@@ -38,6 +38,7 @@ from affilio.core.enums import (
     PinStatus,
     PlannedBy,
     Platform,
+    ProductsChosenBy,
     PublicationAttemptStatus,
     PublicationStatus,
     PublishMode,
@@ -246,6 +247,11 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # never overwritten by AI.
     caption_source: Mapped[CaptionSource | None] = mapped_column(
         str_enum(CaptionSource, "caption_source"), nullable=True
+    )
+    # Who put the products on an Autopilot post when they did not come with the video. A post
+    # whose products Autopilot chose is never approved without a person (PM1, decided 2).
+    products_chosen_by: Mapped[ProductsChosenBy | None] = mapped_column(
+        str_enum(ProductsChosenBy, "products_chosen_by"), nullable=True
     )
     caption_attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")

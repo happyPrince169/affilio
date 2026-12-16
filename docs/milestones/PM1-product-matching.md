@@ -7,6 +7,14 @@ specifies a first version (v0). Depends on M2 (products), M3A.1 and P1 (channel 
 (Autopilot), R0A (lineage), and on AI1 for categorising products. What remains before building
 is a count on production (see "Still open").
 
+## Built so far
+
+- **2026-12-16, ADR 0031 (local, not deployed):** a Page's "products per post" and "product
+  categories"; `products.category_id`, filed by a person or by AI; Autopilot fills a post from
+  the Page's categories, least shown first, and such a post waits for a person. Nothing else
+  of this document is built: no ties beyond the video's own link, no scores, no suggestion
+  record, no research score on the product, no link check.
+
 ## Goal
 
 When a video is scheduled on a channel, AFFILIO proposes, or attaches by itself, the affiliate

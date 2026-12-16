@@ -92,7 +92,7 @@ def update(
         action="account.updated",
         entity_type="social_account",
         entity_id=account.id,
-        data=body.model_dump(exclude_unset=True),
+        data=body.model_dump(exclude_unset=True, mode="json"),
     )
     session.commit()
     return service.to_response(account)

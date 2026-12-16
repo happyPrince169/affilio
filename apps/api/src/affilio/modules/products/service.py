@@ -6,6 +6,7 @@ import math
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -59,6 +60,8 @@ class ProductFilters:
     status: ProductStatus | None = None
     platform: Platform | None = None
     category: str | None = None
+    # Its product category: an id, or "none" for products that have none.
+    category_id: uuid.UUID | Literal["none"] | None = None
     has_media: bool | None = None
     sort: ProductSortKey = "newest"
     page: int = 1
@@ -92,6 +95,10 @@ def _summary(product: Product, media_count: int) -> ProductSummary:
         platform_product_id=product.platform_product_id,
         seller_name=product.seller_name,
         category=product.category,
+        category_id=product.category_id,
+        category_name=product.category_ref.name if product.category_ref else None,
+        category_origin=product.category_origin,
+        category_ai_state=product.category_ai_state,
         images=list(product.images or []),
         currency=product.currency,
         observed_price=product.observed_price,
@@ -285,6 +292,10 @@ def _apply_filters(stmt: Select, filters: ProductFilters) -> Select:
         stmt = stmt.where(Product.platform == filters.platform)
     if filters.category:
         stmt = stmt.where(Product.category.ilike(filters.category.strip()))
+    if filters.category_id == "none":
+        stmt = stmt.where(Product.category_id.is_(None))
+    elif filters.category_id is not None:
+        stmt = stmt.where(Product.category_id == filters.category_id)
     return stmt
 
 
@@ -659,5 +670,21 @@ def products_by_ids(
             select(Product).where(
                 Product.organization_id == organization_id, Product.id.in_(product_ids)
             )
+        )
+    )
+
+
+def postable_products(session: Session, organization_id: uuid.UUID) -> list[Product]:
+    """Products Autopilot may put on a post by itself: not paused or archived, with an
+    affiliate link. Newest first."""
+    return list(
+        session.scalars(
+            select(Product)
+            .where(
+                Product.organization_id == organization_id,
+                Product.status.not_in((ProductStatus.PAUSED, ProductStatus.ARCHIVED)),
+                func.coalesce(func.btrim(Product.affiliate_url), "") != "",
+            )
+            .order_by(Product.created_at.desc(), Product.id)
         )
     )

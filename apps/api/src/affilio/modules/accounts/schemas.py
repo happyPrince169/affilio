@@ -85,6 +85,10 @@ class SocialAccountUpdate(_AccountFieldRules):
     daily_post_limit: int | None = Field(default=None, ge=1, le=autopilot.MAX_DAILY_POST_LIMIT)
     posting_window_start_hour: int | None = Field(default=None, ge=0, le=23)
     posting_window_end_hour: int | None = Field(default=None, ge=1, le=24)
+    # How many products a post carries (0: only the video's own), and the product
+    # categories Autopilot takes them from (empty: any). Omitted: left as they are.
+    products_per_post: int | None = Field(default=None, ge=0, le=autopilot.MAX_PRODUCTS_PER_POST)
+    product_category_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
     caption_template: str | None = Field(
         default=None, max_length=autopilot.MAX_CAPTION_TEMPLATE_CHARS
     )
@@ -150,6 +154,8 @@ class SocialAccountResponse(AccountModel):
     daily_post_limit: int = autopilot.DEFAULT_DAILY_POST_LIMIT
     posting_window_start_hour: int = autopilot.DEFAULT_WINDOW_START_HOUR
     posting_window_end_hour: int = autopilot.DEFAULT_WINDOW_END_HOUR
+    products_per_post: int = 0
+    product_category_ids: list[uuid.UUID] = Field(default_factory=list)
     caption_template: str | None = None
     no_link_caption_template: str | None = None
     caption_voice: str | None = None

@@ -30,7 +30,7 @@ identity → ai → accounts → media → products → procurement → producti
 | `ai`         | which provider and model does each AI job, per organization (AI1, ADR 0029): `ai_job_choices`, `GET/PUT /ai/jobs`. The provider layer itself is cross-cutting (`affilio/core/llm.py`) | identity | AI1 steps 1–3 local |
 | `accounts`   | social/marketplace accounts, (later) encrypted credentials  | identity                          | M0 table; connect flows M3 |
 | `media`      | logical roots, scanner, ffprobe, thumbnails, scan jobs      | identity                          | **M1 ✓** (tags later) |
-| `products`   | product catalog, research lifecycle, product↔media mapping  | identity, media                   | **M2 ✓** |
+| `products`   | product catalog, research lifecycle, product↔media mapping; a product's place in the product categories, by a person or AI (ADR 0031) | identity, ai, taxonomy, media | **M2 ✓** |
 | `procurement`| purchase requests, orders, items, receiving                 | identity, products                | **M2B ✓** |
 | `production` | filming/editing jobs, optional product + media associations | identity, media, products, procurement | **M2B ✓** |
 | `studio`     | raw footage library: projects, shoots, looks, ingest, takes, shots, rights; Reup sources, imports, projects, source categories and AI categorising; edit recipes, subtitle files and render commands (S1.0, ADR 0020); edits rendered by the Studio worker into finals awaiting review (S1.1) | identity, taxonomy, media, products, production | **F0, R0A-1–R0C ✓ (deployed 2026-12-03); R1D local; S1.0, S1.1 local** |

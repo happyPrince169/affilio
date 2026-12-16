@@ -12,7 +12,12 @@ from affilio.core.enums import CategoryFacet, Platform, SocialAccountSource, Soc
 from affilio.core.errors import ConflictError, NotFoundError
 from affilio.modules.accounts import autopilot, permissions
 from affilio.modules.accounts.errors import AutopilotSettingsError, ChannelProfileError
-from affilio.modules.accounts.models import ChannelCategoryRule, ChannelProfile, SocialAccount
+from affilio.modules.accounts.models import (
+    ChannelCategoryRule,
+    ChannelProductCategory,
+    ChannelProfile,
+    SocialAccount,
+)
 from affilio.modules.accounts.schemas import (
     ChannelCategoryRuleResponse,
     ChannelProfileResponse,
@@ -85,6 +90,10 @@ def to_response(account: SocialAccount) -> SocialAccountResponse:
         daily_post_limit=account.daily_post_limit,
         posting_window_start_hour=account.posting_window_start_hour,
         posting_window_end_hour=account.posting_window_end_hour,
+        products_per_post=account.products_per_post,
+        product_category_ids=sorted(
+            (row.category_id for row in account.product_categories), key=str
+        ),
         caption_template=account.caption_template,
         no_link_caption_template=account.no_link_caption_template,
         caption_voice=account.caption_voice,
@@ -175,8 +184,12 @@ def update_account(
         "daily_post_limit",
         "posting_window_start_hour",
         "posting_window_end_hour",
+        "products_per_post",
     )
     changes = data.model_dump(exclude_unset=True)
+    category_ids = changes.pop("product_category_ids", None)
+    if category_ids is not None:
+        _set_product_categories(session, account, category_ids)
     for key, value in changes.items():
         if key in always_set and value is None:
             continue  # these always have a value; null means "leave as is"
@@ -186,6 +199,44 @@ def update_account(
     _check_autopilot(account)
     session.flush()
     return account
+
+
+def _set_product_categories(
+    session: Session, account: SocialAccount, category_ids: list[uuid.UUID]
+) -> None:
+    """Replace the product categories Autopilot takes this Page's products from."""
+    tree = taxonomy_service.load_tree(session, account.organization_id)
+    allowed = {c.id for c in tree.facet_values(CategoryFacet.PRODUCT_CATEGORY)}
+    wanted = set(category_ids)
+    if not wanted <= allowed:
+        raise AutopilotSettingsError("Choose from the product categories")
+    for row in list(account.product_categories):
+        if row.category_id not in wanted:
+            account.product_categories.remove(row)
+    have = {row.category_id for row in account.product_categories}
+    for category_id in sorted(wanted - have, key=str):
+        account.product_categories.append(
+            ChannelProductCategory(organization_id=account.organization_id, category_id=category_id)
+        )
+
+
+def product_category_scope(
+    session: Session, organization_id: uuid.UUID, accounts: list[SocialAccount]
+) -> dict[uuid.UUID, set[uuid.UUID] | None]:
+    """For each Page, the product categories its products may come from, with everything
+    below them in the tree. None: the Page named none, so any product may be taken."""
+    tree = taxonomy_service.load_tree(session, organization_id)
+    scope: dict[uuid.UUID, set[uuid.UUID] | None] = {}
+    for account in accounts:
+        named = [row.category_id for row in account.product_categories]
+        if not named:
+            scope[account.id] = None
+            continue
+        covered: set[uuid.UUID] = set()
+        for category_id in named:
+            covered |= {category_id, *tree.descendants(category_id)}
+        scope[account.id] = covered
+    return scope
 
 
 def _check_autopilot(account: SocialAccount) -> None:

@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { accountQueries, updateAccount } from "@/lib/api/accounts";
+import { useProductCategoryOptions } from "@/components/products/product-categories";
 import { suggestPageStyle } from "@/lib/api/autopilot";
 
 export const CAPTION_PLACEHOLDERS = [
@@ -51,6 +52,9 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
   const [limit, setLimit] = useState(String(account.daily_post_limit));
   const [start, setStart] = useState(String(account.posting_window_start_hour));
   const [end, setEnd] = useState(String(account.posting_window_end_hour));
+  const [perPost, setPerPost] = useState(String(account.products_per_post ?? 0));
+  const [categoryIds, setCategoryIds] = useState<string[]>(account.product_category_ids ?? []);
+  const categoryOptions = useProductCategoryOptions();
   const [template, setTemplate] = useState(account.caption_template ?? "");
   const [noLinkTemplate, setNoLinkTemplate] = useState(account.no_link_caption_template ?? "");
   const [voice, setVoice] = useState(account.caption_voice ?? "");
@@ -58,8 +62,12 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
   const limitN = Number(limit);
   const startN = Number(start);
   const endN = Number(end);
+  const perPostN = Number(perPost);
   const unknown = unknownPlaceholders(template);
   const problems = [
+    !Number.isInteger(perPostN) || perPostN < 0 || perPostN > 5
+      ? "Products per post must be between 0 and 5."
+      : null,
     !Number.isInteger(limitN) || limitN < 1 || limitN > 30
       ? "Posts per day must be between 1 and 30."
       : null,
@@ -95,6 +103,8 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
         daily_post_limit: limitN,
         posting_window_start_hour: startN,
         posting_window_end_hour: endN,
+        products_per_post: perPostN,
+        product_category_ids: categoryIds,
         caption_template: template.trim() || null,
         no_link_caption_template: noLinkTemplate.trim() || null,
         caption_voice: voice.trim() || null,
@@ -196,6 +206,63 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
                 onChange={(e) => setEnd(e.target.value)}
               />
             </div>
+          </div>
+          <div className="space-y-2 rounded-lg border p-3">
+            <div className="flex items-center gap-3">
+              <Label htmlFor="ap-products" className="shrink-0">
+                Products per post
+              </Label>
+              <Input
+                id="ap-products"
+                type="number"
+                min={0}
+                max={5}
+                className="w-20"
+                value={perPost}
+                onChange={(e) => setPerPost(e.target.value)}
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              0: a post carries only the products linked to its video. 1–5: the video&apos;s own
+              products first, then Autopilot adds products of the categories below, the ones this
+              Page has shown least first. A post with products Autopilot added always waits for you
+              on Today, also when the Page is fully automatic.
+            </p>
+            {perPostN > 0 ? (
+              <fieldset className="space-y-1.5">
+                <legend className="text-sm font-medium">Product categories</legend>
+                {categoryOptions.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No product categories yet (Settings → Categories). Until then any product can be
+                    added.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                    {categoryOptions.map((option) => (
+                      <label key={option.id} className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={categoryIds.includes(option.id)}
+                          onChange={(e) =>
+                            setCategoryIds((ids) =>
+                              e.target.checked
+                                ? [...ids, option.id]
+                                : ids.filter((id) => id !== option.id),
+                            )
+                          }
+                        />
+                        {option.label}
+                      </label>
+                    ))}
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  {categoryIds.length === 0
+                    ? "None ticked: products of any category, and those without one."
+                    : "A ticked category covers the ones under it. Products without a category are not added."}
+                </p>
+              </fieldset>
+            ) : null}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="ap-template">Caption template</Label>

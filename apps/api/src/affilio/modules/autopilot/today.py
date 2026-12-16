@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from affilio.api.deps import Identity
 from affilio.core.config import Settings
-from affilio.core.enums import PlannedBy, PublicationStatus
+from affilio.core.enums import PlannedBy, ProductsChosenBy, PublicationStatus
 from affilio.core.errors import AppError
 from affilio.modules.accounts import service as accounts_service
 from affilio.modules.autopilot import planner
@@ -81,6 +81,7 @@ def _card(job: PublicationJob, *, thumbnail_url_prefix: str) -> TodayCard:
         editable=job.status in EDITABLE_ON_TODAY,
         planned_for=job.planned_for,
         caption_source=job.caption_source.value if job.caption_source else None,
+        products_chosen_by=job.products_chosen_by.value if job.products_chosen_by else None,
         publication=publishing_service.job_summary(job, thumbnail_url_prefix=thumbnail_url_prefix),
         caption=job.caption,
         hashtags=list(job.hashtags or []),
@@ -305,6 +306,7 @@ def edit(
     when = body.scheduled_at or job.scheduled_at
 
     content: dict = {}
+    products_changed = False
     if body.caption is not None and (body.caption.strip() or None) != (job.caption or None):
         content["caption"] = body.caption
     if body.product_ids is not None:
@@ -321,6 +323,7 @@ def edit(
         current = [pl.affiliate_link_id for pl in sorted(job.links, key=lambda pl: pl.position)]
         if link_ids != current:
             content["link_ids"] = link_ids
+            products_changed = True
     if content:
         job = publishing_service.update_content(
             session,
@@ -329,6 +332,9 @@ def edit(
             PublicationContentUpdate(version=job.version, **content),
             identity=identity,
         )
+        if products_changed:
+            job.products_chosen_by = ProductsChosenBy.HUMAN  # a person chose them now
+            session.flush()  # the steps below re-read the row
 
     if was_approved or body.approve:
         if job.status == PublicationStatus.DRAFT:

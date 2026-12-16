@@ -2748,3 +2748,26 @@ def products_on_posts(
             )
         )
     )
+
+
+def product_posts_by_page(
+    session: Session, organization_id: uuid.UUID
+) -> dict[tuple[uuid.UUID, uuid.UUID], int]:
+    """(Page, product) -> how many posts that are not cancelled carry the product's link.
+    Autopilot takes the products a Page has shown least first."""
+    rows = session.execute(
+        select(
+            PublicationJob.social_account_id,
+            AffiliateLink.product_id,
+            func.count(func.distinct(PublicationJob.id)),
+        )
+        .join(PublicationLink, PublicationLink.job_id == PublicationJob.id)
+        .join(AffiliateLink, AffiliateLink.id == PublicationLink.affiliate_link_id)
+        .where(
+            PublicationJob.organization_id == organization_id,
+            PublicationJob.status != PublicationStatus.CANCELLED,
+            AffiliateLink.product_id.is_not(None),
+        )
+        .group_by(PublicationJob.social_account_id, AffiliateLink.product_id)
+    )
+    return {(page_id, product_id): count for page_id, product_id, count in rows}

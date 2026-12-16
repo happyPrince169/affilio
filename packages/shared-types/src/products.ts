@@ -40,6 +40,13 @@ export interface ProductSummary {
   platform_product_id: string | null;
   seller_name: string | null;
   category: string | null;
+  /** Its place in the organization's product categories (what a Page's product categories
+   * are matched against). `category` above is the free text it arrived with. */
+  category_id: string | null;
+  category_name: string | null;
+  /** `ai` until a person changes it. */
+  category_origin: "import" | "ai" | "operator" | null;
+  category_ai_state: "pending" | "failed" | null;
   images: string[];
   currency: string | null;
   observed_price: string | null;
@@ -147,6 +154,8 @@ export interface ProductFilters {
   status?: ProductStatus;
   platform?: Platform;
   category?: string;
+  /** A product category's id, or "none" for products without one. */
+  category_id?: string;
   has_media?: boolean;
   sort?: ProductSortKey;
   page?: number;
@@ -270,4 +279,11 @@ export interface IngestResponse {
   completed_at: string | null;
   counts: Record<IngestItemStatus, number>;
   results: IngestItemResult[];
+}
+
+/** POST /products/categories/assign and /ask-ai: how many products changed or wait for AI. */
+export interface ProductCategoryResult {
+  changed: number;
+  /** False when AI is not set up on the server: nothing was asked. */
+  ai_available: boolean;
 }

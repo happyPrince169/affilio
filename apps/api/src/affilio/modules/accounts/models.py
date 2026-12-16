@@ -68,6 +68,7 @@ class SocialAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         Index("ix_social_accounts_organization_id_platform", "organization_id", "platform"),
         CheckConstraint("daily_post_limit BETWEEN 1 AND 30", name="daily_post_limit_range"),
+        CheckConstraint("products_per_post BETWEEN 0 AND 5", name="products_per_post_range"),
         CheckConstraint(
             "posting_window_start_hour >= 0 AND posting_window_end_hour <= 24 "
             "AND posting_window_start_hour < posting_window_end_hour",
@@ -168,6 +169,12 @@ class SocialAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     posting_window_end_hour: Mapped[int] = mapped_column(
         Integer, nullable=False, default=22, server_default=text("22")
     )
+    # How many products an Autopilot post on this Page carries (owner, 2026-12-16). 0: only
+    # the products a person linked to the video, as before. Above 0: the video's own products
+    # first, then products of this Page's product categories, up to this many.
+    products_per_post: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     caption_template: Mapped[str | None] = mapped_column(Text, nullable=True)
     # R1.8: caption for videos posted without an affiliate link (the link is optional).
     no_link_caption_template: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -181,6 +188,9 @@ class SocialAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     channel_profile: Mapped[ChannelProfile | None] = relationship(
         back_populates="account", cascade="all, delete-orphan", uselist=False
+    )
+    product_categories: Mapped[list[ChannelProductCategory]] = relationship(
+        back_populates="account", cascade="all, delete-orphan"
     )
     category_rules: Mapped[list[ChannelCategoryRule]] = relationship(
         back_populates="account",
@@ -295,6 +305,34 @@ class ChannelCategoryRule(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
     account: Mapped[SocialAccount] = relationship(back_populates="category_rules")
     category: Mapped[ContentCategory] = relationship()
+
+
+class ChannelProductCategory(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """A product category whose products Autopilot may put on this Page's posts (it covers
+    the categories below it). No row: products of any category, and those with none."""
+
+    __tablename__ = "channel_product_categories"
+    __table_args__ = (
+        UniqueConstraint(
+            "social_account_id",
+            "category_id",
+            name="uq_channel_product_categories_account_category",
+        ),
+        Index("ix_channel_product_categories_organization_id", "organization_id"),
+        Index("ix_channel_product_categories_category_id", "category_id"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    social_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("social_accounts.id", ondelete="CASCADE"), nullable=False
+    )
+    category_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("content_categories.id", ondelete="RESTRICT"), nullable=False
+    )
+
+    account: Mapped[SocialAccount] = relationship(back_populates="product_categories")
 
 
 class PlatformConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -479,4 +517,5 @@ class OAuthState(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
 
 taxonomy_service.register_reference("channel_category_rules", "category_id")
+taxonomy_service.register_reference("channel_product_categories", "category_id")
 taxonomy_service.register_reference("channel_profiles", "primary_category_id")

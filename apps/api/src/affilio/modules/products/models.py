@@ -33,6 +33,8 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from affilio.core.enums import (
+    CategoryAiState,
+    CategoryOrigin,
     ImportStatus,
     IngestBatchStatus,
     IngestItemStatus,
@@ -43,6 +45,8 @@ from affilio.core.enums import (
 from affilio.db.base import Base, CreatedAtMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from affilio.db.types import str_enum
 from affilio.modules.media.models import MediaAsset
+from affilio.modules.taxonomy import service as taxonomy_service
+from affilio.modules.taxonomy.models import ContentCategory
 
 
 class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -81,6 +85,21 @@ class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     platform_product_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     seller_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     category: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # The product's place in the organization's product categories (owner, 2026-12-16): what
+    # a Page's "product categories" are matched against. Chosen by a person or by AI; ingest
+    # never writes it. The free text above stays as it arrived.
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("content_categories.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    category_origin: Mapped[CategoryOrigin | None] = mapped_column(
+        str_enum(CategoryOrigin, "category_origin"), nullable=True
+    )
+    category_ai_state: Mapped[CategoryAiState | None] = mapped_column(
+        str_enum(CategoryAiState, "category_ai_state"), nullable=True
+    )
     images: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
@@ -126,6 +145,7 @@ class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # products ingest never wrote to. Internal; never returned by the API.
     ingest_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
+    category_ref: Mapped[ContentCategory | None] = relationship(lazy="selectin")
     status_events: Mapped[list[ProductStatusEvent]] = relationship(
         back_populates="product",
         cascade="all, delete-orphan",
@@ -352,3 +372,6 @@ class ProductIngestItem(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     evidence: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
     batch: Mapped[ProductIngestBatch] = relationship(back_populates="items")
+
+
+taxonomy_service.register_reference("products", "category_id")

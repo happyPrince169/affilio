@@ -14,6 +14,10 @@ import { ImportDialog } from "@/components/products/import-dialog";
 import { ProductFormDialog } from "@/components/products/product-form-dialog";
 import { useAuth } from "@/components/auth/auth-provider";
 import { DeleteProducts } from "@/components/products/delete-products";
+import {
+  ProductCategoryActions,
+  useProductCategoryOptions,
+} from "@/components/products/product-categories";
 import { ProductTable, ProductTableSkeleton } from "@/components/products/product-table";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -48,6 +52,7 @@ function parseFilters(params: URLSearchParams): ProductFilters {
     status: PRODUCT_STATUSES.includes(status as ProductStatus)
       ? (status as ProductStatus)
       : undefined,
+    category_id: params.get("category_id") ?? undefined,
     has_media: hasMedia === "true" ? true : hasMedia === "false" ? false : undefined,
     sort: PRODUCT_SORT_KEYS.includes(sort as ProductSortKey) ? (sort as ProductSortKey) : "newest",
     page: Math.max(1, Number(params.get("page") ?? 1) || 1),
@@ -59,6 +64,7 @@ function serialize(filters: ProductFilters): string {
   const params = new URLSearchParams();
   if (filters.q) params.set("q", filters.q);
   if (filters.status) params.set("status", filters.status);
+  if (filters.category_id) params.set("category_id", filters.category_id);
   if (filters.has_media !== undefined) params.set("has_media", String(filters.has_media));
   if (filters.sort && filters.sort !== "newest") params.set("sort", filters.sort);
   if (filters.page && filters.page > 1) params.set("page", String(filters.page));
@@ -93,9 +99,11 @@ export function ProductCatalog() {
 
   const products = useQuery({ ...productQueries.list(filters), placeholderData: keepPreviousData });
   const stats = useQuery(productQueries.stats());
-  // Deleting several at once: tick rows, then Delete (it asks first). Admins only.
+  // Several at once: tick rows, then file them under a category (editors) or delete them
+  // (admins; it asks first).
   const { can } = useAuth();
   const canDelete = can("manage_members");
+  const canEdit = can("edit");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const toggle = (id: string) =>
@@ -105,7 +113,10 @@ export function ProductCatalog() {
       else next.add(id);
       return next;
     });
-  const hasFilters = Boolean(filters.q || filters.status || filters.has_media !== undefined);
+  const categoryOptions = useProductCategoryOptions();
+  const hasFilters = Boolean(
+    filters.q || filters.status || filters.category_id || filters.has_media !== undefined,
+  );
 
   return (
     <div className="space-y-6">
@@ -184,6 +195,23 @@ export function ProductCatalog() {
               {PRODUCT_STATUSES.map((status) => (
                 <SelectItem key={status} value={status}>
                   {STATUS_LABEL[status]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select
+            value={filters.category_id ?? ALL}
+            onValueChange={(value) => update({ category_id: value === ALL ? undefined : value })}
+          >
+            <SelectTrigger className="w-48" aria-label="Category filter">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>Category: any</SelectItem>
+              <SelectItem value="none">No category</SelectItem>
+              {categoryOptions.map((option) => (
+                <SelectItem key={option.id} value={option.id}>
+                  {option.label}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -271,7 +299,7 @@ export function ProductCatalog() {
         </div>
       ) : (
         <div className={products.isFetching ? "opacity-70 transition-opacity" : undefined}>
-          {canDelete ? (
+          {canEdit || canDelete ? (
             <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
               <Button
                 size="sm"
@@ -293,10 +321,13 @@ export function ProductCatalog() {
                     Select this page
                   </Button>
                   <span className="text-muted-foreground">{selected.size} selected</span>
-                  <DeleteProducts
-                    ids={[...selected]}
-                    onDone={(kept) => setSelected(new Set(kept))}
-                  />
+                  {canEdit ? <ProductCategoryActions ids={[...selected]} /> : null}
+                  {canDelete ? (
+                    <DeleteProducts
+                      ids={[...selected]}
+                      onDone={(kept) => setSelected(new Set(kept))}
+                    />
+                  ) : null}
                 </>
               ) : null}
             </div>

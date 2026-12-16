@@ -491,6 +491,14 @@ class CaptionSource(StrEnum):
     HUMAN = "human"
 
 
+class ProductsChosenBy(StrEnum):
+    """Who put the products on an Autopilot post, when they did not come with the video.
+    NULL: the video's own products (a person linked them to it), or none."""
+
+    AUTOPILOT = "autopilot"  # filled from the Page's product categories; a person looks first
+    HUMAN = "human"  # a person chose them on Today
+
+
 # ---------------------------------------------------------------- AFFILIO Studio (F0)
 
 

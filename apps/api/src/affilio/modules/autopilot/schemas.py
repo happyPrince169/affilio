@@ -106,6 +106,9 @@ class TodayCard(BaseModel):
     planned_for: date | None = None
     # template | pending_ai (AI caption on its way) | ai | human
     caption_source: str | None = None
+    # autopilot: it filled the products from the Page's product categories, and the post
+    # waits for a person whatever the Page's setting. human: a person chose them.
+    products_chosen_by: str | None = None
 
 
 class TodayCounts(BaseModel):

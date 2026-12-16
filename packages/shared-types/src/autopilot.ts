@@ -82,6 +82,9 @@ export interface TodayCard {
   /** The day it was planned for (YYYY-MM-DD, organization time zone). */
   planned_for: string | null;
   caption_source: "template" | "pending_ai" | "ai" | "human" | null;
+  /** `autopilot`: it filled the products from the Page's product categories; such a post
+   * waits for a person on every Page. `human`: a person chose them. */
+  products_chosen_by: "autopilot" | "human" | null;
 }
 
 export interface TodayLink {

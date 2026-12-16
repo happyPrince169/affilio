@@ -14,6 +14,8 @@ MAX_DAILY_POST_LIMIT = 30  # Meta's documented cap: 30 API-published Reels per P
 DEFAULT_WINDOW_START_HOUR = 8
 DEFAULT_WINDOW_END_HOUR = 22
 MAX_CAPTION_TEMPLATE_CHARS = 2_000
+# A post carries at most five link comments (publishing.link_delivery.MAX_LINK_COMMENTS).
+MAX_PRODUCTS_PER_POST = 5
 
 # Placeholders a caption template may use. Filled from the product by the planner (R1.2).
 CAPTION_PLACEHOLDERS: frozenset[str] = frozenset(

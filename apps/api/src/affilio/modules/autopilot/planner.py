@@ -49,6 +49,7 @@ from affilio.core.enums import (
     MembershipRole,
     PlannedBy,
     Platform,
+    ProductsChosenBy,
     ProductStatus,
 )
 from affilio.core.errors import AppError
@@ -531,55 +532,69 @@ def _plan(
             content_type_ids=classification.facet_ids(asset, CategoryFacet.CONTENT_TYPE),
         )
 
+    # ---- Products of a post (owner, 2026-12-16): a Page says how many, and of which
+    # product categories. The video's own products come first; the rest are the products of
+    # the Page's categories it has shown least.
+    stock = products_service.postable_products(session, org_id)
+    shown = publishing_service.product_posts_by_page(session, org_id)
+    scope = accounts_service.product_category_scope(session, org_id, pages)
+
+    def products_for(page: SocialAccount, own: list[Product]) -> tuple[list[Product], bool]:
+        """(the post's products, whether Autopilot added any of them)."""
+        limit = page.products_per_post
+        if limit <= 0:
+            return own[:MAX_LINK_COMMENTS], False  # as before: only the video's own
+        own = own[:limit]
+        covered = scope.get(page.id)
+        taken = {p.id for p in own}
+        pool = [
+            p for p in stock if p.id not in taken and (covered is None or p.category_id in covered)
+        ]
+        # Least shown on this Page first; among equals the newest (the order they came in).
+        pool.sort(key=lambda p: shown.get((page.id, p.id), 0))
+        extra = pool[: limit - len(own)]
+        return [*own, *extra], bool(extra)
+
     def put(asset: MediaAsset, items: list[Product] | None, page: SocialAccount) -> bool:
         """Plan `asset` in the next free slot of `page`. `items` are its products with a link,
         or None for a post without one."""
         nonlocal campaign
+        products, added = products_for(page, items or [])
         when = free[page.id].pop(0)
         if campaign is None:
             campaign = publishing_service.get_or_create_campaign(
                 session, org_id, week_campaign_name(result.day), identity=identity
             )
         try:
-            if items:
-                link_ids = [
-                    content_service.ensure_product_link(session, org_id, item, actor=ACTOR).id
-                    for item in items[:MAX_LINK_COMMENTS]  # one comment each (R1.9)
-                ]
-                post = _create(
-                    session,
-                    settings,
-                    identity,
-                    organization,
-                    campaign_id=campaign.id,
-                    asset=asset,
-                    product=items[0],
-                    page=page,
-                    link_ids=link_ids,
-                    when=when,
-                    day=result.day,
-                )
-            else:
-                post = _create(
-                    session,
-                    settings,
-                    identity,
-                    organization,
-                    campaign_id=campaign.id,
-                    asset=asset,
-                    product=None,
-                    page=page,
-                    link_ids=[],
-                    when=when,
-                    day=result.day,
-                    title=video_title(asset, linked.get(asset.id, [])),
-                )
+            link_ids = [
+                content_service.ensure_product_link(session, org_id, item, actor=ACTOR).id
+                for item in products  # one comment each (R1.9)
+            ]
+            post = _create(
+                session,
+                settings,
+                identity,
+                organization,
+                campaign_id=campaign.id,
+                asset=asset,
+                # The caption is about the video's own product. Products Autopilot added are
+                # shown beside the video, so its caption stays the video's.
+                product=items[0] if items else None,
+                page=page,
+                link_ids=link_ids,
+                when=when,
+                day=result.day,
+                title=None if items else video_title(asset, linked.get(asset.id, [])),
+                products_added=added,
+            )
         except AppError as exc:
             free[page.id].insert(0, when)
             result.skipped.append(
                 SkippedVideo(asset.id, asset.title, "could_not_create", exc.message[:200])
             )
             return False
+        for item in products:
+            shown[(page.id, item.id)] = shown.get((page.id, item.id), 0) + 1
         on_page.add((asset.id, page.id))
         placed_page[asset.id] = page.id
         posted.add(asset.id)
@@ -727,6 +742,7 @@ def _create(
     when: datetime,
     day: date,
     title: str | None = None,
+    products_added: bool = False,
 ) -> PlannedPost:
     if product is not None:
         caption, tags = caption_for(page, product, asset.title or "")
@@ -754,13 +770,17 @@ def _create(
         job.planned_for = day
         ai = ai_captions_on(settings, organization)
         job.caption_source = CaptionSource.PENDING_AI if ai else CaptionSource.TEMPLATE
+        if products_added:
+            job.products_chosen_by = ProductsChosenBy.AUTOPILOT
         session.flush()  # submit() re-reads the row with a lock; persist these first
         job = publishing_service.submit(
             session, organization.id, job.id, version=job.version, note=None, identity=identity
         )
         # With AI captions, a fully automatic Page is approved once the caption is written
         # (autopilot.captions), never with the placeholder caption.
-        auto = page.auto_approve and not ai
+        # Products Autopilot chose are looked at by a person first, on every Page (PM1,
+        # decided 2): the post waits on Today.
+        auto = page.auto_approve and not ai and not products_added
         if auto:
             job = publishing_service.approve(
                 session,
