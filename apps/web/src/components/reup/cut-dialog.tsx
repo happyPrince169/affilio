@@ -257,7 +257,7 @@ function Plan(props: { planId: string; onClose: () => void; onAgain: () => void 
                 Try the failed parts again
               </Button>
             ) : null}
-            {plan.state === "done" || plan.state === "failed" || plan.state === "cancelled" ? (
+            {plan.state === "done" || plan.state === "failed" ? (
               <Button variant="outline" disabled={busy} onClick={props.onAgain}>
                 Cut again
               </Button>

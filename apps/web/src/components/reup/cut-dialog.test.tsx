@@ -108,7 +108,7 @@ describe("cutting a long version", () => {
     expect(screen.getByText(/none is posted by itself/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Propose parts" }));
 
-    await waitFor(() => expect(sent("/l1/cut")).toEqual([{ auto: true }]));
+    await waitFor(() => expect(sent("/l1/cut")).toEqual([{ auto: true, again: false }]));
     expect(await screen.findByRole("status")).toHaveTextContent("Reading the script");
   });
 
