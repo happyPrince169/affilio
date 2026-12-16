@@ -22,7 +22,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { accountQueries, updateAccount } from "@/lib/api/accounts";
 import { suggestPageStyle } from "@/lib/api/autopilot";
 
-export const CAPTION_PLACEHOLDERS = ["product_name", "price", "category", "hashtags"] as const;
+export const CAPTION_PLACEHOLDERS = [
+  "product_name",
+  "price",
+  "category",
+  "hashtags",
+  "title",
+] as const;
 
 /** Unknown `{placeholders}` in a template, as the API would refuse them. */
 /** R1.8: placeholders for videos posted without an affiliate link. */

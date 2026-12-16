@@ -637,4 +637,10 @@ def part_title(session: Session, edit: StudioEdit) -> str | None:
     part = next((p for p in parts if p.number == number), None)
     if part is None:
         return None
-    return f"{part.title} ({part.number}/{len(parts)})"[:255]
+    # With the film's Vietnamese title in front, when its script gave one: a part's own
+    # title says what happens in it, not what it is a part of.
+    film = str((plan.localization.stats or {}).get("title_vi") or "").strip()
+    place = f"({part.number}/{len(parts)})"
+    if film and film.casefold() not in part.title.casefold():
+        return f"{film} {place}: {part.title}"[:255]
+    return f"{part.title} {place}"[:255]

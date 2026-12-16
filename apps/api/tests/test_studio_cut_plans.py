@@ -389,6 +389,10 @@ def test_a_part_opens_by_saying_again_the_last_line_of_the_one_before(long) -> N
     for shown, planned in zip(view["parts"], proposed.parts, strict=True):
         assert shown["duration_ms"] == planned["end_ms"] - planned["start_ms"] + shown["recap_ms"]
 
+    # The film has a Vietnamese title: each part is named for the film, its place and itself.
+    loc = bench.fresh(row.id)
+    loc.stats = {**(loc.stats or {}), "title_vi": "Mèo cam đi giao hàng"}
+    session.commit()
     cut_plans.confirm(session, settings, proposed, None)
     session.commit()
     for _ in range(3):
@@ -407,6 +411,12 @@ def test_a_part_opens_by_saying_again_the_last_line_of_the_one_before(long) -> N
     # The repeated line is shown again as the part's first subtitle.
     second = [cue["text"] for cue in edits_[1].subtitle_track.body["cues"]]
     assert second[0] == lines[1].text and lines[2].text in second
+    titles = [session.get(MediaAsset, e.final_asset_id).title for e in edits_]
+    assert titles == [
+        "Mèo cam đi giao hàng (1/3): Part 1",
+        "Mèo cam đi giao hàng (2/3): Part 2",
+        "Mèo cam đi giao hàng (3/3): Part 3",
+    ]
     # And each part is as long as what it shows.
     for part, edit in zip(done["parts"], edits_, strict=True):
         final = session.get(MediaAsset, edit.final_asset_id)

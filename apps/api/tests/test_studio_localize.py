@@ -1957,3 +1957,30 @@ def test_no_window_of_speech_is_longer_than_the_recogniser_hears_at_once() -> No
     mixed = providers_local.windows_of([(0, 70 * rate), (71 * rate, 75 * rate)])
     assert all(b - a <= limit for a, b in mixed) and mixed[-1][1] == 75 * rate
     assert providers_local.windows_of([]) == [] and providers_local.windows_of([(5, 5)]) == []
+
+
+def test_the_writer_gives_the_video_a_vietnamese_title_and_it_names_the_final(
+    bench: Bench,
+) -> None:
+    """Owner, 2026-12-16: "the caption must have the Vietnamese title of the film"."""
+    assert providers.clean_title("  Nhị Đản   cứu Đậu Đậu  #phim ") == "Nhị Đản cứu Đậu Đậu phim"
+    assert providers.clean_title("二蛋救豆豆") is None  # still Chinese: no title
+    assert providers.clean_title("") is None and providers.clean_title(None) is None
+    assert len(providers.clean_title("a" * 300)) == providers.TITLE_MAX
+    schema = providers.script_schema(2)
+    assert "title" in schema["required"] and schema["properties"]["title"] == {"type": "string"}
+    kept = Script.from_json({"lines": ["a"], "title": " Mèo  cam đi giao hàng "})
+    assert kept.title == "Mèo cam đi giao hàng" and kept.to_json()["title"] == kept.title
+    assert Script.from_json({"lines": ["a"]}).title is None  # a script made before titles
+
+    class Titled(FakeWriter):
+        def write(self, request: providers.ScriptRequest) -> Script:
+            return dataclasses.replace(super().write(request), title="Nhị Đản cứu Đậu Đậu")
+
+    bench.llm = Titled()
+    row = bench.ask()
+    done = bench.step()
+    assert done.reason is None and done.stats["title_vi"] == "Nhị Đản cứu Đậu Đậu"
+    bench.render()
+    final = bench.world.session.get(MediaAsset, bench.fresh(row.id).edit.final_asset_id)
+    assert final.title == "Nhị Đản cứu Đậu Đậu"  # not the source's name

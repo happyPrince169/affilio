@@ -554,10 +554,19 @@ class RegistrationRefused(Exception):  # noqa: N818 - a refusal, not a fault
 
 
 def _final_title(session: Session, edit: StudioEdit) -> str | None:
-    """A part of a cut is named for the part; anything else for its source."""
+    """A part of a cut is named for the film and the part; a Vietnamese version by the
+    Vietnamese title its script writer gave it; anything else for its source."""
     from affilio.modules.studio import cut_plans  # it imports this module
 
-    return cut_plans.part_title(session, edit)
+    part = cut_plans.part_title(session, edit)
+    if part is not None:
+        return part
+    said = session.scalar(
+        select(StudioLocalization.stats["title_vi"].astext).where(
+            StudioLocalization.edit_id == edit.id
+        )
+    )
+    return said[:255] if said else None
 
 
 def register_render(

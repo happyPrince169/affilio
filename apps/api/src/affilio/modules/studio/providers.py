@@ -19,7 +19,9 @@ from affilio.core.config import Settings
 from affilio.modules.studio.screen_text import KINDS, Found, Place
 
 ADAPTER_VERSION = 1  # part of every artifact key: raise it when an adapter's output changes
-SCRIPT_FORMAT = 2  # part of a script's key: 2 says where the source's captions are
+# Part of a script's key: 2 says where the source's captions are, 3 gives the video a title.
+SCRIPT_FORMAT = 3
+TITLE_MAX = 80  # characters of a video's Vietnamese title
 # Phrases one video may have: about four hours of speech. Past that the rest is not voiced.
 MAX_PHRASES = 6000
 # Phrases one request to the writer may carry (and the server takes): a long video's script
@@ -174,6 +176,9 @@ class Script:
     screen_text: str = "unknown"  # none | subtitles | overlay | unknown
     # What kind of video it is: a name from the request's `content_types`, or None.
     content_type: str | None = None
+    # A Vietnamese title for the whole video, for its final and its captions; None when
+    # the writer gave none (a rewrite, a later part of a long script, an older script).
+    title: str | None = None
     input_tokens: int = 0
     output_tokens: int = 0
 
@@ -184,6 +189,7 @@ class Script:
             "notes": list(self.notes),
             "screen_text": self.screen_text,
             "content_type": self.content_type,
+            "title": self.title,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
         }
@@ -196,9 +202,19 @@ class Script:
             notes=tuple(str(x) for x in data.get("notes", [])),
             screen_text=str(data.get("screen_text", "unknown")),
             content_type=str(data["content_type"])[:120] if data.get("content_type") else None,
+            title=clean_title(data.get("title")),
             input_tokens=int(data.get("input_tokens", 0)),
             output_tokens=int(data.get("output_tokens", 0)),
         )
+
+
+def clean_title(value: Any) -> str | None:
+    """A title as it may be shown: one line, no hashtags, no Chinese left in it, not too
+    long. Anything else is no title, and the video keeps the name it had."""
+    text = " ".join(str(value or "").replace("#", " ").split())[:TITLE_MAX]
+    if len(text) < 2 or any("\u4e00" <= ch <= "\u9fff" for ch in text):
+        return None
+    return text
 
 
 # ------------------------------------------------------------ text burned into the picture
@@ -404,7 +420,11 @@ neutral line that fits what is happening.
 
 "screen_text": whether the frames show Chinese text: "none", "subtitles" (captions of the \
 speech), "overlay" (titles, stickers, text over the product), or "unknown" without frames.
-"notes": anything a reviewer should know, in English, briefly; usually empty."""
+"notes": anything a reviewer should know, in English, briefly; usually empty.
+"title": a Vietnamese title for the whole video, as a viewer would be told what it \
+is: the name of the film or series when the source's title gives one (translated or \
+transliterated naturally), else what happens in it. At most 60 characters, no hashtags, \
+no emoji, no episode count, no Chinese characters."""
 
 SHORTEN_NOTE = """Some lines were too long to speak in time. Rewrite ONLY the numbered lines \
 in "shorten": say the same thing in fewer words, as close to the meaning as the limit allows, \
@@ -482,12 +502,14 @@ def _script_schema(count: int) -> dict:
             "omitted": {"type": "array", "items": {"type": "string"}},
             "notes": {"type": "array", "items": {"type": "string"}},
             "screen_text": {"type": "string", "enum": ["none", "subtitles", "overlay", "unknown"]},
+            "title": {"type": "string"},
         },
         "required": [
             "lines",
             "omitted",
             "notes",
             "screen_text",
+            "title",
         ],
         "additionalProperties": False,
     }
@@ -542,6 +564,7 @@ class ClaudeScriptWriter:
             notes=script.notes,
             screen_text=script.screen_text,
             content_type=script.content_type,
+            title=script.title,
             input_tokens=answer.input_tokens,
             output_tokens=answer.output_tokens,
         )

@@ -16,7 +16,9 @@ DEFAULT_WINDOW_END_HOUR = 22
 MAX_CAPTION_TEMPLATE_CHARS = 2_000
 
 # Placeholders a caption template may use. Filled from the product by the planner (R1.2).
-CAPTION_PLACEHOLDERS: frozenset[str] = frozenset({"product_name", "price", "category", "hashtags"})
+CAPTION_PLACEHOLDERS: frozenset[str] = frozenset(
+    {"product_name", "price", "category", "hashtags", "title"}
+)
 
 
 def template_placeholders(template: str) -> set[str]:

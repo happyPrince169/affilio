@@ -946,6 +946,10 @@ class Localizer:
         # organization's content types. The server reads it from here when it registers
         # the final and takes it only if it is one of them.
         stats["content_type"] = script.content_type
+        # A Vietnamese title for the final and its captions (owner, 2026-12-16): the server
+        # reads it from here when it registers the final.
+        if script.title:
+            stats["title_vi"] = script.title
         style: dict[str, Any] = {"font": font, **SUBTITLE_STYLE}
         # Chinese text laid over the picture is blurred while it shows, and the Vietnamese
         # subtitles go where the captions are (owner, 2026-12-10; ADR 0023).

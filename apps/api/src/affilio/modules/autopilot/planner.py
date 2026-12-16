@@ -227,8 +227,9 @@ def render_caption(template: str, values: dict[str, str]) -> str:
     return re.sub(r"\n{3,}", "\n\n", text)
 
 
-def caption_for(account: SocialAccount, product: Product) -> tuple[str, list[str]]:
-    """(caption, hashtags). With `{hashtags}` in the template they go inline, not appended."""
+def caption_for(account: SocialAccount, product: Product, title: str = "") -> tuple[str, list[str]]:
+    """(caption, hashtags). With `{hashtags}` in the template they go inline, not appended.
+    `title` is the video's own title, for `{title}`."""
     tags = hashtags_for(product)
     template = account.caption_template or (
         DEFAULT_TEMPLATE_CAPTION
@@ -240,6 +241,7 @@ def caption_for(account: SocialAccount, product: Product) -> tuple[str, list[str
         "price": format_price(product.observed_price),
         "category": (product.category or "").strip(),
         "hashtags": " ".join(f"#{t}" for t in tags),
+        "title": title.strip(),
     }
     inline = "hashtags" in page_rules.template_placeholders(template)
     return render_caption(template, values), ([] if inline else tags)
@@ -715,7 +717,7 @@ def _create(
     title: str | None = None,
 ) -> PlannedPost:
     if product is not None:
-        caption, tags = caption_for(page, product)
+        caption, tags = caption_for(page, product, asset.title or "")
         title = product.name or asset.title
     else:
         title = title or asset.title

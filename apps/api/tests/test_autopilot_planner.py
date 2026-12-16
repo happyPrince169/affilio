@@ -302,3 +302,17 @@ def test_daily_run_is_off_by_default_and_runs_once(api, db_session, organization
     jobs = _jobs(db_session)
     assert len(jobs) == 1 and jobs[0].planned_for == DAY
     assert jobs[0].scheduled_at > at_seven.astimezone(UTC)
+
+
+def test_a_caption_can_say_the_videos_own_title() -> None:
+    """Owner, 2026-12-16: a caption carries the Vietnamese title of the film or video."""
+    from affilio.modules.accounts import autopilot as page_rules
+
+    page = _Page(template="{title}\n{product_name} chỉ {price}đ\n{hashtags}")
+    caption, tags = planner.caption_for(page, _Product(), "Nhị Đản cứu Đậu Đậu (2/8)")
+    assert caption.splitlines()[0] == "Nhị Đản cứu Đậu Đậu (2/8)"
+    assert "Áo sweater" in caption and tags == []
+    assert "title" in page_rules.CAPTION_PLACEHOLDERS
+    # A template without it is what it was.
+    plain, _ = planner.caption_for(_Page(template="{product_name}"), _Product(), "x")
+    assert plain == "Áo sweater"
