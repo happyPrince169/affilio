@@ -39,8 +39,12 @@ export const movePost = (id: string, body: MoveRequest) =>
 export const editPost = (id: string, body: TodayEdit) =>
   send<TodayCard>(`${BASE}/today/${encodeURIComponent(id)}/edit`, body);
 
-export const rewriteCaptions = (ids: string[]) =>
-  send<{ marked: number }>(`${BASE}/today/captions/rewrite`, { ids });
+/** `instruction`: what to change ("shorter"); without it AI writes a new caption. */
+export const rewriteCaptions = (ids: string[], instruction?: string) =>
+  send<{ marked: number }>(`${BASE}/today/captions/rewrite`, {
+    ids,
+    ...(instruction?.trim() ? { instruction: instruction.trim() } : {}),
+  });
 export const suggestPageStyle = (accountId: string) =>
   send<PageStyleSuggestion>(`${BASE}/pages/${encodeURIComponent(accountId)}/style-suggestion`, {});
 

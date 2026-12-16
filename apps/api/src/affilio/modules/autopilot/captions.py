@@ -59,6 +59,14 @@ Rules:
   When it has none, do not mention links, prices you were not given, or buying.
 - Do not repeat the wording of the Page's recent captions shown to you.
 - Hashtags: 2-6 short Vietnamese or English tags without the '#', no spaces inside a tag.
+- When "products_only_linked" is true, the post's products were added beside the video and
+  are not what the video shows: write about the video only. Do not name a product, its price
+  or its category, and do not tie the video's story to buying anything; just end with the
+  links line.
+- When "operator_instruction" is given, a person read "current_caption" and asks for that
+  change: follow it, keeping what they did not ask to change. It may lift the rule above
+  (for example when it asks to mention the product). It never lifts the rule on facts, and
+  the links line stays when the post has links.
 - Answer with the JSON object only."""
 
 OUTPUT_SCHEMA = {
@@ -83,6 +91,11 @@ class CaptionRequest:
     # A frame from the video (the library thumbnail, JPEG), so the caption can match what is
     # on screen. Optional: without it the caption uses the facts alone.
     image_jpeg: bytes | None = None
+    # The products were added by Autopilot beside the video: the caption is about the video.
+    products_only_linked: bool = False
+    # What a person asked to change, and the caption they read when they asked.
+    instruction: str | None = None
+    current_caption: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +185,11 @@ def user_prompt(request: CaptionRequest) -> str:
         "has_affiliate_links": request.has_links,
         "recent_captions_of_this_page": request.recent_captions,
     }
+    if request.products_only_linked:
+        facts["products_only_linked"] = True
+    if request.instruction:
+        facts["operator_instruction"] = request.instruction
+        facts["current_caption"] = request.current_caption
     return "Write the caption for this post.\n\n" + json.dumps(facts, ensure_ascii=False, indent=2)
 
 
@@ -297,6 +315,9 @@ def _request_for(session: Session, job: PublicationJob, settings: Settings) -> C
         has_links=bool(links),
         recent_captions=recent,
         image_jpeg=_thumbnail_bytes(job, settings),
+        products_only_linked=bool(links) and job.products_chosen_by == ProductsChosenBy.AUTOPILOT,
+        instruction=job.caption_instruction,
+        current_caption=job.caption if job.caption_instruction else None,
     )
 
 
@@ -465,9 +486,13 @@ def suggest_style(
     )
 
 
-def request_rewrite(session: Session, organization_id, job_ids: list) -> int:
+def request_rewrite(
+    session: Session, organization_id, job_ids: list, instruction: str | None = None
+) -> int:
     """Mark posts waiting for review for a new AI caption (a person asked, so a caption they
-    edited is rewritten too). Returns how many were marked."""
+    edited is rewritten too). `instruction` is what they want changed; without one the
+    caption is written afresh. Returns how many were marked."""
+    instruction = " ".join((instruction or "").split()) or None
     marked = 0
     for job_id in dict.fromkeys(job_ids):
         job = session.get(PublicationJob, job_id)
@@ -480,6 +505,7 @@ def request_rewrite(session: Session, organization_id, job_ids: list) -> int:
             continue
         job.caption_source = CaptionSource.PENDING_AI
         job.caption_attempts = 0
+        job.caption_instruction = instruction
         marked += 1
     session.flush()
     return marked

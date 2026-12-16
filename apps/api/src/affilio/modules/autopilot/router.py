@@ -339,6 +339,6 @@ def rewrite_captions(
             "AI captions are off: add ANTHROPIC_API_KEY on the server and switch on "
             "Settings → Automation → AI captions"
         )
-    marked = captions.request_rewrite(session, identity.organization.id, body.ids)
+    marked = captions.request_rewrite(session, identity.organization.id, body.ids, body.instruction)
     session.commit()
     return CaptionRewriteResult(marked=marked)

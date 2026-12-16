@@ -171,10 +171,14 @@ function PostCard({
     },
     onError: fail("Could not retry"),
   });
+  const [asking, setAsking] = useState(false); // the box for what AI should change
+  const [instruction, setInstruction] = useState("");
   const rewrite = useMutation({
-    mutationFn: () => rewriteCaptions([pub.id]),
+    mutationFn: () => rewriteCaptions([pub.id], instruction),
     onSuccess: () => {
       toast.success("AI is writing a new caption");
+      setAsking(false);
+      setInstruction("");
       void refresh();
     },
     onError: fail("Could not ask AI"),
@@ -291,7 +295,7 @@ function PostCard({
                   size="sm"
                   variant="ghost"
                   disabled={busy || rewrite.isPending}
-                  onClick={() => rewrite.mutate()}
+                  onClick={() => setAsking(!asking)}
                 >
                   <Sparkles /> AI rewrite
                 </Button>
@@ -300,6 +304,39 @@ function PostCard({
                 <X /> Skip
               </Button>
             </div>
+            {asking ? (
+              <form
+                className="space-y-2 rounded-lg border p-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  rewrite.mutate();
+                }}
+              >
+                <Textarea
+                  autoFocus
+                  rows={2}
+                  maxLength={500}
+                  aria-label="What should AI change in the caption"
+                  placeholder="Muốn AI sửa gì? Ví dụ: ngắn hơn, bỏ emoji, nhắc tên phim ở dòng đầu. Để trống: viết lại từ đầu."
+                  value={instruction}
+                  onChange={(e) => setInstruction(e.target.value)}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" type="submit" disabled={busy || rewrite.isPending}>
+                    {rewrite.isPending ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
+                    {instruction.trim() ? "Rewrite like this" : "Write a new one"}
+                  </Button>
+                  <Button size="sm" type="button" variant="ghost" onClick={() => setAsking(false)}>
+                    Cancel
+                  </Button>
+                  {dirty ? (
+                    <span className="text-xs text-muted-foreground">
+                      Your unsaved edits to the caption are replaced.
+                    </span>
+                  ) : null}
+                </div>
+              </form>
+            ) : null}
           </div>
         ) : (
           <>
@@ -496,10 +533,19 @@ export function TodayView() {
     },
     onError: (error) => toast.error("Could not plan", { description: error.message }),
   });
+  // One request for several posts: the ticked ones, or every post waiting when none is ticked.
+  const [askingAll, setAskingAll] = useState(false);
+  const [instructionAll, setInstructionAll] = useState("");
   const rewriteAll = useMutation({
-    mutationFn: (cards: TodayCard[]) => rewriteCaptions(cards.map((c) => c.publication.id)),
+    mutationFn: (cards: TodayCard[]) =>
+      rewriteCaptions(
+        cards.map((c) => c.publication.id),
+        instructionAll,
+      ),
     onSuccess: (result) => {
       toast.success(`AI is writing ${result.marked} caption${result.marked === 1 ? "" : "s"}`);
+      setAskingAll(false);
+      setInstructionAll("");
       void refresh();
     },
     onError: (error) => toast.error("Could not ask AI", { description: error.message }),
@@ -556,7 +602,7 @@ export function TodayView() {
               {board.data?.ai_captions_enabled && pending.length ? (
                 <Button
                   variant="outline"
-                  onClick={() => rewriteAll.mutate(picked.length ? picked : pending)}
+                  onClick={() => setAskingAll(!askingAll)}
                   disabled={rewriteAll.isPending}
                 >
                   <Sparkles /> AI captions ({picked.length || pending.length})
@@ -582,6 +628,44 @@ export function TodayView() {
           ) : null
         }
       />
+      {askingAll && pending.length ? (
+        <form
+          className="space-y-2 rounded-xl border p-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            rewriteAll.mutate(picked.length ? picked : pending);
+          }}
+        >
+          <p className="text-sm font-medium">
+            {picked.length
+              ? `AI rewrites the captions of the ${picked.length} ticked post${picked.length === 1 ? "" : "s"}`
+              : `AI rewrites the captions of all ${pending.length} post${pending.length === 1 ? "" : "s"} waiting for approval`}
+          </p>
+          <Textarea
+            autoFocus
+            rows={2}
+            maxLength={500}
+            aria-label="What should AI change in these captions"
+            placeholder="Muốn AI sửa gì cho các bài này? Ví dụ: ngắn hơn, bỏ emoji, không nhắc sản phẩm. Để trống: viết lại từ đầu."
+            value={instructionAll}
+            onChange={(e) => setInstructionAll(e.target.value)}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" type="submit" disabled={rewriteAll.isPending}>
+              {rewriteAll.isPending ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
+              {instructionAll.trim() ? "Rewrite like this" : "Write new ones"}
+            </Button>
+            <Button size="sm" type="button" variant="ghost" onClick={() => setAskingAll(false)}>
+              Cancel
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              {picked.length
+                ? "Each caption is changed from what it says now."
+                : "Tick posts below to change only those."}
+            </span>
+          </div>
+        </form>
+      ) : null}
       <NeedsAttention />
       {board.isPending ? (
         <Skeleton className="h-64 rounded-xl" />

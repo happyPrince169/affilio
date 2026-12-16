@@ -248,6 +248,9 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     caption_source: Mapped[CaptionSource | None] = mapped_column(
         str_enum(CaptionSource, "caption_source"), nullable=True
     )
+    # What a person asked AI to change in the caption, for the rewrite that is waiting or
+    # was last done (owner, 2026-12-16). Cleared by a rewrite asked for without one.
+    caption_instruction: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Who put the products on an Autopilot post when they did not come with the video. A post
     # whose products Autopilot chose is never approved without a person (PM1, decided 2).
     products_chosen_by: Mapped[ProductsChosenBy | None] = mapped_column(

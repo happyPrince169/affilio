@@ -206,3 +206,62 @@ def test_planning_queues_the_export_a_video_needs(api, db_session, organization,
         select(MediaExportJob).where(MediaExportJob.media_asset_id == asset.id)
     ).all()
     assert len(again) == len(queued)
+
+
+def test_a_rewrite_carries_what_the_person_asked_and_the_caption_they_read(
+    api, db_session, organization, media_dirs
+):
+    _pages(api)
+    _video(db_session, organization, media_dirs, _product(api, "Polo"), api)
+    [post] = _plan(api)["planned"]
+    first = FakeWriter()
+    _fill(first)
+    assert first.requests[0].instruction is None and first.requests[0].current_caption is None
+    url = "/api/v1/autopilot/today/captions/rewrite"
+    asked = api.post(url, json={"ids": [post["publication_id"]], "instruction": "  Ngắn   hơn "})
+    assert asked.status_code == 200, asked.text
+    writer = FakeWriter()
+    assert _fill(writer) == 1
+    [request] = writer.requests
+    assert request.instruction == "Ngắn hơn"
+    # The caption as it was saved: with the links line the post carries.
+    assert request.current_caption.startswith(f"Hook cho {request.page_name}!")
+    prompt = captions.user_prompt(request)
+    assert '"operator_instruction": "Ngắn hơn"' in prompt and '"current_caption"' in prompt
+    # Asked again without words: a fresh caption, the old instruction is not carried along.
+    api.post(url, json={"ids": [post["publication_id"]]})
+    plain = FakeWriter()
+    _fill(plain)
+    assert plain.requests[0].instruction is None
+    assert "operator_instruction" not in captions.user_prompt(plain.requests[0])
+    too_long = api.post(url, json={"ids": [post["publication_id"]], "instruction": "x" * 501})
+    assert too_long.status_code == 422
+
+
+def test_products_autopilot_added_are_linked_not_written_about(
+    api, db_session, organization, media_dirs
+):
+    page = _pages(api)[ALPHA]
+    _product(api, "Cốt mía sả gừng")
+    api.patch(f"/api/v1/accounts/{page['id']}", json={"products_per_post": 1})
+    _video(db_session, organization, media_dirs, None, api)
+    [post] = _plan(api)["planned"]
+    writer = FakeWriter()
+    _fill(writer)
+    [request] = writer.requests
+    assert request.products_only_linked is True and request.has_links is True
+    assert '"products_only_linked": true' in captions.user_prompt(request)
+    # Once a person chooses the products, the caption may be about them again.
+    board = api.get("/api/v1/autopilot/today", params={"day": DAY.isoformat()}).json()
+    [card] = board["cards"]
+    other = _product(api, "Polo")
+    api.post(
+        f"/api/v1/autopilot/today/{post['publication_id']}/edit",
+        json={"version": card["publication"]["version"], "product_ids": [other["id"]]},
+    )
+    api.post("/api/v1/autopilot/today/captions/rewrite", json={"ids": [post["publication_id"]]})
+    chosen = FakeWriter()
+    _fill(chosen)
+    assert chosen.requests[0].products_only_linked is False
+    assert "products_only_linked" not in captions.user_prompt(chosen.requests[0])
+    assert "products_only_linked" in captions.SYSTEM_PROMPT

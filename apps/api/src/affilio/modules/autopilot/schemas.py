@@ -307,6 +307,8 @@ class CaptionRewriteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+    # What to change ("shorter", "do not mention the product"). Without it: a new caption.
+    instruction: str | None = Field(default=None, max_length=500)
 
 
 class CaptionRewriteResult(BaseModel):

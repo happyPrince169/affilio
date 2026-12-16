@@ -839,3 +839,5 @@ publication_jobs           + products_chosen_by (autopilot|human)
 - "How often a Page showed a product" is a query over `publication_links`, not a column.
 - Migration `0046_cut_again`: `studio_cut_plans` may hold several plans per version; the
   newest counts.
+- Migration `0048_caption_instruction`: `publication_jobs` + `caption_instruction TEXT`: what a
+  person asked AI to change in the caption on Today.
