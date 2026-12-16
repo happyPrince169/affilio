@@ -24,7 +24,7 @@ from affilio.modules.media.scanner import JobFence, MediaScanner
 from affilio.modules.media.service import recover_stale_scan_jobs, scan_retry_backoff
 from affilio.modules.media.thumbnails import ThumbnailGenerator
 from affilio.modules.media.upload_finalize import Finalizer
-from affilio.modules.studio import categorize, cut_plans, targets
+from affilio.modules.studio import categorize, cut_plans, targets, titles
 from affilio.modules.studio.imports import SourceImporter
 from affilio.worker import deletions
 from affilio.worker.maintenance import run_maintenance
@@ -207,7 +207,11 @@ def run_once(
             session.commit()
     if settings.anthropic_api_key is None:
         return False
-    return cut_plans.run_next(session_factory, settings)
+    if cut_plans.run_next(session_factory, settings):
+        return True
+    # Last, so nothing a person waits for is behind it: a Vietnamese title for versions whose
+    # script gave none (one small request each).
+    return titles.run_next(session_factory, settings)
 
 
 def _touch_heartbeat(settings: Settings) -> None:
