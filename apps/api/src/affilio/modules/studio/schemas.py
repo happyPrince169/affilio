@@ -1414,5 +1414,8 @@ class ScriptAnswer(BaseModel):
     notes: list[str]
     screen_text: str
     content_type: str | None = None
+    # The video's Vietnamese title. Left out of this answer, it never reached the worker and
+    # no version got one (production, 2026-12-16).
+    title: str | None = None
     input_tokens: int
     output_tokens: int

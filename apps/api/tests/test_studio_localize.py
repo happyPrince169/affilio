@@ -1648,6 +1648,11 @@ def test_another_machine_asks_the_server_for_its_script(
     )
     world.session.commit()
     server_writer = FakeWriter()  # stands in for Claude, on the server
+    plain_write = server_writer.write
+    # It names the video, as the real writer does: the name has to cross the wire too.
+    server_writer.write = lambda request: dataclasses.replace(
+        plain_write(request), title="Bài tập buổi sáng"
+    )
     app = create_app()
     app.dependency_overrides[studio_router.get_script_writer] = lambda: server_writer
     try:
@@ -1668,6 +1673,7 @@ def test_another_machine_asks_the_server_for_its_script(
             assert len(asked.frames_jpeg) == 3 and asked.frames_jpeg[0][:2] == b"\xff\xd8"
             # Tokens came back and were costed by the worker: the script and the look.
             assert done.cost_micro_usd == 5500
+            assert done.stats["title_vi"] == "Bài tập buổi sáng"  # it came through the API
             [looked] = server_writer.looks
             assert [p.samples for p in looked.places] == [("动作一：准备姿势",)]
             assert looked.places[0].of == localize.LOOK_FRAMES[0]
