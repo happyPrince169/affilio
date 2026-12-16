@@ -457,6 +457,7 @@ class MockMetaProvider(MetaProvider):
         video_id: str,
         description: str,
         title: str | None,
+        ai_generated: bool = False,
     ) -> ReelFinishResult:
         self._check(page_token)
         if self._page_of_token(page_token) != page_id:
@@ -478,6 +479,7 @@ class MockMetaProvider(MetaProvider):
         video["finish_count"] += 1
         video["published"] = True
         video["description"] = description
+        video["ai_generated"] = ai_generated
         video["publish_time"] = int(datetime.now(UTC).timestamp())
         video["post_id"] = f"{page_id}_{video_id}"
         if fault == "finish_timeout_ambiguous":

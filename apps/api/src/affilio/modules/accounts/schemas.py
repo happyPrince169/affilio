@@ -89,6 +89,8 @@ class SocialAccountUpdate(_AccountFieldRules):
     # categories Autopilot takes them from (empty: any). Omitted: left as they are.
     products_per_post: int | None = Field(default=None, ge=0, le=autopilot.MAX_PRODUCTS_PER_POST)
     product_category_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
+    # The Page's videos are made with AI: its Reels ask for Facebook's AI label.
+    ai_content: bool | None = None
     caption_template: str | None = Field(
         default=None, max_length=autopilot.MAX_CAPTION_TEMPLATE_CHARS
     )
@@ -156,6 +158,7 @@ class SocialAccountResponse(AccountModel):
     posting_window_end_hour: int = autopilot.DEFAULT_WINDOW_END_HOUR
     products_per_post: int = 0
     product_category_ids: list[uuid.UUID] = Field(default_factory=list)
+    ai_content: bool = False
     caption_template: str | None = None
     no_link_caption_template: str | None = None
     caption_voice: str | None = None

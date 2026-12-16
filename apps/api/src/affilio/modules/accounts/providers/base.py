@@ -271,6 +271,7 @@ class MetaProvider(ABC):
         video_id: str,
         description: str,
         title: str | None,
+        ai_generated: bool = False,
     ) -> ReelFinishResult: ...
 
     @abstractmethod

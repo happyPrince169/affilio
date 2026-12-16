@@ -379,6 +379,7 @@ class LiveMetaProvider(MetaProvider):
         video_id: str,
         description: str,
         title: str | None,
+        ai_generated: bool = False,
     ) -> ReelFinishResult:
         self._refuse_mock(page_token)
         params: dict[str, Any] = {
@@ -391,6 +392,13 @@ class LiveMetaProvider(MetaProvider):
         }
         if title:
             params["title"] = title
+        if ai_generated:
+            # Meta's Reels publishing guide, publish step: "Set to true to disclose that the
+            # reel was created or edited using AI. Defaults to false." (read 2026-12-16). Sent
+            # only when asked for, so a Page that never uses it sends what it always did.
+            # NOT confirmed: that the "AI info" label then shows on the Reel. The guide says
+            # "disclose", not "label"; nobody has checked a real post yet.
+            params["is_ai_generated"] = "true"
         payload = self._request("POST", f"/{page_id}/video_reels", params=params)
         return ReelFinishResult(
             success=bool(payload.get("success")),

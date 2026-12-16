@@ -128,6 +128,7 @@ function PostCard({
   const initialProducts = pickedFromCard(card);
   const [caption, setCaption] = useState(card.caption ?? "");
   const [products, setProducts] = useState<PickedProduct[]>(initialProducts);
+  const [aiLabel, setAiLabel] = useState(card.ai_label);
   const [time, setTime] = useState(() =>
     pub.scheduled_at ? toLocalInputValue(pub.scheduled_at, timeZone) : "",
   );
@@ -140,13 +141,15 @@ function PostCard({
     products.map((p) => p.id).join() !== initialProducts.map((p) => p.id).join();
   const timeChanged =
     pub.scheduled_at !== null && time !== toLocalInputValue(pub.scheduled_at, timeZone);
-  const dirty = captionChanged || productsChanged || timeChanged;
+  const aiLabelChanged = aiLabel !== card.ai_label;
+  const dirty = captionChanged || productsChanged || timeChanged || aiLabelChanged;
 
   const save = useMutation({
     mutationFn: (approve: boolean) => {
       const body: TodayEdit = { version: pub.version, approve };
       if (captionChanged) body.caption = caption;
       if (productsChanged) body.product_ids = products.map((p) => p.id);
+      if (aiLabelChanged) body.ai_generated = aiLabel;
       if (timeChanged) {
         const iso = zonedInputToIso(time, timeZone);
         if (!iso) throw new Error("Pick a date and time");
@@ -240,6 +243,11 @@ function PostCard({
               products chosen by Autopilot
             </Badge>
           ) : null}
+          {card.ai_label && !card.editable ? (
+            <Badge variant="outline" title="Published asking Facebook for its AI label.">
+              AI label
+            </Badge>
+          ) : null}
           {card.caption_source === "pending_ai" ? (
             <Badge variant="outline" className="gap-1">
               <Sparkles className="size-3" /> AI writing caption…
@@ -265,6 +273,21 @@ function PostCard({
               </p>
               <ProductLinksPicker value={products} onChange={setProducts} disabled={busy} />
             </div>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={aiLabel}
+                onCheckedChange={(checked) => setAiLabel(checked === true)}
+                disabled={busy}
+              />
+              Made with AI: ask Facebook for its AI label
+              <span className="text-xs text-muted-foreground">
+                {aiLabelChanged
+                  ? "· changed for this post only"
+                  : card.ai_label_from === "person"
+                    ? "· set on this post"
+                    : "· from the Page's setting"}
+              </span>
+            </label>
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 type="datetime-local"

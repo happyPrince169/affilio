@@ -104,3 +104,25 @@ def test_a_product_without_a_link_is_refused(api, db_session, organization, medi
     card = _card(api, post["publication_id"])
     response = _edit(api, card, expected=409, product_ids=[nolink["id"]])
     assert "no affiliate link" in response["error"]["message"]
+
+
+def test_a_post_asks_for_the_ai_label_as_its_page_says_until_a_person_says_otherwise(
+    api, db_session, organization, media_dirs
+):
+    pages = _pages(api)
+    _video(db_session, organization, media_dirs, None, api)
+    [post] = _plan(api)["planned"]
+    card = _card(api, post["publication_id"])
+    assert (card["ai_label"], card["ai_label_from"]) == (False, "page")
+
+    page_id = next(iter(pages.values()))["id"]
+    saved = api.patch(f"/api/v1/accounts/{page_id}", json={"ai_content": True})
+    assert saved.status_code == 200 and saved.json()["ai_content"] is True
+    card = _card(api, post["publication_id"])
+    assert (card["ai_label"], card["ai_label_from"]) == (True, "page")  # also posts waiting
+
+    edited = _edit(api, card, ai_generated=False)
+    assert (edited["ai_label"], edited["ai_label_from"]) == (False, "person")
+    # Another edit that does not mention it leaves the person's choice alone.
+    again = _edit(api, _card(api, post["publication_id"]), caption="Chó mèo")
+    assert (again["ai_label"], again["ai_label_from"]) == (False, "person")

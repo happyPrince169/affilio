@@ -175,6 +175,11 @@ class SocialAccount(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     products_per_post: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
+    # The Page's videos are made with AI: its Reels are published with Facebook's AI label
+    # asked for (owner, 2026-12-16). A post may say otherwise (publication_jobs.ai_generated).
+    ai_content: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     caption_template: Mapped[str | None] = mapped_column(Text, nullable=True)
     # R1.8: caption for videos posted without an affiliate link (the link is optional).
     no_link_caption_template: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -256,6 +256,10 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     products_chosen_by: Mapped[ProductsChosenBy | None] = mapped_column(
         str_enum(ProductsChosenBy, "products_chosen_by"), nullable=True
     )
+    # Whether the Reel is published with Facebook's AI label asked for. NULL: as the Page
+    # says (social_accounts.ai_content). A person's choice on Today stands over the Page's.
+    # Once the publish request is sent, this holds what was sent.
+    ai_generated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     caption_attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )

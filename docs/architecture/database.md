@@ -841,3 +841,16 @@ publication_jobs           + products_chosen_by (autopilot|human)
   newest counts.
 - Migration `0048_caption_instruction`: `publication_jobs` + `caption_instruction TEXT`: what a
   person asked AI to change in the caption on Today.
+
+## The AI label (migration `0049_ai_label`)
+
+```
+social_accounts   + ai_content BOOL (default false)
+publication_jobs  + ai_generated BOOL NULL
+```
+
+- `ai_content`: the Page's videos are made with AI. Its Reels are finished with
+  `is_ai_generated=true` (Meta's Reels publishing guide, publish step).
+- `ai_generated`: a person's choice for one post on Today; NULL follows the Page. It is read
+  when the publish request is sent, and from then on holds what was sent.
+- Not confirmed: that Facebook shows its "AI info" label on a Reel published this way.

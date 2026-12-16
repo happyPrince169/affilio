@@ -82,6 +82,10 @@ def _card(job: PublicationJob, *, thumbnail_url_prefix: str) -> TodayCard:
         planned_for=job.planned_for,
         caption_source=job.caption_source.value if job.caption_source else None,
         products_chosen_by=job.products_chosen_by.value if job.products_chosen_by else None,
+        ai_label=(
+            job.ai_generated if job.ai_generated is not None else job.social_account.ai_content
+        ),
+        ai_label_from="page" if job.ai_generated is None else "person",
         publication=publishing_service.job_summary(job, thumbnail_url_prefix=thumbnail_url_prefix),
         caption=job.caption,
         hashtags=list(job.hashtags or []),
@@ -335,6 +339,10 @@ def edit(
         if products_changed:
             job.products_chosen_by = ProductsChosenBy.HUMAN  # a person chose them now
             session.flush()  # the steps below re-read the row
+
+    if body.ai_generated is not None:
+        job.ai_generated = body.ai_generated
+        session.flush()
 
     if was_approved or body.approve:
         if job.status == PublicationStatus.DRAFT:

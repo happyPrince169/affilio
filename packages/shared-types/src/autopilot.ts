@@ -85,6 +85,10 @@ export interface TodayCard {
   /** `autopilot`: it filled the products from the Page's product categories; such a post
    * waits for a person on every Page. `human`: a person chose them. */
   products_chosen_by: "autopilot" | "human" | null;
+  /** The Reel is (or was) published asking for Facebook's AI label. */
+  ai_label: boolean;
+  /** `page`: as the Page's setting says. `person`: changed on this post. */
+  ai_label_from: "page" | "person";
 }
 
 export interface TodayLink {
@@ -100,6 +104,8 @@ export interface TodayEdit {
   /** Products whose affiliate links go with the post (max 5); [] = no link. */
   product_ids?: string[];
   scheduled_at?: string;
+  /** Publish asking for Facebook's AI label (true) or not (false), whatever the Page says. */
+  ai_generated?: boolean;
   approve?: boolean;
 }
 

@@ -49,6 +49,7 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
   const [open, setOpen] = useState(false);
   const [enabled, setEnabled] = useState(account.autopilot_enabled);
   const [auto, setAuto] = useState(account.auto_approve);
+  const [aiContent, setAiContent] = useState(account.ai_content ?? false);
   const [limit, setLimit] = useState(String(account.daily_post_limit));
   const [start, setStart] = useState(String(account.posting_window_start_hour));
   const [end, setEnd] = useState(String(account.posting_window_end_hour));
@@ -104,6 +105,7 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
         posting_window_start_hour: startN,
         posting_window_end_hour: endN,
         products_per_post: perPostN,
+        ai_content: aiContent,
         product_category_ids: categoryIds,
         caption_template: template.trim() || null,
         no_link_caption_template: noLinkTemplate.trim() || null,
@@ -169,6 +171,21 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
               <span className="block text-muted-foreground">
                 Publish planned posts without the daily review. Leave off until this Page has run
                 well with review.
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-3 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={aiContent}
+              onChange={(e) => setAiContent(e.target.checked)}
+            />
+            <span>
+              <span className="font-medium">Videos are made with AI</span>
+              <span className="block text-muted-foreground">
+                Every Reel AFFILIO publishes on this Page asks Facebook for its AI label, also
+                posts already waiting. A single post can be changed on Today.
               </span>
             </span>
           </label>

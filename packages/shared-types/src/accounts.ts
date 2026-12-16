@@ -56,6 +56,8 @@ export interface SocialAccount {
   products_per_post: number;
   /** The product categories Autopilot takes them from; empty: any product. */
   product_category_ids: string[];
+  /** The Page's videos are made with AI: its Reels are published asking for Facebook's AI label. */
+  ai_content: boolean;
   caption_template: string | null;
   /** R1.8: caption for videos posted without an affiliate link (null = the video's title). */
   no_link_caption_template: string | null;
@@ -96,6 +98,7 @@ export interface SocialAccountUpdate {
   posting_window_end_hour?: number;
   products_per_post?: number;
   product_category_ids?: string[];
+  ai_content?: boolean;
   caption_template?: string | null;
   no_link_caption_template?: string | null;
   caption_voice?: string | null;

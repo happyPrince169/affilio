@@ -94,6 +94,7 @@ def to_response(account: SocialAccount) -> SocialAccountResponse:
         product_category_ids=sorted(
             (row.category_id for row in account.product_categories), key=str
         ),
+        ai_content=account.ai_content,
         caption_template=account.caption_template,
         no_link_caption_template=account.no_link_caption_template,
         caption_voice=account.caption_voice,
@@ -185,6 +186,7 @@ def update_account(
         "posting_window_start_hour",
         "posting_window_end_hour",
         "products_per_post",
+        "ai_content",
     )
     changes = data.model_dump(exclude_unset=True)
     category_ids = changes.pop("product_category_ids", None)

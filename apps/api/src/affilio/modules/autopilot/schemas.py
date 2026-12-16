@@ -85,6 +85,8 @@ class TodayEdit(BaseModel):
     # Products whose affiliate links go with the post (one comment each); [] = no link.
     product_ids: list[uuid.UUID] | None = Field(default=None, max_length=5)
     scheduled_at: AwareDatetime | None = None
+    # Publish with Facebook's AI label asked for (true) or not (false), whatever the Page says.
+    ai_generated: bool | None = None
     # Approve (and schedule) after saving.
     approve: bool = False
 
@@ -109,6 +111,10 @@ class TodayCard(BaseModel):
     # autopilot: it filled the products from the Page's product categories, and the post
     # waits for a person whatever the Page's setting. human: a person chose them.
     products_chosen_by: str | None = None
+    # Whether the Reel is (or was) published with Facebook's AI label asked for, and who
+    # said so: page (the Page's setting) or person (changed on this post).
+    ai_label: bool = False
+    ai_label_from: str = "page"
 
 
 class TodayCounts(BaseModel):

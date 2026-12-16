@@ -768,3 +768,57 @@ def test_finish_is_sent_when_meta_reports_upload_complete(
     assert ("upload_complete", "not_started") in seen
     rows = upload_rows(db_session, job["id"])
     assert MockMetaProvider.finish_count(rows[0].provider_video_id) == 1
+
+
+def test_a_reel_asks_for_the_ai_label_as_the_page_says_unless_the_post_says_otherwise(
+    api: TestClient, world: dict, db_session: Session
+) -> None:
+    for page in (ALPHA, GAMMA):
+        saved = api.patch(
+            f"/api/v1/accounts/{world['pages'][page]['id']}", json={"ai_content": True}
+        )
+        assert saved.status_code == 200, saved.text
+    follows = _job(api, world, ALPHA)
+    differs = _job(api, world, GAMMA, asset=world["another"]("reel_v2.mp4"))
+    db_session.get(PublicationJob, uuid.UUID(differs["id"])).ai_generated = False
+    db_session.commit()
+    start_job(api, follows), start_job(api, differs)
+    drive()
+    for job, asked in ((follows, True), (differs, False)):
+        detail = refresh(api, job["id"])
+        assert detail["status"] == "published", detail["last_error"]
+        assert (
+            MockMetaProvider.video(detail["upload"]["provider_video_id"])["ai_generated"] is asked
+        )
+        db_session.expire_all()
+        # The post keeps what was sent, whatever the Page says later.
+        assert db_session.get(PublicationJob, uuid.UUID(job["id"])).ai_generated is asked
+
+
+def test_the_live_finish_names_the_ai_label_only_when_asked() -> None:
+    import httpx
+
+    from affilio.modules.accounts.providers.live import LiveMetaProvider
+
+    sent: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append({**dict(request.url.params), **dict(httpx.QueryParams(request.content))})
+        return httpx.Response(200, json={"success": True})
+
+    provider = LiveMetaProvider(
+        Settings(meta_app_id="1", meta_app_secret="s", meta_oauth_redirect_uri="https://x/cb"),
+        transport=httpx.MockTransport(handler),
+    )
+    for asked in (False, True):
+        provider.finish_reel(
+            page_token="EAAtoken",
+            page_id="1",
+            video_id="v",
+            description="d",
+            title=None,
+            ai_generated=asked,
+        )
+    assert "is_ai_generated" not in sent[0]
+    assert sent[1]["is_ai_generated"] == "true"
+    assert sent[1]["upload_phase"] == "finish" and sent[1]["video_id"] == "v"

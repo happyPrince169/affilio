@@ -778,9 +778,20 @@ def _step_finalize(
     # until the request is recorded as sent.
     media_usage.lock_final(session, upload.media_asset_id, share=True)
     _require_usage(session, upload)
+    # A person's choice for this post stands over the Page's. Kept on the job from here on,
+    # so the post says what was sent even when the Page changes its mind later.
+    ai_generated = (
+        job.ai_generated if job.ai_generated is not None else upload.social_account.ai_content
+    )
+    job.ai_generated = ai_generated
     upload.publish_request_status = PublishRequestStatus.SENT
     upload.finish_requested_at = _now()
-    _audit_phase(session, upload, previous=upload.phase, extra={"publish_request": "sent"})
+    _audit_phase(
+        session,
+        upload,
+        previous=upload.phase,
+        extra={"publish_request": "sent", "ai_label": ai_generated},
+    )
     session.commit()  # durable BEFORE the network call: never resend after a crash
     try:
         result = provider.finish_reel(
@@ -789,6 +800,7 @@ def _step_finalize(
             video_id=upload.provider_video_id or "",
             description=description,
             title=title,
+            ai_generated=ai_generated,
         )
     except TokenInvalidError as exc:
         # Auth rejected: the provider did not apply the request.
