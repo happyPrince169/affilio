@@ -191,6 +191,73 @@ def test_without_ai_nothing_is_taken_by_itself(api, db_session) -> None:
     assert not categories.run_next(get_session_factory(), get_settings())
 
 
+def test_ai_adds_a_category_when_none_fits_and_reuses_it(api, db_session) -> None:
+    factory, settings = get_session_factory(), get_settings()
+    tree = _tree(api)
+    _product(api, "Cốt mía sả gừng")
+    _product(api, "Trà atiso túi lọc")
+    picks = Picks("Thực phẩm  &  Đồ uống")
+    assert categories.run_next(factory, settings, categorizer=picks)
+    assert picks.seen[0].may_add is True
+    # The second product is shown the list with the new category in it; a name that only
+    # differs in case or spacing is the same category, not another one.
+    again = Picks("thực phẩm & đồ uống")
+    assert categories.run_next(factory, settings, categorizer=again)
+    assert "Thực phẩm & Đồ uống" in again.seen[0].categories
+    db_session.expire_all()
+    rows = list(db_session.scalars(select(Product)))
+    assert len({p.category_id for p in rows}) == 1 and rows[0].category_id is not None
+    assert all(p.category_origin == CategoryOrigin.AI for p in rows)
+    names = [c["name"] for c in api.get("/api/v1/content-categories").json()]
+    assert names.count("Thực phẩm & Đồ uống") == 1
+    del tree
+
+
+def test_ai_does_not_add_when_switched_off_or_the_list_is_long(
+    api, db_session, monkeypatch
+) -> None:
+    _tree(api)
+    _product(api, "Cốt mía sả gừng")
+    monkeypatch.setenv("PRODUCT_CATEGORIES_AI_ADDS", "false")
+    get_settings.cache_clear()
+    picks = Picks("Tự thêm")
+    assert categories.run_next(get_session_factory(), get_settings(), categorizer=picks)
+    assert picks.seen[0].may_add is False
+    db_session.expire_all()
+    [row] = db_session.scalars(select(Product))
+    assert row.category_id is None and row.category_ai_state == CategoryAiState.FAILED
+    assert "Tự thêm" not in [c["name"] for c in api.get("/api/v1/content-categories").json()]
+    get_settings.cache_clear()
+
+
+def test_a_person_adds_a_category_from_the_product_list(api, db_session, organization) -> None:
+    enable_facets(api)
+    made = api.post("/api/v1/products/categories/add", json={"name": " Thú  cưng "})
+    assert made.status_code == 200, made.text
+    assert made.json()["name"] == "Thú cưng" and made.json()["created"] is True
+    same = api.post("/api/v1/products/categories/add", json={"name": "thú cưng"}).json()
+    assert same["id"] == made.json()["id"] and same["created"] is False
+    product = _product(api, "Hạt cho mèo")
+    _file(api, [product], made.json())
+    assert api.get(f"/api/v1/products/{product['id']}").json()["category_name"] == "Thú cưng"
+    sign_in(api, db_session, organization, role=MembershipRole.EDITOR)
+    assert api.post("/api/v1/products/categories/add", json={"name": "Khác"}).status_code == 403
+
+
+def test_the_answer_for_a_new_category_needs_a_usable_name() -> None:
+    assert categories.parse_answer('{"category": "new", "new_name": " Nhà  bếp "}', 2, True) == (
+        "Nhà bếp"
+    )
+    assert categories.parse_answer('{"category": "1", "new_name": ""}', 2, True) == 0
+    assert categories.parse_answer('{"category": "none", "new_name": ""}', 2, True) is None
+    for text, may in (
+        ('{"category": "new", "new_name": ""}', True),
+        ('{"category": "new", "new_name": "Nhà bếp"}', False),
+    ):
+        with pytest.raises(categories.CategorizerError):
+            categories.parse_answer(text, 2, may)
+
+
 class FakeLlm:
     def __init__(self, refuse_pictures: bool) -> None:
         self.refuse_pictures, self.asked = refuse_pictures, []

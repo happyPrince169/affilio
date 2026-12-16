@@ -5,7 +5,9 @@ without one, so a person files them (several at once), or asks AI to: the server
 takes one waiting product at a time, shows the model the product's name, the free-text
 category it arrived with, its seller and its first picture, and files it under the
 category chosen from the
-organization's own list. The model never invents a category; "none" leaves the product
+organization's own list. When nothing on the list fits, the model may name a new, broad
+category (owner, 2026-12-16: "can AI add one when it sees the need?"): it is created under
+the product-category root and the product is filed there. "none" leaves the product
 unfiled. A category chosen by AI is marked `ai`; a person's choice is never overwritten, and
 ingest never writes the field (ADR 0014).
 
@@ -39,6 +41,7 @@ from affilio.modules.ai import service as ai_service
 from affilio.modules.products.models import Product
 from affilio.modules.taxonomy import service as taxonomy_service
 from affilio.modules.taxonomy.models import ContentCategory
+from affilio.modules.taxonomy.schemas import CategoryCreate
 
 log = structlog.get_logger("affilio.products.categories")
 
@@ -52,8 +55,21 @@ SYSTEM_PROMPT = """You file a shop's products into the shop's own product catego
 You get the category list (numbered) and one product: its name (often Vietnamese), the \
 category text it came with, if any, its seller, and sometimes the product's picture.
 
-Answer with the number of the single category the product belongs to. Answer "none" when no \
-category fits reasonably; do not force a fit. Choose only from the list."""
+Answer with the number of the single category the product belongs to. Do not force a fit. \
+When no category fits reasonably, answer "none"."""
+
+MAY_ADD_PROMPT = """
+
+When no listed category fits and you can tell what kind of product it is, answer "new" and \
+give "new_name": a category to add to the list. Make it broad, the way a shop names a \
+department (for example "Thực phẩm & Đồ uống", "Nhà cửa & Đời sống", "Thú cưng"), so that many \
+other products belong to it too; never the product's own name or brand. Vietnamese, two to \
+five words. Prefer an existing category whenever one fits."""
+
+NEW = "new"
+NEW_NAME_MAX = 60
+# Above this many categories AI stops adding: the list is then for people to tidy.
+MAX_CATEGORIES_AI_ADDS_TO = 40
 
 
 class ProductCategoryError(AppError):
@@ -73,11 +89,14 @@ class CategoryRequest:
     seller: str | None = None
     # The product's first picture, by address: the provider fetches it, this server does not.
     image_url: str | None = None
+    # Whether the model may name a new category when none fits.
+    may_add: bool = False
 
 
 class Categorizer(Protocol):
-    def choose(self, request: CategoryRequest) -> int | None:
-        """The index of the chosen category in `request.categories`, or None for no fit."""
+    def choose(self, request: CategoryRequest) -> int | str | None:
+        """The index of the chosen category in `request.categories`; a name, for a category
+        to add (only when `request.may_add`); or None for no fit."""
 
 
 def parse_choice(text: str, count: int) -> int | None:
@@ -93,6 +112,27 @@ def parse_choice(text: str, count: int) -> int | None:
     return int(answer) - 1
 
 
+def clean_new_name(value: object) -> str | None:
+    """A category name as it may be created: one line, not too long, not empty."""
+    text = " ".join(str(value or "").replace("/", " ").split())[:NEW_NAME_MAX].strip()
+    return text if len(text) >= 2 else None
+
+
+def parse_answer(text: str, count: int, may_add: bool) -> int | str | None:
+    """As `parse_choice`, and a new category's name when the model was allowed to give one."""
+    try:
+        data = json.loads(text)
+        answer = str(data["category"]).strip()
+    except (ValueError, KeyError, TypeError) as exc:
+        raise CategorizerError("unreadable answer") from exc
+    if answer != NEW:
+        return parse_choice(text, count)
+    name = clean_new_name(data.get("new_name")) if may_add else None
+    if name is None:
+        raise CategorizerError("a new category without a usable name")
+    return name
+
+
 class ClaudeCategorizer:
     def __init__(self, settings: Settings, choice: llm.Choice) -> None:
         self.choice = choice
@@ -104,7 +144,7 @@ class ClaudeCategorizer:
         except llm.LlmError as exc:
             raise CategorizerError(exc.message) from exc
 
-    def choose(self, request: CategoryRequest) -> int | None:
+    def choose(self, request: CategoryRequest) -> int | str | None:
         count = len(request.categories)
         facts = {
             "categories": {str(i + 1): name for i, name in enumerate(request.categories)},
@@ -117,9 +157,17 @@ class ClaudeCategorizer:
         schema = {
             "type": "object",
             "properties": {
-                "category": {"type": "string", "enum": [*(str(i + 1) for i in range(count)), NONE]}
+                "category": {
+                    "type": "string",
+                    "enum": [
+                        *(str(i + 1) for i in range(count)),
+                        NONE,
+                        *([NEW] if request.may_add else []),
+                    ],
+                },
+                **({"new_name": {"type": "string"}} if request.may_add else {}),
             },
-            "required": ["category"],
+            "required": ["category", *(["new_name"] if request.may_add else [])],
             "additionalProperties": False,
         }
         text = json.dumps(facts, ensure_ascii=False)
@@ -132,8 +180,9 @@ class ClaudeCategorizer:
                     {"type": "image", "source": {"type": "url", "url": picture}},
                     {"type": "text", "text": text + "\n\nThe image is the product's picture."},
                 ]
+            system = SYSTEM_PROMPT + (MAY_ADD_PROMPT if request.may_add else "")
             return self._llm.ask(
-                self.choice.model, llm.LlmRequest(SYSTEM_PROMPT, content, schema, max_tokens=500)
+                self.choice.model, llm.LlmRequest(system, content, schema, max_tokens=500)
             )
 
         try:
@@ -150,7 +199,7 @@ class ClaudeCategorizer:
                 self.used_picture = bool(picture)
         except llm.LlmError as exc:
             raise CategorizerError(exc.message) from exc
-        return parse_choice(answer.text, count)
+        return parse_answer(answer.text, count, request.may_add)
 
 
 def first_picture(images: list[str] | None) -> str | None:
@@ -175,6 +224,32 @@ def label(tree: taxonomy_service.CategoryTree, category: ContentCategory) -> str
     """ "Thú cưng / Đồ ăn": the category under its parents, without the root they all share."""
     above = [c.name for c in reversed(tree.ancestors(category.id))][1:]
     return " / ".join([*above, category.name])
+
+
+def add(session: Session, organization_id: uuid.UUID, name: str) -> ContentCategory:
+    """The product category of this name: the one that exists, else a new one directly under
+    the product-category root. Flushes."""
+    cleaned = clean_new_name(name)
+    if cleaned is None:
+        raise ProductCategoryError("Give the category a name")
+    tree = taxonomy_service.load_tree(session, organization_id)
+    existing = tree.find_facet_value(CategoryFacet.PRODUCT_CATEGORY, cleaned)
+    if existing is not None:
+        return existing
+    root = tree.facet_root(CategoryFacet.PRODUCT_CATEGORY)
+    if root is None:
+        raise ProductCategoryError("Product categories are not set up yet (Settings → Categories)")
+    return taxonomy_service.create_category(
+        session, organization_id, CategoryCreate(name=cleaned, parent_id=root.id)
+    )
+
+
+def _may_add(settings: Settings, tree: taxonomy_service.CategoryTree, count: int) -> bool:
+    return (
+        settings.product_categories_ai_adds
+        and tree.facet_root(CategoryFacet.PRODUCT_CATEGORY) is not None
+        and count < MAX_CATEGORIES_AI_ADDS_TO
+    )
 
 
 def _rows(
@@ -250,6 +325,7 @@ def _settle(
     chosen: uuid.UUID | None,
     failure: str | None,
     state_seen: CategoryAiState | None,
+    new_name: str | None = None,
 ) -> None:
     with session_factory() as session:
         row = session.get(Product, product_id, with_for_update=True)
@@ -259,6 +335,14 @@ def _settle(
             or (state_seen is None and row.category_origin is not None)
         ):
             return  # a person chose meanwhile: their choice stands
+        added = False
+        if failure is None and new_name is not None:
+            try:
+                before = {c.id for c in choices(session, row.organization_id)}
+                chosen = add(session, row.organization_id, new_name).id
+                added = chosen not in before
+            except AppError as exc:
+                failure = f"could not add the category: {exc.message[:120]}"
         if failure is not None:
             row.category_ai_state = CategoryAiState.FAILED
             log.warning("product.categorize.failed", product_id=str(product_id), reason=failure)
@@ -278,6 +362,7 @@ def _settle(
                 "by": "ai",
                 "category_id": str(chosen) if chosen else None,
                 "failed": failure is not None,
+                "category_added": new_name if added else None,
             },
         )
         session.commit()
@@ -311,8 +396,11 @@ def run_next(
                 .order_by(Product.created_at, Product.id)
                 .limit(1)
             )
-            if row is not None and not choices(session, row.organization_id):
-                row = None
+            if row is not None:
+                tree = taxonomy_service.load_tree(session, row.organization_id)
+                count = len(choices(session, row.organization_id))
+                if count == 0 and not _may_add(settings, tree, count):
+                    row = None
         if row is None:
             return False
         state_seen = row.category_ai_state
@@ -325,25 +413,39 @@ def run_next(
             category_text=row.category,
             seller=row.seller_name,
             image_url=first_picture(row.images),
+            may_add=_may_add(settings, tree, len(options)),
         )
         option_ids = [c.id for c in options]
         model = ai_service.choice_for(session, settings, organization_id, AI_JOB)
     # Nothing is held open while the model is asked.
     chosen: uuid.UUID | None = None
+    new_name: str | None = None
     failure: str | None = None
     if categorizer is None and not ai_available(settings):
         failure = "AI is not set up on this server"
-    elif not option_ids:
+    elif not option_ids and not request.may_add:
         failure = "no product categories exist"
     else:
         try:
-            index = (categorizer or ClaudeCategorizer(settings, model)).choose(request)
-            if index is not None and not 0 <= index < len(option_ids):
-                raise CategorizerError("answer outside the category list")
-            chosen = option_ids[index] if index is not None else None
+            answer = (categorizer or ClaudeCategorizer(settings, model)).choose(request)
+            if isinstance(answer, str):
+                new_name = clean_new_name(answer) if request.may_add else None
+                if new_name is None:
+                    raise CategorizerError("a new category that was not asked for")
+            elif answer is not None:
+                if not 0 <= answer < len(option_ids):
+                    raise CategorizerError("answer outside the category list")
+                chosen = option_ids[answer]
         except CategorizerError as exc:
             failure = str(exc)
         except Exception as exc:
             failure = f"unexpected {type(exc).__name__}"
-    _settle(session_factory, product_id, chosen=chosen, failure=failure, state_seen=state_seen)
+    _settle(
+        session_factory,
+        product_id,
+        chosen=chosen,
+        failure=failure,
+        state_seen=state_seen,
+        new_name=new_name,
+    )
     return True

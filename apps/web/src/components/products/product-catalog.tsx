@@ -321,7 +321,9 @@ export function ProductCatalog() {
                     Select this page
                   </Button>
                   <span className="text-muted-foreground">{selected.size} selected</span>
-                  {canEdit ? <ProductCategoryActions ids={[...selected]} /> : null}
+                  {canEdit ? (
+                    <ProductCategoryActions ids={[...selected]} canAdd={canDelete} />
+                  ) : null}
                   {canDelete ? (
                     <DeleteProducts
                       ids={[...selected]}

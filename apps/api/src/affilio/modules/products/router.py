@@ -13,10 +13,12 @@ from starlette.concurrency import run_in_threadpool
 from affilio.api.deps import (
     CurrentOrganization,
     DbSession,
+    RequireAdmin,
     RequireEditor,
     RequireProductsIngest,
     SettingsDep,
 )
+from affilio.core.audit import record_audit
 from affilio.core.enums import Platform, ProductStatus
 from affilio.modules.products import categories, imports, ingest, service
 from affilio.modules.products.schemas import (
@@ -25,6 +27,8 @@ from affilio.modules.products.schemas import (
     IngestResponse,
     LinkedProductResponse,
     PaginatedProducts,
+    ProductCategoryAdd,
+    ProductCategoryAdded,
     ProductCategoryAsk,
     ProductCategoryAssign,
     ProductCategoryResult,
@@ -283,6 +287,34 @@ def assign_category(
     )
     session.commit()
     return ProductCategoryResult(changed=changed)
+
+
+@router.post(
+    "/categories/add",
+    response_model=ProductCategoryAdded,
+    summary="Add a product category, or get the one of that name (admin)",
+)
+def add_category(
+    body: ProductCategoryAdd,
+    session: DbSession,
+    organization: CurrentOrganization,
+    identity: RequireAdmin,
+) -> ProductCategoryAdded:
+    before = {c.id for c in categories.choices(session, organization.id)}
+    category = categories.add(session, organization.id, body.name)
+    created = category.id not in before
+    if created:
+        record_audit(
+            session,
+            organization_id=organization.id,
+            identity=identity,
+            action="category.created",
+            entity_type="content_category",
+            entity_id=category.id,
+            data={"name": category.name, "facet": "product_category", "from": "products"},
+        )
+    session.commit()
+    return ProductCategoryAdded(id=category.id, name=category.name, created=created)
 
 
 @router.post(

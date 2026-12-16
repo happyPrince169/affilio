@@ -168,6 +168,20 @@ class ProductCategoryAsk(BaseModel):
     ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=200)
 
 
+class ProductCategoryAdd(BaseModel):
+    """A new product category, directly under the product-category root."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=2, max_length=60)
+
+
+class ProductCategoryAdded(BaseModel):
+    id: uuid.UUID
+    name: str
+    created: bool  # False when a category of that name was there already
+
+
 class ProductCategoryResult(BaseModel):
     changed: int
     # False when AI is not set up on this server: nothing was asked.

@@ -79,7 +79,7 @@ export function ProductTable({
                     >
                       {product.name}
                     </Link>
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-2 overflow-hidden text-xs whitespace-nowrap text-muted-foreground">
                       <span className="capitalize">{product.platform}</span>
                       {product.platform_product_id ? (
                         <span className="font-mono">· {product.platform_product_id}</span>

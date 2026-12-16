@@ -2,12 +2,18 @@
 
 import type { ContentCategory } from "@affilio/shared-types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Sparkles } from "lucide-react";
+import { LoaderCircle, Plus, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { askAiProductCategory, assignProductCategory, productQueries } from "@/lib/api/products";
+import { Input } from "@/components/ui/input";
+import {
+  addProductCategory,
+  askAiProductCategory,
+  assignProductCategory,
+  productQueries,
+} from "@/lib/api/products";
 import { taxonomyQueries } from "@/lib/api/taxonomy";
 
 const NONE = "";
@@ -27,10 +33,12 @@ export function useProductCategoryOptions() {
 
 /** For the ticked products: file them under a category, or let AI choose. With nothing
  * ticked, AI files every product that has no category. */
-export function ProductCategoryActions(props: { ids: string[] }) {
+export function ProductCategoryActions(props: { ids: string[]; canAdd?: boolean }) {
   const queryClient = useQueryClient();
   const options = useProductCategoryOptions();
   const [categoryId, setCategoryId] = useState(NONE);
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState("");
   const count = props.ids.length;
   const refresh = () => void queryClient.invalidateQueries({ queryKey: productQueries.all() });
 
@@ -55,7 +63,20 @@ export function ProductCategoryActions(props: { ids: string[] }) {
     },
     onError: (error: Error) => toast.error("Could not ask AI", { description: error.message }),
   });
-  const busy = assign.isPending || ask.isPending;
+  const add = useMutation({
+    mutationFn: () => addProductCategory(newName.trim()),
+    onSuccess: (made) => {
+      toast.success(
+        made.created ? `Category "${made.name}" added` : `"${made.name}" already exists`,
+      );
+      setCategoryId(made.id);
+      setAdding(false);
+      setNewName("");
+      void queryClient.invalidateQueries({ queryKey: taxonomyQueries.all() });
+    },
+    onError: (error: Error) => toast.error("Could not add", { description: error.message }),
+  });
+  const busy = assign.isPending || ask.isPending || add.isPending;
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -80,13 +101,43 @@ export function ProductCategoryActions(props: { ids: string[] }) {
       >
         Set category
       </Button>
+      {props.canAdd && !adding ? (
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAdding(true)}>
+          <Plus /> New category
+        </Button>
+      ) : null}
+      {adding ? (
+        <form
+          className="flex w-full items-center gap-2 sm:w-auto"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (newName.trim().length >= 2) add.mutate();
+          }}
+        >
+          <Input
+            autoFocus
+            aria-label="New category name"
+            placeholder="Tên loại mới, ví dụ: Thú cưng"
+            className="h-8 min-w-0 flex-1 sm:w-56"
+            maxLength={60}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+          />
+          <Button size="sm" type="submit" disabled={busy || newName.trim().length < 2}>
+            Add
+          </Button>
+          <Button size="sm" type="button" variant="ghost" onClick={() => setAdding(false)}>
+            Cancel
+          </Button>
+        </form>
+      ) : null}
       <Button size="sm" variant="outline" disabled={busy} onClick={() => ask.mutate()}>
         {ask.isPending ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
         {count ? `AI: file ${count}` : "AI: file all without a category"}
       </Button>
       {options.length === 0 ? (
         <span className="text-xs text-muted-foreground">
-          No product categories yet. Add them in Settings → Categories.
+          No product categories yet. Add one here, or let AI add them as it files products.
         </span>
       ) : null}
     </div>

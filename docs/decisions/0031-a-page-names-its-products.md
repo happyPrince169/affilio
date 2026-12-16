@@ -45,6 +45,14 @@ choosing on every post.
    no fit), `operator` (also when a person chose "no category", which AI then leaves alone).
    The button asks again for the ones AI left unfiled, for use after categories are added.
 
+8. **Categories can be added where products are filed** (owner, 2026-12-16). An admin adds
+   one from the product list. AI may add one too: when a product fits no category it names a
+   new, broad one (a shop's department, never the product or its brand), which is created
+   under the product-category root and reused for the next products; a name that differs
+   only in case or spacing is the same category. It stops adding at 40 categories, and
+   `PRODUCT_CATEGORIES_AI_ADDS=false` switches it off. This replaces "AI never invents a
+   category" for products only; videos are still filed from the list.
+
 ## Consequences
 
 - A fully automatic Page with products per post above 0 stops publishing by itself whenever

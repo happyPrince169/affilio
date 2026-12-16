@@ -403,6 +403,9 @@ class Settings(BaseSettings):
     # C1: each part of a cut after the first opens by saying again this many of the last
     # lines of the part before it, so a viewer picks the story up. 0: parts do not overlap.
     studio_cut_recap_lines: int = Field(default=1, ge=0, le=5)
+    # AI may add a product category when a product fits none (ADR 0031). Off: it only
+    # chooses from the list and leaves the others unfiled.
+    product_categories_ai_adds: bool = True
     reels_min_width: int = 540
     reels_min_height: int = 960
     reels_max_file_bytes: int = 2 * 1024 * 1024 * 1024

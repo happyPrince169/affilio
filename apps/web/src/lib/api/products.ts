@@ -43,6 +43,13 @@ export const assignProductCategory = (ids: string[], categoryId: string | null) 
     headers: JSON_HEADERS,
     body: JSON.stringify({ ids, category_id: categoryId }),
   });
+/** Add a product category (admins), or get the one of that name. */
+export const addProductCategory = (name: string) =>
+  apiFetch<{ id: string; name: string; created: boolean }>(`${PRODUCTS}/categories/add`, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ name }),
+  });
 /** Ask AI to file these products; without ids, every product that has no category. */
 export const askAiProductCategory = (ids?: string[]) =>
   apiFetch<ProductCategoryResult>(`${PRODUCTS}/categories/ask-ai`, {
