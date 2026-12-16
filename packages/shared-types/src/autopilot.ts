@@ -34,6 +34,7 @@ export type SkipReason =
   | "already_on_every_page"
   | "target_page_unavailable"
   | "waiting_for_earlier_part"
+  | "replaced_by_new_cut"
   | "no_page_capacity"
   | "blocked_by_page_rules"
   | "could_not_create";

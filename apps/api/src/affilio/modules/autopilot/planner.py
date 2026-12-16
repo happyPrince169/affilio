@@ -637,6 +637,18 @@ def _plan(
     by_page = {p.id: p for p in pages}
     # A series already under way goes before one that has not begun.
     for series in sorted(series_seen.values(), key=lambda sr: (not started(sr), str(sr.plan_id))):
+        if series.replaced:
+            # The version was cut again: what was not posted of the earlier cut stays unposted.
+            for part in series.parts:
+                if part.final_asset_id is None:
+                    continue
+                in_series.add(part.final_asset_id)
+                if part.final_asset_id in plannable:
+                    asset = plannable[part.final_asset_id][0]
+                    result.skipped.append(
+                        SkippedVideo(asset.id, asset.title, "replaced_by_new_cut")
+                    )
+            continue
         total = len(series.parts)
         page_id = next(
             (

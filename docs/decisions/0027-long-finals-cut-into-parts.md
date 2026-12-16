@@ -99,3 +99,15 @@ before (`STUDIO_CUT_RECAP_LINES`, 1; 0 for parts that do not overlap).
 - The plan stays what it was, the video once and in order; the overlap is applied when the
   parts are rendered, and each part's shown length includes what it repeats (`recap_ms`).
 - Picture, voice and subtitles repeat together: a part is still a trim of the long version.
+
+## Amended 2026-12-16: a cut can be made again
+
+The owner: "after cutting I still want to be able to cut again." A cut that is done (or
+failed, or was stopped) can be asked for again and becomes a plan of its own (migration
+0046 drops "one plan per version and revision"; the newest plan is the one that counts).
+
+- Its parts are new videos. The parts of the earlier cut stay as the videos they are: the
+  ones already posted stay posted; the others are no longer planned by Autopilot (skipped
+  as `replaced_by_new_cut`), and a person rejects the ones they do not want to keep.
+- A cut still being proposed, looked at or rendered is not started over.
+- Proposing again is paid for again; the voice and the long version are not remade.

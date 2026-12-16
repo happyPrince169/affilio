@@ -57,10 +57,11 @@ export function CutDialog(props: { row: StudioLocalization; onClose: () => void 
   const started = Boolean(cut?.plan_id) && cut?.state !== "cancelled";
   const [planId, setPlanId] = useState<string | null>(started ? (cut?.plan_id ?? null) : null);
   const [auto, setAuto] = useState(false);
+  const [again, setAgain] = useState(false); // a new cut of a version already cut
   const client = useQueryClient();
   const refresh = () => client.invalidateQueries({ queryKey: ["reup"] });
   const ask = useMutation({
-    mutationFn: () => cutApi.ask(row.id, auto),
+    mutationFn: () => cutApi.ask(row.id, auto, again),
     onSuccess: (plan) => {
       setPlanId(plan.id);
       void refresh();
@@ -75,7 +76,14 @@ export function CutDialog(props: { row: StudioLocalization; onClose: () => void 
           <DialogDescription className="truncate">{row.source_title}</DialogDescription>
         </DialogHeader>
         {planId ? (
-          <Plan planId={planId} onClose={props.onClose} onAgain={() => setPlanId(null)} />
+          <Plan
+            planId={planId}
+            onClose={props.onClose}
+            onAgain={() => {
+              setAgain(true);
+              setPlanId(null);
+            }}
+          />
         ) : (
           <>
             <p className="text-sm text-muted-foreground">
@@ -83,6 +91,13 @@ export function CutDialog(props: { row: StudioLocalization; onClose: () => void 
               story, never in the middle of a sentence. You see the parts before anything is made.
               Reading costs about {dollars(cut?.estimate_micro_usd)}; the voice is not made again.
             </p>
+            {again ? (
+              <p className="text-sm text-amber-700 dark:text-amber-300">
+                This is a new cut. The parts made before stay as videos: the ones already posted
+                stay posted, the others are no longer planned. Reject the ones you do not want to
+                keep.
+              </p>
+            ) : null}
             <label
               className={cn(
                 "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm",
@@ -240,6 +255,11 @@ function Plan(props: { planId: string; onClose: () => void; onAgain: () => void 
             {plan.state === "failed" ? (
               <Button variant="outline" disabled={busy} onClick={() => retry.mutate()}>
                 Try the failed parts again
+              </Button>
+            ) : null}
+            {plan.state === "done" || plan.state === "failed" || plan.state === "cancelled" ? (
+              <Button variant="outline" disabled={busy} onClick={props.onAgain}>
+                Cut again
               </Button>
             ) : null}
             <Button onClick={props.onClose}>Close</Button>

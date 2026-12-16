@@ -1223,9 +1223,11 @@ class CutSummary(BaseModel):
 
 
 class CutAsk(Body):
-    """`auto`: cut as proposed, without a person looking at the parts first."""
+    """`auto`: cut as proposed, without a person looking at the parts first. `again`: make a
+    new cut of a version whose cut is done; the earlier parts stay as the videos they are."""
 
     auto: bool = False
+    again: bool = False
 
 
 class CutPartChange(Body):

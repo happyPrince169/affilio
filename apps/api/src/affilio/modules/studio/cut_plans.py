@@ -239,9 +239,10 @@ def line_count(row: StudioLocalization) -> int | None:
 def current(session: Session, row: StudioLocalization) -> StudioCutPlan | None:
     """The plan of this version as it is now (its revision), if one was asked for."""
     return session.scalar(
-        select(StudioCutPlan).where(
-            StudioCutPlan.localization_id == row.id, StudioCutPlan.revision == row.revision
-        )
+        select(StudioCutPlan)
+        .where(StudioCutPlan.localization_id == row.id, StudioCutPlan.revision == row.revision)
+        .order_by(StudioCutPlan.created_at.desc(), StudioCutPlan.id.desc())
+        .limit(1)
     )
 
 
@@ -260,11 +261,18 @@ def ask(
     *,
     auto: bool = False,
     user_id: uuid.UUID | None = None,
+    again: bool = False,
 ) -> StudioCutPlan:
-    """Ask for this version to be cut. One plan per version and revision: asking again gives
-    the one that exists, unless it failed or was cancelled, which starts over. Flushes."""
+    """Ask for this version to be cut. Asking gives the plan that exists, unless it failed or
+    was cancelled, which starts over. With `again` a cut that is done (or failed, or was
+    stopped) is made anew as a plan of its own: its parts are new videos, and the parts of the
+    earlier cut stay as they are, no longer planned by Autopilot unless already posted
+    (owner, 2026-12-16: "after cutting I still want to be able to cut again"). A cut still
+    being proposed, looked at or rendered is not started over. Flushes."""
     edit, _track, _total = _material(row)
     plan = current(session, row)
+    if again and plan is not None and plan.state in (State.DONE, State.FAILED, State.CANCELLED):
+        plan = None
     if plan is not None and plan.state not in (State.FAILED, State.CANCELLED):
         return plan
     if plan is None:

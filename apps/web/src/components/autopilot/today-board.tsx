@@ -46,6 +46,7 @@ export const SKIP_LABEL: Record<SkipReason, string> = {
   already_on_every_page: "already posted on every autopilot Page",
   target_page_unavailable: "the Page it was sent to cannot take posts now",
   waiting_for_earlier_part: "waiting for an earlier part of the same video",
+  replaced_by_new_cut: "from a cut that was made again; the new parts are posted instead",
   no_page_capacity: "no free time left on the Pages today",
   blocked_by_page_rules: "blocked by a Page's category rules",
   could_not_create: "could not be created",

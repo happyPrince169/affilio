@@ -240,11 +240,12 @@ const CUTS = `${API_V1_PREFIX}/studio/cuts`;
 
 /** A long version cut into parts (C1): ask, look, change, confirm. */
 export const cutApi = {
-  ask: (localizationId: string, auto: boolean) =>
+  /** `again`: a new cut of a version whose cut is done; the earlier parts stay. */
+  ask: (localizationId: string, auto: boolean, again = false) =>
     apiFetch<StudioCutPlan>(`${LOCALIZATIONS}/${localizationId}/cut`, {
       method: "POST",
       headers: HEADERS,
-      body: JSON.stringify({ auto }),
+      body: JSON.stringify({ auto, again }),
     }),
   change: (id: string, parts: { first_line: number; title: string }[]) =>
     apiFetch<StudioCutPlan>(`${CUTS}/${id}/parts`, {

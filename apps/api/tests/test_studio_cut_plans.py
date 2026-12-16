@@ -421,3 +421,52 @@ def test_a_part_opens_by_saying_again_the_last_line_of_the_one_before(long) -> N
     for part, edit in zip(done["parts"], edits_, strict=True):
         final = session.get(MediaAsset, edit.final_asset_id)
         assert final.duration_seconds == pytest.approx(part["duration_ms"] / 1000, abs=0.3)
+
+
+def test_a_version_that_was_cut_can_be_cut_again(long, organization) -> None:
+    """Owner, 2026-12-16: "after cutting I still want to be able to cut again". The new cut
+    is a plan of its own with new videos; the earlier parts stay and are no longer planned."""
+    from affilio.modules.studio import targets
+
+    bench, row = long
+    session, settings = bench.world.session, bench.settings
+    first = cut_plans.ask(session, bench.fresh(row.id))
+    session.commit()
+    assert cut_plans.run_next(bench.world.factory, settings, cutter=FakeCutter(starts=(1, 4)))
+    # While it is being looked at, asking again starts nothing over.
+    assert cut_plans.ask(session, bench.fresh(row.id), again=True).id == first.id
+    cut_plans.confirm(session, settings, _plan(bench, first.id), None)
+    session.commit()
+    for _ in range(2):
+        assert bench.world.run().status == StudioEditStatus.SUCCEEDED
+    assert cut_plans.settle_all(session) == 1
+    session.commit()
+    done = _plan(bench, first.id)
+    assert done.state == State.DONE
+    old_finals = [p["final_asset_id"] for p in cut_plans.response(session, settings, done)["parts"]]
+
+    # Asked plainly, the cut that is done is the answer; asked again, a new plan begins.
+    assert cut_plans.ask(session, bench.fresh(row.id)).id == first.id
+    second = cut_plans.ask(session, bench.fresh(row.id), again=True)
+    session.commit()
+    assert second.id != first.id and second.state == State.ASKED and second.parts == []
+    assert cut_plans.current(session, bench.fresh(row.id)).id == second.id
+    assert _plan(bench, first.id).state == State.DONE  # the earlier one is what it was
+    assert cut_plans.summary(session, settings, bench.fresh(row.id))["plan_id"] == second.id
+
+    assert cut_plans.run_next(bench.world.factory, settings, cutter=FakeCutter(starts=(1, 3, 5)))
+    cut_plans.confirm(session, settings, _plan(bench, second.id), None)
+    session.commit()
+    for _ in range(3):
+        assert bench.world.run().status == StudioEditStatus.SUCCEEDED
+    new_finals = [
+        p["final_asset_id"]
+        for p in cut_plans.response(session, settings, _plan(bench, second.id))["parts"]
+    ]
+    assert len(new_finals) == 3 and not set(new_finals) & set(old_finals)  # new videos
+    assert all(session.get(MediaAsset, f) is not None for f in old_finals)  # the old ones stay
+
+    # Autopilot is told which cut counts.
+    known = targets.plans_for(session, organization.id, [*old_finals, *new_finals])
+    assert all(known[f].series.replaced for f in old_finals)
+    assert not any(known[f].series.replaced for f in new_finals)

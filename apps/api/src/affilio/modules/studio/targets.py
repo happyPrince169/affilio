@@ -387,6 +387,8 @@ class Part:
 class Series:
     plan_id: uuid.UUID
     parts: tuple[Part, ...]
+    # A newer cut of the same version exists: these parts are not planned any more.
+    replaced: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -574,6 +576,19 @@ def plans_for(
                 )
             )
         )
+        # A plan is replaced when a newer one exists for the same version and revision.
+        newest: dict[tuple[uuid.UUID, int], uuid.UUID] = {}
+        for plan_id, localization_id, revision in session.execute(
+            select(StudioCutPlan.id, StudioCutPlan.localization_id, StudioCutPlan.revision)
+            .where(StudioCutPlan.localization_id.in_({plan.localization_id for plan in plans}))
+            .order_by(StudioCutPlan.created_at, StudioCutPlan.id)
+        ):
+            newest[(localization_id, revision)] = plan_id
+        replaced = {
+            plan.id
+            for plan in plans
+            if newest.get((plan.localization_id, plan.revision)) != plan.id
+        }
         edit_ids = [uuid.UUID(str(e)) for plan in plans for e in (plan.edit_ids or [])]
         edits = (
             {
@@ -602,7 +617,9 @@ def plans_for(
                     final_id is not None and asset_status != MediaAssetStatus.ACTIVE
                 )
                 parts.append(Part(final_asset_id=final_id, dropped=dropped))
-            series[plan.id] = Series(plan_id=plan.id, parts=tuple(parts))
+            series[plan.id] = Series(
+                plan_id=plan.id, parts=tuple(parts), replaced=plan.id in replaced
+            )
     out: dict[uuid.UUID, FinalPlan] = {}
     for final_id, target in target_of.items():
         found = None

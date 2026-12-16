@@ -1347,9 +1347,11 @@ def ask_cut(
     within a minute or two; nothing is rendered until they are confirmed, unless
     `auto` is set."""
     row = localize.get_row(session, actor_of(identity), localization_id)
-    auto = bool(body and body.auto)
-    plan = _cut(lambda: cut_plans.ask(session, row, auto=auto, user_id=identity.user_id))
-    _audit(session, identity, "cut_asked", "studio_cut_plan", plan, auto=auto)
+    auto, again = bool(body and body.auto), bool(body and body.again)
+    plan = _cut(
+        lambda: cut_plans.ask(session, row, auto=auto, user_id=identity.user_id, again=again)
+    )
+    _audit(session, identity, "cut_asked", "studio_cut_plan", plan, auto=auto, again=again)
     session.commit()
     return cut_plans.response(session, settings, plan)
 

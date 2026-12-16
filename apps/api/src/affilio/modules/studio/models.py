@@ -772,9 +772,9 @@ class StudioCutPlan(WorkspaceScoped, Base):
 
     __tablename__ = "studio_cut_plans"
     __table_args__ = (
-        UniqueConstraint(
-            "localization_id", "revision", name="uq_studio_cut_plans_localization_revision"
-        ),
+        # Several plans of one version are allowed since 0046: a cut can be made again, and the
+        # newest is the one that counts (`cut_plans.current`).
+        Index("ix_studio_cut_plans_localization_id_revision", "localization_id", "revision"),
         Index("ix_studio_cut_plans_state_next_attempt_at", "state", "next_attempt_at"),
     )
 

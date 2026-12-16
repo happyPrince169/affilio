@@ -399,3 +399,23 @@ def test_a_finished_video_is_sent_to_a_page_from_the_video_list(
     assert cleared.json() == {"changed": 1}
     left = api.get("/api/v1/studio/videos/targets", params={"ids": ids}).json()["items"]
     assert [s["media_asset_id"] for s in left] == [ids[1]]
+
+
+def test_parts_of_a_cut_that_was_made_again_are_not_planned(
+    api, db_session, organization, media_dirs, monkeypatch
+) -> None:
+    _pages(api, autopilot=(ALPHA,))
+    old = [_video(db_session, organization, media_dirs, None, api) for _ in range(2)]
+    new = [_video(db_session, organization, media_dirs, None, api) for _ in range(2)]
+    earlier = targets.Series(
+        plan_id=uuid.uuid4(),
+        parts=tuple(targets.Part(v.id, False) for v in old),
+        replaced=True,
+    )
+    plans = {v.id: targets.FinalPlan(series=earlier, index=i) for i, v in enumerate(old)}
+    plans.update(_series(new))
+    _reup(monkeypatch, plans)
+    result = _plan(api)
+    assert [j.media_asset_id for j in _jobs(db_session)] == [v.id for v in new]
+    skipped = {s["media_asset_id"]: s["reason"] for s in result["skipped"]}
+    assert skipped == {str(v.id): "replaced_by_new_cut" for v in old}
