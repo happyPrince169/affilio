@@ -208,9 +208,8 @@ def test_final_from_a_project_carries_its_sources(desk: Desk, db_session) -> Non
     assert row.status.value == "completed"
     assert lineage_of(db_session, row) == {a.media_asset_id, b.media_asset_id}
     final = desk.detail(project)["final_items"]
-    assert [(f["state"], f["final_id"]) for f in final] == [
-        ("needs_confirmation", str(row.media_asset_id))
-    ]
+    # No longer held (owner, 2026-12-16; ADR 0018 amended)
+    assert [(f["state"], f["final_id"]) for f in final] == [("in_review", str(row.media_asset_id))]
     # It is an ordinary final: in the uploader's list and the review queue like any other.
     mine = desk.client.get("/api/v1/media/uploads").json()
     assert str(row.id) in {u["id"] for u in mine}
@@ -266,7 +265,8 @@ def test_same_bytes_uploaded_from_a_project_keep_one_final(desk: Desk, db_sessio
     # The second upload's sources reach the existing final: nothing is lost.
     assert lineage_of(db_session, first) == {a.media_asset_id, b.media_asset_id}
     states = [f["state"] for f in desk.detail(project)["final_items"]]
-    assert sorted(states) == ["duplicate", "needs_confirmation"]
+    # No longer held (owner, 2026-12-16; ADR 0018 amended)
+    assert sorted(states) == ["duplicate", "in_review"]
 
 
 def test_failed_lineage_is_reported_on_the_project(desk: Desk, db_session) -> None:
@@ -309,7 +309,9 @@ def confirm(desk: Desk, final_id, expect: int = 200) -> dict:
     return desk.call("POST", f"/finals/{final_id}/confirmation", body, expect)
 
 
-def test_confirmed_once_until_the_sources_change(desk: Desk, db_session) -> None:
+def test_confirmation_is_recorded_once_per_lineage_and_holds_nothing(
+    desk: Desk, db_session
+) -> None:
     a, b = desk.world.source("third_party"), desk.world.source("owned")
     project = desk.project(a, b)
     final_id = desk.deliver(project).media_asset_id
@@ -326,16 +328,17 @@ def test_confirmed_once_until_the_sources_change(desk: Desk, db_session) -> None
         create_publication(desk.client, campaign["id"], str(final_id), page["id"]),
         "submit",
     )
-    refused = act(desk.client, first, "approve", expected=409)
-    assert refused["error"]["code"] == "usage_confirmation_required"
-    assert refused["error"]["details"]["media_asset_id"] == str(final_id)  # the dialog's key
+    # No longer held (owner, 2026-12-16; ADR 0018 amended)
+    before = lineage_state(desk, final_id)
+    assert (before["blocked_code"], before["confirmation"]) == (None, None)
+    assert not before["confirmation_required"]
+    assert desk.dashboard()["attention"] == []
+    act(desk.client, first, "approve")  # nobody confirmed anything
     exported = desk.client.post(f"/api/v1/media/assets/{final_id}/export")
-    assert exported.status_code == 409
-    assert exported.json()["error"]["code"] == "usage_confirmation_required"
-    assert [x["state"] for x in desk.dashboard()["attention"]] == ["needs_confirmation"]
+    assert exported.status_code == 202, exported.text
 
-    confirm(desk, final_id)
-    act(desk.client, first, "approve")
+    # A confirmation can still be recorded; it is kept and changes nothing.
+    assert confirm(desk, final_id)["confirmation"]["confirmed_by_user_id"]
     # R1E, ADR 0030: a video is posted once on a platform, so the same video on another
     # Facebook Page is refused; its next destination is a channel on another platform.
     next_campaign = create_campaign(desk.client, "D")
@@ -356,24 +359,27 @@ def test_confirmed_once_until_the_sources_change(desk: Desk, db_session) -> None
         create_publication(desk.client, next_campaign["id"], str(final_id), channel["id"]),
         "submit",
     )
-    act(desk.client, second, "approve")  # another destination: no second question
+    act(desk.client, second, "approve")  # another destination: no question
     confirm(desk, final_id)  # repeating it records nothing new
     count = select(func.count()).where(MediaUsageConfirmation.final_asset_id == final_id)
     assert db_session.scalar(count) == 1
     assert desk.dashboard()["attention"] == []
 
-    # A source becomes "unknown": the old confirmation no longer covers the video.
+    # A source becomes "unknown": the old confirmation no longer covers the video, and the
+    # video goes on all the same.
     desk.call("PATCH", f"/sources/{b.id}", {"source_class": "unknown"})
-    assert lineage_state(desk, final_id)["blocked_code"] == "usage_confirmation_required"
-    assert desk.detail(project)["final_items"][0]["state"] == "needs_confirmation"
+    changed = lineage_state(desk, final_id)
+    # No longer held (owner, 2026-12-16; ADR 0018 amended)
+    assert (changed["blocked_code"], changed["confirmation"]) == (None, None)
+    assert desk.detail(project)["final_items"][0]["state"] == "ready"
     # Correcting: adding is free, taking away needs a reason, both are kept in the audit.
     extra = desk.world.source("owned")
     correct(desk, final_id, a, b, extra)
     refused = correct(desk, final_id, a, extra, expect=422)
     assert refused["error"]["code"] == "lineage_invalid"
     corrected = correct(desk, final_id, a, extra, reason="Not used in the final cut")
-    assert corrected["blocked_code"] == "usage_confirmation_required"  # still third party
-    confirm(desk, final_id)
+    assert (corrected["blocked_code"], corrected["confirmation"]) == (None, None)
+    confirm(desk, final_id)  # still third party: a new lineage takes a new record
     assert db_session.scalar(count) == 2  # history is kept, never rewritten
     events = audits(db_session, desk.world.organization, "reup.lineage_changed")
     assert events[-1].data["reason"] == "Not used in the final cut"
@@ -407,13 +413,21 @@ def test_dashboard_shows_only_what_needs_someone(desk: Desk, db_session) -> None
     )
     db_session.commit()
     project = desk.project(a)
-    desk.deliver(project)
+    final = db_session.get(MediaAsset, desk.deliver(project).media_asset_id)
     board = desk.dashboard()
     assert board["sources_ready"] == 1 and board["sources_unclassified"] == 1
     [listed] = board["projects"]
+    # No longer held (owner, 2026-12-16; ADR 0018 amended)
+    assert (listed["id"], listed["finals"], listed["attention"]) == (project["id"], 1, 0)
+    assert board["attention"] == [] and board["attention_total"] == 0
+    # Source records that make no sense do need someone.
+    desk.world.corrupt(final)
+    board = desk.dashboard()
+    [listed] = board["projects"]
     assert (listed["id"], listed["finals"], listed["attention"]) == (project["id"], 1, 1)
     [item] = board["attention"]
-    assert item["state"] == "needs_confirmation" and item["title"]
+    assert item["state"] == "needs_correction" and item["title"]
+    assert item["final_id"] == str(final.id) and board["attention_total"] == 1
     desk.call("PATCH", f"/projects/{project['id']}", {"status": "completed"})
     assert desk.dashboard()["projects"] == []  # only work in progress
     # A client's finals are not publishable in R0 and need nobody: not listed.
@@ -433,5 +447,6 @@ def test_lineage_reason_holds_for_every_caller(desk: Desk, db_session) -> None:
     final = usage.lock_final(db_session, final_id)
     assert usage.set_sources(db_session, final, [a.media_asset_id], user_id=None, reason="b unused")
     db_session.commit()
-    assert usage.problem(db_session, final_id) is usage.REQUIRED
+    # No longer held (owner, 2026-12-16; ADR 0018 amended)
+    assert usage.problem(db_session, final_id) is None
     assert SourceClass.THIRD_PARTY in {r.source_class for r in usage.lineage(db_session, final_id)}

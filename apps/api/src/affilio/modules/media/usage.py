@@ -5,12 +5,14 @@ time and refuses whatever it cannot make sense of:
 
 - no lineage: an ordinary final, nothing to ask (all finals before Reup);
 - a client workspace anywhere in the chain: not publishable in R0;
-- a third-party or unknown source: a person must have confirmed this exact lineage.
+- a third-party or unknown source: nothing is asked any more (ADR 0018, amended 2026-12-16).
+  The owner verifies usage outside AFFILIO, on paper, for everything posted, and had the
+  confirmation per video removed. `usage_confirmation_required` is never raised.
 
-A confirmation belongs to one final and one lineage fingerprint (source ids and their classes).
-Adding, removing or reclassifying a source changes the fingerprint and so needs a new one;
-retries, other Pages and later exports do not. It records what an operator stated about checks
-made outside AFFILIO and proves nothing about permission.
+Confirmations given before that are kept, and one can still be recorded: it belongs to one
+final and one lineage fingerprint (source ids and their classes), records what an operator
+stated about checks made outside AFFILIO, and proves nothing about permission. Nothing waits
+for it.
 """
 
 from __future__ import annotations
@@ -142,21 +144,6 @@ def problems(session: Session, final_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID
             .where(MediaAsset.id.in_(ids))
         )
     }
-    prints = {i: fingerprint(i, chain) for i, chain in chains.items() if needs_confirmation(chain)}
-    confirmed: set[tuple[uuid.UUID, str]] = set()
-    if prints:
-        confirmed = {
-            (row[0], row[1])
-            for row in session.execute(
-                select(
-                    MediaUsageConfirmation.final_asset_id,
-                    MediaUsageConfirmation.lineage_fingerprint,
-                ).where(
-                    MediaUsageConfirmation.final_asset_id.in_(list(prints)),
-                    MediaUsageConfirmation.confirmed_by_user_id.is_not(None),
-                )
-            )
-        }
 
     def check(final_id: uuid.UUID) -> Problem | None:
         if final_id not in own:
@@ -174,8 +161,8 @@ def problems(session: Session, final_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID
             return INCONSISTENT
         if len({s.workspace_id for s in chain}) > 1:
             return INCONSISTENT
-        if final_id in prints and (final_id, prints[final_id]) not in confirmed:
-            return REQUIRED
+        # A third-party or unknown source no longer holds the video (owner, 2026-12-16): the
+        # right to use it is checked and kept on paper outside AFFILIO. See the module's note.
         return None
 
     return {i: check(i) for i in ids}

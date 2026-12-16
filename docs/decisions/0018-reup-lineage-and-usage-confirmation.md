@@ -35,3 +35,19 @@ that an operator said usage was checked before third-party material leaves.
   `media.usage.set_sources` and kept in the audit event. Adding needs none.
 - A final uploaded from a Reup project declares the project's sources (or the editor's
   correction of them) at upload start; the project's list is never the lineage itself.
+
+## Amendment (2026-12-16): the confirmation per video is removed
+
+The product owner keeps the proof of usage on paper, outside AFFILIO, for everything posted,
+and had the confirmation removed ("remove it altogether"; a switch per organization was
+offered and declined). With Autopilot on, 29 approved videos were all left unplanned with
+`usage_confirmation_required`.
+
+- `usage_confirmation_required` is never raised: a video made of third-party or unknown
+  sources is planned, posted and exported like any other.
+- `usage_restricted` (client material) and `usage_lineage_inconsistent` stay as they were, at
+  every step that checked before.
+- Lineage is still recorded. Confirmations given before are kept and one can still be
+  recorded through the API; nothing waits for it and the app no longer asks.
+- AFFILIO therefore holds no statement that usage was checked for a given video. That record
+  is the owner's, outside the system.

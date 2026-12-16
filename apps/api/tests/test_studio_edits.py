@@ -234,7 +234,8 @@ def test_a_render_becomes_a_final_awaiting_review_with_its_lineage(world: World)
     link = world.session.scalars(select(MediaFinalSource)).one()
     assert (link.final_asset_id, link.source_asset_id) == (final.id, source.media_asset_id)
     assert link.method == LineageMethod.RENDER
-    assert usage.problem(world.session, final.id) is not None  # third party: confirm first
+    # No longer held (owner, 2026-12-16; ADR 0018 amended): a third-party source asks nothing.
+    assert usage.problem(world.session, final.id) is None
     locked = usage.lock_final(world.session, final.id)
     usage.set_sources(world.session, locked, [], user_id=None, reason="not wanted")
     world.session.commit()

@@ -630,7 +630,7 @@ def final_usage(session: Session, actor: Actor, final_id: uuid.UUID) -> s.FinalU
             )
             for ref in visible
         ],
-        confirmation_required=usage.needs_confirmation(chain),
+        confirmation_required=False,  # no longer asked for (ADR 0018, amended 2026-12-16)
         confirmation=(
             s.ConfirmationResponse.model_validate(confirmation) if confirmation else None
         ),
