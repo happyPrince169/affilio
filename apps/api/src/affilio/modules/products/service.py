@@ -11,6 +11,7 @@ from sqlalchemy import Select, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from affilio.core.audit import record_audit
 from affilio.core.enums import Platform, ProductStatus
 from affilio.core.errors import NotFoundError
 from affilio.modules.media import service as media_service
@@ -610,6 +611,53 @@ def linked_media_ids(session: Session, asset_ids: Select | list[uuid.UUID]) -> s
         session.scalars(
             select(ProductMediaLink.media_asset_id).where(
                 ProductMediaLink.media_asset_id.in_(asset_ids)
+            )
+        )
+    )
+
+
+def delete_products(
+    session: Session, organization_id: uuid.UUID, product_ids: list[uuid.UUID], *, identity
+) -> list[Product]:
+    """Delete these products for good, with their links to videos. The caller has made sure
+    nothing else uses them: this module cannot see purchases, jobs or posts. Each is audited
+    with what it was, since the row is gone afterwards. Returns what was deleted."""
+    rows = list(
+        session.scalars(
+            select(Product)
+            .where(Product.organization_id == organization_id, Product.id.in_(product_ids))
+            .with_for_update()
+        )
+    )
+    for product in rows:
+        record_audit(
+            session,
+            organization_id=organization_id,
+            identity=identity,
+            action="product.deleted",
+            entity_type="product",
+            entity_id=product.id,
+            data={
+                "name": product.name,
+                "platform": str(product.platform.value if product.platform else ""),
+                "platform_product_id": product.platform_product_id,
+                "status": product.status.value,
+            },
+        )
+        session.delete(product)
+    session.flush()
+    return rows
+
+
+def products_by_ids(
+    session: Session, organization_id: uuid.UUID, product_ids: list[uuid.UUID]
+) -> list[Product]:
+    if not product_ids:
+        return []
+    return list(
+        session.scalars(
+            select(Product).where(
+                Product.organization_id == organization_id, Product.id.in_(product_ids)
             )
         )
     )

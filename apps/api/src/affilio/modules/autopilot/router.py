@@ -13,7 +13,14 @@ from affilio.core.audit import record_audit
 from affilio.core.enums import MembershipRole
 from affilio.core.errors import AppError
 from affilio.modules.accounts import service as accounts_service
-from affilio.modules.autopilot import captions, exceptions, planner, steps, today
+from affilio.modules.autopilot import (
+    captions,
+    exceptions,
+    planner,
+    product_removal,
+    steps,
+    today,
+)
 from affilio.modules.autopilot.schemas import (
     ApproveRequest,
     ApproveResult,
@@ -26,6 +33,8 @@ from affilio.modules.autopilot.schemas import (
     PageStyleSuggestion,
     PlanRequest,
     PlanResponse,
+    ProductRemoval,
+    ProductRemovalRequest,
     ProductStepList,
     TodayBoard,
     TodayCard,
@@ -274,6 +283,19 @@ def delete_video(
     return VideoDeletionRequested(
         asset_id=asset.id, deletion_requested_at=asset.deletion_requested_at
     )
+
+
+@router.post(
+    "/products/remove",
+    response_model=ProductRemoval,
+    summary="Delete products that nothing uses; the others are kept with the reason (admin)",
+)
+def remove_products(
+    body: ProductRemovalRequest, identity: RequireAdmin, session: DbSession
+) -> ProductRemoval:
+    result = product_removal.remove(session, identity.organization.id, body.ids, identity)
+    session.commit()
+    return result
 
 
 # ====================================================================== AI captions (R1.11)

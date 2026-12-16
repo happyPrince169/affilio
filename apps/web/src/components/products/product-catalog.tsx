@@ -12,6 +12,8 @@ import { MediaPagination } from "@/components/media/media-pagination";
 import { STATUS_LABEL } from "@/components/products/product-badges";
 import { ImportDialog } from "@/components/products/import-dialog";
 import { ProductFormDialog } from "@/components/products/product-form-dialog";
+import { useAuth } from "@/components/auth/auth-provider";
+import { DeleteProducts } from "@/components/products/delete-products";
 import { ProductTable, ProductTableSkeleton } from "@/components/products/product-table";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -91,6 +93,18 @@ export function ProductCatalog() {
 
   const products = useQuery({ ...productQueries.list(filters), placeholderData: keepPreviousData });
   const stats = useQuery(productQueries.stats());
+  // Deleting several at once: tick rows, then Delete (it asks first). Admins only.
+  const { can } = useAuth();
+  const canDelete = can("manage_members");
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const hasFilters = Boolean(filters.q || filters.status || filters.has_media !== undefined);
 
   return (
@@ -257,7 +271,40 @@ export function ProductCatalog() {
         </div>
       ) : (
         <div className={products.isFetching ? "opacity-70 transition-opacity" : undefined}>
-          <ProductTable products={products.data.items} />
+          {canDelete ? (
+            <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setSelecting(!selecting);
+                  setSelected(new Set());
+                }}
+              >
+                {selecting ? "Done" : "Select products"}
+              </Button>
+              {selecting ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setSelected(new Set(products.data.items.map((p) => p.id)))}
+                  >
+                    Select this page
+                  </Button>
+                  <span className="text-muted-foreground">{selected.size} selected</span>
+                  <DeleteProducts
+                    ids={[...selected]}
+                    onDone={(kept) => setSelected(new Set(kept))}
+                  />
+                </>
+              ) : null}
+            </div>
+          ) : null}
+          <ProductTable
+            products={products.data.items}
+            selection={selecting ? { selected, onToggle: toggle } : undefined}
+          />
           <div className="mt-4">
             <MediaPagination
               page={products.data.page}

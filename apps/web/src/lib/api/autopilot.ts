@@ -8,6 +8,7 @@ import type {
   PlanRequest,
   PageStyleSuggestion,
   PlanResponse,
+  ProductRemoval,
   ProductStepList,
   TodayBoard,
   TodayCard,
@@ -52,6 +53,14 @@ export const updateSwitches = (body: AutomationSwitchesUpdate) =>
     method: "PUT",
     headers: JSON_HEADERS,
     body: JSON.stringify(body),
+  });
+
+/** Delete the products nothing uses; the answer names the ones kept and why. */
+export const removeProducts = (ids: string[]) =>
+  apiFetch<ProductRemoval>(`${API_V1_PREFIX}/autopilot/products/remove`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
   });
 
 export const autopilotQueries = {

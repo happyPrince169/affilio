@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -255,6 +256,26 @@ class ProductStep(BaseModel):
 
 class ProductStepList(BaseModel):
     items: list[ProductStep]
+
+
+class ProductRemovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+
+
+class ProductKept(BaseModel):
+    """A product that was not deleted, and why: something still uses it."""
+
+    product_id: uuid.UUID
+    name: str
+    reason: Literal["on_posts", "purchased", "in_production"]
+
+
+class ProductRemoval(BaseModel):
+    deleted: list[uuid.UUID]
+    kept: list[ProductKept]
+    not_found: list[uuid.UUID] = Field(default_factory=list)
 
 
 class VideoDeletionCheck(BaseModel):

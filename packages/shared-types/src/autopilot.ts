@@ -243,3 +243,10 @@ export interface PageStyleSuggestion {
   caption_template: string;
   no_link_template: string;
 }
+
+/** POST /autopilot/products/remove: what was deleted, and what was kept because it is used. */
+export interface ProductRemoval {
+  deleted: string[];
+  kept: { product_id: string; name: string; reason: "on_posts" | "purchased" | "in_production" }[];
+  not_found: string[];
+}

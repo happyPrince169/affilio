@@ -2727,3 +2727,24 @@ def publication_facts() -> Subquery:
         .group_by(PublicationJob.media_asset_id)
         .subquery("publication_facts")
     )
+
+
+def products_on_posts(
+    session: Session, organization_id: uuid.UUID, product_ids: list[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Of these products, the ones whose link is on a post that is not cancelled: planned,
+    waiting, or already published."""
+    if not product_ids:
+        return set()
+    return set(
+        session.scalars(
+            select(AffiliateLink.product_id)
+            .join(PublicationLink, PublicationLink.affiliate_link_id == AffiliateLink.id)
+            .join(PublicationJob, PublicationJob.id == PublicationLink.job_id)
+            .where(
+                PublicationJob.organization_id == organization_id,
+                PublicationJob.status != PublicationStatus.CANCELLED,
+                AffiliateLink.product_id.in_(product_ids),
+            )
+        )
+    )

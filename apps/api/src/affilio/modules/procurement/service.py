@@ -608,3 +608,27 @@ def products_waiting_for_samples(session: Session, organization_id: uuid.UUID) -
         )
     )
     return waiting
+
+
+def products_with_purchases(
+    session: Session, organization_id: uuid.UUID, product_ids: list[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Of these products, the ones a purchase request or an order names (whatever its
+    state): removing such a product would take its buying history with it."""
+    if not product_ids:
+        return set()
+    asked = session.scalars(
+        select(PurchaseRequest.product_id).where(
+            PurchaseRequest.organization_id == organization_id,
+            PurchaseRequest.product_id.in_(product_ids),
+        )
+    )
+    ordered = session.scalars(
+        select(PurchaseOrderItem.product_id)
+        .join(PurchaseOrder, PurchaseOrder.id == PurchaseOrderItem.order_id)
+        .where(
+            PurchaseOrder.organization_id == organization_id,
+            PurchaseOrderItem.product_id.in_(product_ids),
+        )
+    )
+    return {*asked, *ordered}

@@ -464,3 +464,21 @@ def footage_of_open_jobs() -> Subquery:
         )
         .subquery("open_job_footage")
     )
+
+
+def products_in_jobs(
+    session: Session, organization_id: uuid.UUID, product_ids: list[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Of these products, the ones a production job names."""
+    if not product_ids:
+        return set()
+    return set(
+        session.scalars(
+            select(ProductionJobProduct.product_id)
+            .join(ProductionJob, ProductionJob.id == ProductionJobProduct.job_id)
+            .where(
+                ProductionJob.organization_id == organization_id,
+                ProductionJobProduct.product_id.in_(product_ids),
+            )
+        )
+    )

@@ -18,7 +18,14 @@ import {
 import { autopilotQueries } from "@/lib/api/autopilot";
 import { formatMoney, formatPercent, formatRelative } from "@/lib/format";
 
-export function ProductTable({ products }: { products: ProductSummary[] }) {
+export function ProductTable({
+  products,
+  selection,
+}: {
+  products: ProductSummary[];
+  /** When set, each row can be ticked (for deleting several at once). */
+  selection?: { selected: Set<string>; onToggle: (id: string) => void };
+}) {
   const steps = useQuery(autopilotQueries.productSteps());
   const stepOf = new Map((steps.data?.items ?? []).map((s) => [s.product_id, s]));
   return (
@@ -26,6 +33,7 @@ export function ProductTable({ products }: { products: ProductSummary[] }) {
       <Table>
         <TableHeader>
           <TableRow>
+            {selection ? <TableHead className="w-8" /> : null}
             <TableHead>Product</TableHead>
             <TableHead>Next step</TableHead>
             <TableHead className="text-right">Price</TableHead>
@@ -37,6 +45,17 @@ export function ProductTable({ products }: { products: ProductSummary[] }) {
         <TableBody>
           {products.map((product) => (
             <TableRow key={product.id}>
+              {selection ? (
+                <TableCell className="w-8">
+                  <input
+                    type="checkbox"
+                    className="size-4"
+                    aria-label={`Select ${product.name}`}
+                    checked={selection.selected.has(product.id)}
+                    onChange={() => selection.onToggle(product.id)}
+                  />
+                </TableCell>
+              ) : null}
               <TableCell className="max-w-72">
                 <div className="flex items-center gap-3">
                   {product.images[0] ? (
