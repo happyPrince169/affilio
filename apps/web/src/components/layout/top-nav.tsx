@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { Suspense } from "react";
 
 import { UserMenu } from "@/components/auth/user-menu";
+import { NotificationBell } from "@/components/autopilot/exceptions-view";
 import { ApiStatusIndicator } from "@/components/layout/api-status-indicator";
 import { MobileNav } from "@/components/layout/mobile-nav";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
@@ -37,6 +38,7 @@ export function TopNav() {
       <div className="ml-auto flex items-center gap-1.5">
         <ApiStatusIndicator />
         <Separator orientation="vertical" className="mx-1 hidden h-6! sm:block" />
+        <NotificationBell />
         <ThemeToggle />
         <UserMenu />
       </div>
