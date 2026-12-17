@@ -354,3 +354,25 @@ def test_a_fresh_export_is_used_at_once(db_session, organization, media_dirs) ->
     check = check_reel_media(asset, media_dirs.registry, settling)
     assert check.ok, check.summary()
     assert check.source == "export"
+
+
+def test_a_video_too_long_to_post_is_never_queued_for_an_export(
+    db_session, organization, media_dirs
+) -> None:
+    """Production, 2026-12-17: finals of 124-234 s were encoded twelve times each and thrown
+    away every time, because converting a video does not shorten it."""
+    settings = _settings(media_dirs)
+    asset = make_final(db_session, organization, media_dirs, "r_long.mp4")
+    make_final_incompatible(db_session, asset)
+    _final(asset).duration_seconds = 162.5
+    db_session.commit()
+
+    state, detail = exports.readiness_from_db(asset, settings)
+    assert state == "too_long" and "162 s" in (detail or "")
+    assert exports.ensure_export(db_session, organization.id, asset, settings, by="test") is None
+    with pytest.raises(exports.ExportNotEligibleError):
+        exports.enqueue_export(db_session, organization.id, asset.id)
+
+    # With the trial limit raised it is a video like any other: converted when it needs it.
+    trial = settings.model_copy(update={"publish_max_duration_seconds": 600.0})
+    assert exports.readiness_from_db(asset, trial)[0] == "needs_export"

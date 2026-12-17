@@ -158,11 +158,11 @@ def _check_file(
     if duration is None:
         check.error("Duration unknown (probe missing)")
     elif not (
-        settings.reels_min_duration_seconds <= duration <= settings.reels_max_duration_seconds
+        settings.reels_min_duration_seconds <= duration <= settings.longest_publishable_seconds
     ):
         check.error(
             f"Duration {duration:.1f}s outside {settings.reels_min_duration_seconds:.0f}-"
-            f"{settings.reels_max_duration_seconds:.0f}s"
+            f"{settings.longest_publishable_seconds:.0f}s"
         )
     width, height = facts.width or variant.width, facts.height or variant.height
     if not width or not height:

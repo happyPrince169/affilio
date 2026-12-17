@@ -735,7 +735,7 @@ def test_a_video_longer_than_a_reel_is_still_a_final(world: World) -> None:
     final = world.session.get(MediaAsset, done.final_asset_id)
     assert final.handoff_status == HandoffStatus.PENDING_REVIEW and final.duration_seconds > 3.0
     state, detail = exports.readiness_from_db(final, world.settings)
-    assert state == "needs_export" and "outside the accepted range" in detail  # not a Reel
+    assert state == "too_long" and "longest video sent is 3 s" in detail  # not a Reel
     world.settings = world.settings.model_copy(
         update={"reels_max_duration_seconds": 90.0, "reels_min_duration_seconds": 10.0}
     )

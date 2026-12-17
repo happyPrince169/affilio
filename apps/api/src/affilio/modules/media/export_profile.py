@@ -71,6 +71,12 @@ def audio_sample_rate(probe: ProbeResult) -> int | None:
         return None
 
 
+def too_long(duration: float | None, settings: Settings) -> bool:
+    """Longer than anything AFFILIO sends. Converting a video does not shorten it, so no
+    export helps."""
+    return duration is not None and duration > settings.longest_publishable_seconds
+
+
 def profile_problems(probe: ProbeResult, *, file_size: int, settings: Settings) -> list[str]:
     """Why a file does NOT satisfy the publishing profile. Empty list = publish-ready."""
     problems: list[str] = []
@@ -91,7 +97,7 @@ def profile_problems(probe: ProbeResult, *, file_size: int, settings: Settings) 
     if duration is None:
         problems.append("duration unknown")
     elif not (
-        settings.reels_min_duration_seconds <= duration <= settings.reels_max_duration_seconds
+        settings.reels_min_duration_seconds <= duration <= settings.longest_publishable_seconds
     ):
         problems.append(f"duration {duration:.1f}s outside the accepted range")
     width, height = probe.width, probe.height

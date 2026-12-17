@@ -37,6 +37,7 @@ export type SkipReason =
   | "replaced_by_new_cut"
   | "no_page_capacity"
   | "blocked_by_page_rules"
+  | "too_long"
   | "could_not_create";
 
 export interface SkippedVideo {

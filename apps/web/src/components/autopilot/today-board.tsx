@@ -49,6 +49,7 @@ export const SKIP_LABEL: Record<SkipReason, string> = {
   replaced_by_new_cut: "from a cut that was made again; the new parts are posted instead",
   no_page_capacity: "no free time left on the Pages today",
   blocked_by_page_rules: "blocked by a Page's category rules",
+  too_long: "longer than the longest video AFFILIO posts",
   could_not_create: "could not be created",
 };
 
@@ -231,7 +232,11 @@ function PostCard({
           <Badge variant={problem ? "destructive" : card.pending ? "secondary" : "outline"}>
             {STATUS_LABEL[pub.status] ?? pub.status}
           </Badge>
-          {pub.media_readiness === "needs_export" || pub.media_readiness === "not_final" ? (
+          {pub.media_readiness === "too_long" ? (
+            <Badge variant="destructive" title={pub.media_readiness_detail ?? undefined}>
+              too long to post
+            </Badge>
+          ) : pub.media_readiness === "needs_export" || pub.media_readiness === "not_final" ? (
             <Badge variant="destructive">video not publish-ready</Badge>
           ) : null}
           <span className="truncate text-sm text-muted-foreground">· {pub.media_title}</span>

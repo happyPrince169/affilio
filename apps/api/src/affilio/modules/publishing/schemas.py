@@ -496,7 +496,7 @@ class PublicationSummary(PubModel):
     upload: UploadSummary | None = None
     # --- publish-ready exports (E2): from indexed facts; the engine re-checks the file ---
     media_readiness: Literal[
-        "export_ready", "final_ready", "export_stale", "needs_export", "not_final"
+        "export_ready", "final_ready", "export_stale", "needs_export", "too_long", "not_final"
     ] = "not_final"
     media_readiness_detail: str | None = None
 

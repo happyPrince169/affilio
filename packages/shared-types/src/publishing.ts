@@ -340,7 +340,7 @@ export interface PublicationSummary {
 }
 
 export type MediaReadiness =
-  "export_ready" | "final_ready" | "export_stale" | "needs_export" | "not_final";
+  "export_ready" | "final_ready" | "export_stale" | "needs_export" | "too_long" | "not_final";
 
 // --- D2.1 affiliate link delivery (mirrors apps/api publishing/schemas.py) ---
 export type LinkPlacement = "caption" | "first_comment" | "both";

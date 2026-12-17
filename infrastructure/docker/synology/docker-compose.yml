@@ -38,6 +38,9 @@ x-api-env: &api-env
   TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:?set TRUSTED_PROXY_IPS to the affilio_default subnet (docker network inspect affilio_default)}
   SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-14}
   PUBLICATION_MIN_GAP_MINUTES: ${PUBLICATION_MIN_GAP_MINUTES:-30}
+  # Trial (2026-12-17): the longest video sent through the Reels flow, in seconds. Meta's guide
+  # says 90; whether the API takes more is not confirmed. 0 = nothing longer than a Reel.
+  PUBLISH_MAX_DURATION_SECONDS: ${PUBLISH_MAX_DURATION_SECONDS:-0}
   # Meta connection (M3B.1A). Live provider only in production; values come from .env.
   META_PROVIDER_MODE: live
   META_APP_ID: ${META_APP_ID:-}

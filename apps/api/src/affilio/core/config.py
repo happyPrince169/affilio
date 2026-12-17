@@ -400,6 +400,11 @@ class Settings(BaseSettings):
     # Media acceptance for Reels (feasibility B3); the engine never transcodes.
     reels_min_duration_seconds: float = 3.0
     reels_max_duration_seconds: float = 90.0
+    # The longest video AFFILIO sends through the Reels flow, when that is longer than a Reel
+    # (owner's trial, 2026-12-17). Meta's Reels publishing guide says 3 to 90 seconds; whether
+    # the API takes a longer video is NOT confirmed. 0: nothing longer than a Reel is sent.
+    # Studio keeps cutting to `reels_max_duration_seconds`.
+    publish_max_duration_seconds: float = Field(default=0.0, ge=0, le=14_400)
     # C1: each part of a cut after the first opens by saying again this many of the last
     # lines of the part before it, so a viewer picks the story up. 0: parts do not overlap.
     studio_cut_recap_lines: int = Field(default=1, ge=0, le=5)
@@ -519,6 +524,11 @@ class Settings(BaseSettings):
     @classmethod
     def _empty_token_is_none(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def longest_publishable_seconds(self) -> float:
+        """The longest video the publishing checks let through."""
+        return max(self.reels_max_duration_seconds, self.publish_max_duration_seconds)
 
     @field_validator("meta_graph_api_version")
     @classmethod

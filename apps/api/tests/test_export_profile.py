@@ -136,3 +136,17 @@ def test_settings_bounds_are_enforced() -> None:
     with pytest.raises(ValueError, match="EXPORT_STALE_AFTER_SECONDS"):
         Settings(app_env="test", export_heartbeat_seconds=15, export_stale_after_seconds=20)
     assert Settings(app_env="test", export_heartbeat_seconds=0, export_stale_after_seconds=1)
+
+
+def test_a_video_longer_than_a_reel_passes_only_when_the_trial_limit_allows_it() -> None:
+    """Owner's trial, 2026-12-17: Meta's guide says 90 s; a longer video is sent only when the
+    setting says so. Studio's Reel length does not move with it."""
+    long = _probe(duration_seconds=162.5, video_codec="h264", pixel_format="yuv420p", bit_depth=8)
+    problems = export_profile.profile_problems(long, file_size=10, settings=SETTINGS)
+    assert problems == ["duration 162.5s outside the accepted range"]
+    assert export_profile.too_long(162.5, SETTINGS)
+
+    trial = Settings(app_env="test", publish_max_duration_seconds=600)
+    assert export_profile.profile_problems(long, file_size=10, settings=trial) == []
+    assert not export_profile.too_long(162.5, trial) and export_profile.too_long(601, trial)
+    assert trial.reels_max_duration_seconds == 90

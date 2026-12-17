@@ -39,7 +39,7 @@ import structlog
 from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
-from affilio.core.config import Settings
+from affilio.core.config import Settings, get_settings
 from affilio.core.enums import (
     ExportJobStatus,
     ExportTrigger,
@@ -225,6 +225,10 @@ def enqueue_export(
     if source is None or source.status != MediaVariantStatus.PRESENT:
         raise ExportNotEligibleError("No present final file is recorded for this asset")
     usage.require(session, asset.id)
+    if export_profile.too_long(source.duration_seconds, get_settings()):
+        raise ExportNotEligibleError(
+            "The video is longer than anything AFFILIO sends; converting it does not shorten it"
+        )
     active = session.scalar(
         select(MediaExportJob).where(
             MediaExportJob.media_asset_id == asset.id,
@@ -522,6 +526,13 @@ class ExportGenerator:
         job.source_modified_at = identity.modified_at
         job.source_fingerprint = identity.fingerprint
         probe = self._source_probe(source, source_path)
+        if export_profile.too_long(probe.duration_seconds, self.settings):
+            # Jobs queued before this was checked at the door: do not encode for nothing.
+            raise _PermanentExportError(
+                "source_too_long",
+                f"duration {probe.duration_seconds:.1f}s is longer than the "
+                f"{self.settings.longest_publishable_seconds:.0f}s AFFILIO sends",
+            )
 
         color = export_profile.color_info(probe)
         stats: dict[str, Any] = {
@@ -998,8 +1009,9 @@ def _variant_profile_problems(variant: MediaFileVariant, settings: Settings) -> 
 def readiness_from_db(asset: MediaAsset, settings: Settings) -> tuple[str, str | None]:
     """Publish-readiness of a final from indexed facts only (queue lists; no stat calls).
 
-    Returns one of `export_ready`, `final_ready`, `export_stale`, `needs_export`,
-    `not_final` with a short detail. The authoritative check with filesystem access is
+    Returns one of `export_ready`, `final_ready`, `export_stale`, `needs_export`, `too_long`,
+    `not_final` with a short detail. `too_long`: longer than anything AFFILIO sends, which no
+    export changes, so none is queued. The authoritative check with filesystem access is
     `publishing.media_checks.check_reel_media` at publish time.
     """
     if asset.asset_kind != MediaAssetKind.FINAL:
@@ -1007,6 +1019,11 @@ def readiness_from_db(asset: MediaAsset, settings: Settings) -> tuple[str, str |
     final = asset.variant(MediaVariantKind.FINAL)
     if final is None or final.status != MediaVariantStatus.PRESENT:
         return "needs_export", "final file missing"
+    if export_profile.too_long(final.duration_seconds, settings):
+        return "too_long", (
+            f"{final.duration_seconds:.0f} s; the longest video sent is "
+            f"{settings.longest_publishable_seconds:.0f} s"
+        )
     export = _export_variant(asset, RECIPE_KEY)
     if export is not None and export.status == MediaVariantStatus.PRESENT:
         if export_is_current(export, final) and not _variant_profile_problems(export, settings):

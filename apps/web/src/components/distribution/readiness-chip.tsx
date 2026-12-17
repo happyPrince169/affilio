@@ -6,6 +6,7 @@ const LABEL: Record<MediaReadiness, string | null> = {
   final_ready: "final publish-ready",
   export_stale: "export outdated",
   needs_export: "needs export",
+  too_long: "too long to post",
   not_final: null,
 };
 

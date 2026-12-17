@@ -422,3 +422,19 @@ today on), and the plan went on with part 3.
   the plan (skipped); their videos are planned again when there is room.
 - A post a person moves to another day on Today is shown under that day.
 - Tests: `test_autopilot_planner.py` (the three `late` tests).
+
+### R1.13 — videos longer than a Reel: no export for nothing, and a trial (2026-12-17)
+
+On production the parts of a series were 124 to 234 s. The publishing checks accept 3 to 90 s
+(Meta's Reels publishing guide), so each was queued for an export, encoded for 6 to 10 minutes
+and thrown away for its length, twelve times each (187 failed exports in a day).
+
+- A final longer than the longest video AFFILIO sends has readiness `too_long`. No export is
+  queued for it (planner, publisher, by hand), a job already queued fails at once with
+  `source_too_long`, the plan skips the video (`too_long`), and a post already approved fails
+  at once with the length as the reason instead of waiting for an export.
+- Trial: `PUBLISH_MAX_DURATION_SECONDS` (0 = off) lets a longer video through the Reels flow.
+  **Not confirmed that Meta takes it**: the guide still says 3 to 90 seconds and names error
+  1363128 for other lengths; Meta's 2025 announcement that Reels have no length limit does
+  not mention the API. Studio keeps cutting to 90 s (`REELS_MAX_DURATION_SECONDS`).
+- Tests: `test_export_profile.py`, `test_export_selection.py` (the `too long` tests).

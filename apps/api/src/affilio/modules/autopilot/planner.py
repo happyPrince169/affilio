@@ -573,6 +573,10 @@ def _plan(
             continue
         if asset.id in posted:
             continue  # posted once: nothing more to plan, and nothing to say about it
+        state, detail = media_exports.readiness_from_db(asset, settings)
+        if state == "too_long":
+            result.skipped.append(SkippedVideo(asset.id, asset.title, "too_long", detail))
+            continue
         products = linked.get(asset.id, [])
         if not products:
             if asset.id in today_assets:
