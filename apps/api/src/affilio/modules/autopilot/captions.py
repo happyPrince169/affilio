@@ -45,28 +45,45 @@ log = structlog.get_logger("affilio.autopilot.captions")
 
 DISCLOSURE_COMMENT = "Link sản phẩm ở bình luận đầu tiên 👇 (link tiếp thị liên kết)"
 MAX_CAPTION_CHARS = 1_200
-MAX_HASHTAGS = 6
+MAX_HASHTAGS = 10
 
 SYSTEM_PROMPT = """You write Facebook Reels captions in Vietnamese for a shop's Page.
 
-Rules:
-- Write in the Page's voice described by the operator. Natural, lively Vietnamese; a strong first
-  line (hook) that makes people stop scrolling; 2-5 short lines in total; a few fitting emoji.
+What the operator set for the Page comes first (owner, 2026-12-17):
+- "page_voice" is the operator's instruction for this Page: who it talks to, tone, how long a
+  caption is, what it consists of, emoji, the hashtags it uses. Follow it exactly, also where
+  it differs from the defaults below (for example when it asks for the title and hashtags
+  only: then write that and nothing more).
+- "page_template", when given, is the shape the operator wants a caption to have. Its
+  placeholders: {title} the video's title, {product_name} {price} {category} the first
+  product's, {hashtags} where the tags go. Keep its order of lines and its fixed wording, and
+  fill it with this post's facts. A line whose facts are missing is left out. Hashtags written
+  in it are tags the Page always uses.
+- Where "page_voice" and "page_template" disagree, "page_voice" wins.
+
+Defaults, only where the Page says nothing: natural, lively Vietnamese; a strong first line
+(hook); 2-3 short lines in all; a few fitting emoji; the video's title is not repeated word
+for word on a line of its own after a line that already says it.
+
+Always, whatever the Page says:
 - Use ONLY the facts given (product names, prices, category, video title). Never invent
   materials, sizes, discounts, results or claims. If a price is given you may mention it.
-- When the post has affiliate links, end with this exact line:
+- When the post has affiliate links, end the caption with this exact line:
   "Link sản phẩm ở bình luận đầu tiên 👇 (link tiếp thị liên kết)"
   When it has none, do not mention links, prices you were not given, or buying.
-- Do not repeat the wording of the Page's recent captions shown to you.
-- Hashtags: 2-6 short Vietnamese or English tags without the '#', no spaces inside a tag.
+- Hashtags go in "hashtags" only, never in the caption text (they are added after it when
+  the post goes out): the tags the Page names in its voice or template first, then tags that
+  fit this video; up to 10, without the '#', no spaces inside a tag.
+- Do not repeat the wording of the Page's recent captions shown to you, except wording the
+  template fixes.
 - When "products_only_linked" is true, the post's products were added beside the video and
   are not what the video shows: write about the video only. Do not name a product, its price
   or its category, and do not tie the video's story to buying anything; just end with the
   links line.
 - When "operator_instruction" is given, a person read "current_caption" and asks for that
-  change: follow it, keeping what they did not ask to change. It may lift the rule above
-  (for example when it asks to mention the product). It never lifts the rule on facts, and
-  the links line stays when the post has links.
+  change: follow it, keeping what they did not ask to change. It comes before the Page's
+  settings and may lift the rule above (for example when it asks to mention the product). It
+  never lifts the rule on facts, and the links line stays when the post has links.
 - Answer with the JSON object only."""
 
 OUTPUT_SCHEMA = {
@@ -91,6 +108,9 @@ class CaptionRequest:
     # A frame from the video (the library thumbnail, JPEG), so the caption can match what is
     # on screen. Optional: without it the caption uses the facts alone.
     image_jpeg: bytes | None = None
+    # The Page's own caption template for this kind of post (with or without the video's
+    # product), as the operator wrote it: the shape the caption should have.
+    page_template: str | None = None
     # The products were added by Autopilot beside the video: the caption is about the video.
     products_only_linked: bool = False
     # What a person asked to change, and the caption they read when they asked.
@@ -185,6 +205,8 @@ def user_prompt(request: CaptionRequest) -> str:
         "has_affiliate_links": request.has_links,
         "recent_captions_of_this_page": request.recent_captions,
     }
+    if request.page_template:
+        facts["page_template"] = request.page_template
     if request.products_only_linked:
         facts["products_only_linked"] = True
     if request.instruction:
@@ -307,9 +329,14 @@ def _request_for(session: Session, job: PublicationJob, settings: Settings) -> C
         session, job.organization_id, job.social_account_id, exclude_id=job.id, limit=5
     )
     account = job.social_account
+    # The same choice the planner makes: the product template when the video has a product
+    # of its own, otherwise the one for videos without a link.
+    own_product = bool(links) and job.products_chosen_by != ProductsChosenBy.AUTOPILOT
+    template = account.caption_template if own_product else account.no_link_caption_template
     return CaptionRequest(
         page_name=account.display_name,
         page_voice=account.caption_voice,
+        page_template=(template or "").strip() or None,
         video_title=job.media_asset.title if job.media_asset is not None else (job.title or ""),
         products=products,
         has_links=bool(links),

@@ -54,7 +54,11 @@ def test_placeholder_then_ai_caption_in_the_page_voice(api, db_session, organiza
     pages = _pages(api)
     api.patch(
         f"/api/v1/accounts/{pages[ALPHA]['id']}",
-        json={"caption_voice": "Trẻ trung, hài hước, cho dân văn phòng"},
+        json={
+            "caption_voice": "Trẻ trung, hài hước, cho dân văn phòng",
+            "caption_template": "{product_name}\n{hashtags}\n#antormen",
+            "no_link_caption_template": "{title} xem là mê",
+        },
     )
     product = _product(api, "Áo polo", observed_price="350000")
     _video(db_session, organization, media_dirs, product, api)
@@ -66,6 +70,8 @@ def test_placeholder_then_ai_caption_in_the_page_voice(api, db_session, organiza
     assert _fill(writer) == 1
     [request] = writer.requests
     assert request.page_voice == "Trẻ trung, hài hước, cho dân văn phòng"
+    # The video has a product of its own: the Page's product template, not the no-link one.
+    assert request.page_template == "{product_name}\n{hashtags}\n#antormen"
     assert request.products == [
         {"name": "Áo polo", "price_vnd": "350.000", "category": "Men's Fashion"}
     ]

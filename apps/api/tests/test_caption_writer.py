@@ -93,3 +93,19 @@ def test_the_video_frame_goes_before_the_facts():
     assert blocks[0]["source"]["media_type"] == "image/jpeg"
     assert "frame of the video" in blocks[1]["text"]
     assert [b["type"] for b in user_content(REQUEST)] == ["text"]
+
+
+def test_the_page_s_voice_and_template_lead_the_prompt() -> None:
+    """Owner, 2026-12-17: what the Page's Autopilot settings say comes before the built-in
+    style; the template goes to the model only when the Page has one."""
+    from dataclasses import replace
+
+    from affilio.modules.autopilot.captions import SYSTEM_PROMPT, clean, user_prompt
+
+    assert '"page_voice" wins' in SYSTEM_PROMPT and "page_template" in SYSTEM_PROMPT
+    assert "page_template" not in user_prompt(REQUEST)
+    shaped = replace(REQUEST, page_template="{title}\\n{hashtags}\\n#phimAIchomeo")
+    assert '"page_template": "{title}' in user_prompt(shaped)
+    # A Page that names seven tags keeps all seven.
+    tags = [f"tag{i}" for i in range(12)]
+    assert len(clean(CaptionResult("Một dòng", tags), has_links=False).hashtags) == 10

@@ -294,7 +294,8 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
             />
             <p className="text-xs text-muted-foreground">
               Placeholders: {CAPTION_PLACEHOLDERS.map((n) => `{${n}}`).join(" ")}. Leave empty for
-              the default. Use a different wording per Page so captions are not identical.
+              the default. Use a different wording per Page so captions are not identical. AI
+              captions keep this shape and its fixed wording.
             </p>
           </div>
           <div className="flex items-center justify-between gap-2 rounded-lg border p-3">
@@ -313,7 +314,7 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
             </Button>
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="ap-voice">Page voice (for AI captions)</Label>
+            <Label htmlFor="ap-voice">Instructions for AI captions (Page voice)</Label>
             <Textarea
               id="ap-voice"
               rows={3}
@@ -323,7 +324,11 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
               onChange={(e) => setVoice(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              Who the Page talks to and how. Used when AI captions are on (Settings → Automation).
+              What AI follows first when it writes this Page&apos;s captions: who the Page talks
+              to, tone, how long a caption is and what it consists of, emoji, the hashtags to use.
+              It comes before the templates when they disagree. Hashtags are shown under the
+              caption on Today and added after it when the post goes out. Used when AI captions
+              are on (Settings → Automation).
             </p>
           </div>
           <div className="space-y-1.5">
