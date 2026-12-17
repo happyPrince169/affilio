@@ -26,6 +26,8 @@ twice for the same day adds nothing new (slots and placements are re-read from t
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import unicodedata
 import uuid
@@ -87,6 +89,24 @@ DEFAULT_TEMPLATE_CAPTION = (
     "{product_name}\nGiá tham khảo: {price}đ\nLink sản phẩm bên dưới 👇 (link tiếp thị liên kết)"
 )
 DEFAULT_TEMPLATE_NO_LINK = "{title}"
+# Raise it when the built-in caption rules (autopilot.captions.SYSTEM_PROMPT) change, so that
+# captions written under the old rules are written again the next time the plan is made.
+CAPTION_RULES_VERSION = 2
+
+
+def caption_settings_key(account: SocialAccount) -> str:
+    """What a caption was written from: the Page's instructions for AI, its two templates,
+    and the built-in rules. A waiting post whose caption carries another key is out of date."""
+    raw = json.dumps(
+        [
+            CAPTION_RULES_VERSION,
+            (account.caption_voice or "").strip(),
+            (account.caption_template or "").strip(),
+            (account.no_link_caption_template or "").strip(),
+        ],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
 class AutopilotIdentity(Identity):
@@ -156,6 +176,8 @@ class PlanResult:
     pages: list[PageSummary] = field(default_factory=list)
     # Posts whose time passed before they were approved, moved to the earliest free times.
     moved: int = 0
+    # Waiting posts whose caption AI writes again: the Page's caption settings changed since.
+    captions_refreshed: int = 0
     # Waiting posts taken off the plan because the days being planned had no time left for them.
     dropped: int = 0
 
@@ -318,6 +340,7 @@ def plan_days(
         now=now,
         dry_run=dry_run,
     )
+    merged.captions_refreshed = _refresh_captions(session, settings, organization, dry_run=dry_run)
     skipped: dict[uuid.UUID, SkippedVideo] = {}
     for offset in range(days):
         result = plan_day(
@@ -414,6 +437,37 @@ def _move_late(
     if (moved or dropped) and not dry_run:
         session.flush()
     return moved, dropped
+
+
+def _refresh_captions(
+    session: Session, settings: Settings, organization: Organization, *, dry_run: bool
+) -> int:
+    """Each time the plan is made, a waiting post whose caption was written from other
+    caption settings than the Page has now is given back to AI (owner, 2026-12-17). A caption
+    a person wrote or edited is theirs and stays. Without AI captions nothing is rewritten.
+    Returns how many posts were marked (for a dry run: how many would be)."""
+    if not ai_captions_on(settings, organization):
+        return 0
+    accounts = {
+        a.id: a
+        for a in accounts_service.list_accounts_with_routing(session, organization.id)
+        if a.autopilot_enabled
+    }
+    keys = {account_id: caption_settings_key(a) for account_id, a in accounts.items()}
+    marked = 0
+    for job in publishing_service.waiting_autopilot_jobs(session, organization.id, list(accounts)):
+        if job.caption_source not in (CaptionSource.AI, CaptionSource.TEMPLATE):
+            continue  # a person's caption, or one AI is already writing
+        if job.caption_settings_key == keys[job.social_account_id]:
+            continue
+        marked += 1
+        if not dry_run:
+            job.caption_source = CaptionSource.PENDING_AI
+            job.caption_attempts = 0
+            job.caption_instruction = None
+    if marked and not dry_run:
+        session.flush()
+    return marked
 
 
 def week_campaign_name(day: date) -> str:
@@ -866,6 +920,7 @@ def _create(
         job.planned_for = day
         ai = ai_captions_on(settings, organization)
         job.caption_source = CaptionSource.PENDING_AI if ai else CaptionSource.TEMPLATE
+        job.caption_settings_key = caption_settings_key(page)
         if products_added:
             job.products_chosen_by = ProductsChosenBy.AUTOPILOT
         session.flush()  # submit() re-reads the row with a lock; persist these first
@@ -919,6 +974,7 @@ def as_dict(result: PlanResult) -> dict[str, Any]:
         "pages": [vars_(p) for p in result.pages],
         "moved": result.moved,
         "dropped": result.dropped,
+        "captions_refreshed": result.captions_refreshed,
     }
 
 

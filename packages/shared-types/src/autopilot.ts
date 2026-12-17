@@ -69,6 +69,8 @@ export interface PlanResponse {
   moved: number;
   /** Waiting posts taken off the plan (skipped): the planned days had no time left for them. */
   dropped: number;
+  /** Waiting posts whose caption AI writes again, because the Page's caption settings changed. */
+  captions_refreshed: number;
 }
 
 export interface TodayCard {

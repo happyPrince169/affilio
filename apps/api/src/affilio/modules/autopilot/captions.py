@@ -421,8 +421,11 @@ def fill_pending(
                     session, job, caption=result.caption, hashtags=result.hashtags
                 )
                 job.caption_source = CaptionSource.AI
+                job.caption_settings_key = planner.caption_settings_key(job.social_account)
             elif writer is None or job.caption_attempts >= settings.ai_caption_max_attempts:
                 job.caption_source = CaptionSource.TEMPLATE  # give up: the template stays
+                # Not asked again at every plan: only when the Page's settings change next.
+                job.caption_settings_key = planner.caption_settings_key(job.social_account)
             else:
                 session.commit()
                 continue

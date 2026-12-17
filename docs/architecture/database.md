@@ -854,3 +854,15 @@ publication_jobs  + ai_generated BOOL NULL
 - `ai_generated`: a person's choice for one post on Today; NULL follows the Page. It is read
   when the publish request is sent, and from then on holds what was sent.
 - Not confirmed: that Facebook shows its "AI info" label on a Reel published this way.
+
+## What a caption was written from (migration `0050_caption_settings_key`)
+
+```
+publication_jobs  + caption_settings_key VARCHAR(64) NULL
+```
+
+- A digest of the Page's caption settings (instructions for AI, both templates) and the
+  built-in caption rules when the caption was written (`autopilot.planner.caption_settings_key`).
+- Each time the plan is made, a waiting Autopilot post whose key differs from its Page's goes
+  back to AI (`caption_source = pending_ai`). A caption a person wrote stays. NULL (planned
+  before 0050) counts as different: rewritten once.

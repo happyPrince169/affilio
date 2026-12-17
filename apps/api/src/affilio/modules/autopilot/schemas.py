@@ -67,6 +67,8 @@ class PlanResponse(BaseModel):
     moved: int = 0
     # Waiting posts taken off the plan: the planned days had no time left for them.
     dropped: int = 0
+    # Waiting posts whose caption AI writes again: the Page's caption settings changed since.
+    captions_refreshed: int = 0
 
 
 # ---------------------------------------------------------------------------- Today (R1.3)

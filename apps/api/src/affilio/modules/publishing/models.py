@@ -260,6 +260,10 @@ class PublicationJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # says (social_accounts.ai_content). A person's choice on Today stands over the Page's.
     # Once the publish request is sent, this holds what was sent.
     ai_generated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # What the caption was written from (autopilot.planner.caption_settings_key): the Page's
+    # caption settings and the built-in rules at that time. When the plan is made again and
+    # the Page's key differs, AI writes the caption of a waiting post again.
+    caption_settings_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     caption_attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )

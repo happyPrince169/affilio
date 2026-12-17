@@ -271,3 +271,40 @@ def test_products_autopilot_added_are_linked_not_written_about(
     assert chosen.requests[0].products_only_linked is False
     assert "products_only_linked" not in captions.user_prompt(chosen.requests[0])
     assert "products_only_linked" in captions.SYSTEM_PROMPT
+
+
+def test_planning_again_after_the_page_s_caption_settings_changed_rewrites_waiting_captions(
+    api, db_session, organization, media_dirs
+):
+    """Owner, 2026-12-17: each Plan now, a waiting post whose caption was written from other
+    settings than the Page has now goes back to AI. A person's caption stays theirs."""
+    pages = _pages(api)
+    for _ in range(2):
+        _video(db_session, organization, media_dirs, None, api)
+    _plan(api)
+    writer = FakeWriter()
+    assert _fill(writer) == 2
+    kept, rewritten = _jobs(db_session)
+    assert {j.caption_source for j in (kept, rewritten)} == {"ai"}
+    assert _plan(api)["captions_refreshed"] == 0  # nothing changed: nothing is written again
+
+    # A person edits one caption; then the Page's instructions for AI change.
+    board = api.get("/api/v1/autopilot/today", params={"day": DAY.isoformat()}).json()
+    card = next(c for c in board["cards"] if c["publication"]["id"] == str(kept.id))
+    edited = api.post(
+        f"/api/v1/autopilot/today/{kept.id}/edit",
+        json={"version": card["publication"]["version"], "caption": "Của tôi"},
+    )
+    assert edited.status_code == 200, edited.text
+    saved = api.patch(
+        f"/api/v1/accounts/{pages[ALPHA]['id']}", json={"caption_voice": "Chỉ tiêu đề"}
+    )
+    assert saved.status_code == 200, saved.text
+
+    assert _plan(api, dry_run=True)["captions_refreshed"] == 1
+    assert _plan(api)["captions_refreshed"] == 1
+    db_session.refresh(kept), db_session.refresh(rewritten)
+    assert (kept.caption_source, kept.caption) == ("human", "Của tôi")
+    assert rewritten.caption_source == "pending_ai"
+    assert _fill(writer) == 1 and writer.requests[-1].page_voice == "Chỉ tiêu đề"
+    assert _plan(api)["captions_refreshed"] == 0
