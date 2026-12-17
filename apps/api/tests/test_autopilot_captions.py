@@ -56,7 +56,7 @@ def test_placeholder_then_ai_caption_in_the_page_voice(api, db_session, organiza
         f"/api/v1/accounts/{pages[ALPHA]['id']}",
         json={
             "caption_voice": "Trẻ trung, hài hước, cho dân văn phòng",
-            "caption_template": "{product_name}\n{hashtags}\n#antormen",
+            "caption_template": "{product_name}\n{hashtags}\n" + captions.DISCLOSURE_COMMENT,
             "no_link_caption_template": "{title} xem là mê",
         },
     )
@@ -71,7 +71,8 @@ def test_placeholder_then_ai_caption_in_the_page_voice(api, db_session, organiza
     [request] = writer.requests
     assert request.page_voice == "Trẻ trung, hài hước, cho dân văn phòng"
     # The video has a product of its own: the Page's product template, not the no-link one.
-    assert request.page_template == "{product_name}\n{hashtags}\n#antormen"
+    assert request.page_template.startswith("{product_name}\n{hashtags}\n")
+    assert request.links_line is True  # the Page's template speaks of the link
     assert request.products == [
         {"name": "Áo polo", "price_vnd": "350.000", "category": "Men's Fashion"}
     ]
@@ -80,7 +81,7 @@ def test_placeholder_then_ai_caption_in_the_page_voice(api, db_session, organiza
     job = db_session.get(PublicationJob, job.id)
     assert job.caption_source == "ai" and job.status == "ready_for_review"
     assert job.caption.startswith("Hook cho")
-    assert captions.DISCLOSURE_COMMENT in job.caption  # always kept with links
+    assert captions.DISCLOSURE_COMMENT in job.caption  # kept: the Page's settings name it
     assert job.hashtags == ["polo", "dilam"]
     assert _fill(writer) == 0  # nothing left
 
@@ -308,3 +309,42 @@ def test_planning_again_after_the_page_s_caption_settings_changed_rewrites_waiti
     assert rewritten.caption_source == "pending_ai"
     assert _fill(writer) == 1 and writer.requests[-1].page_voice == "Chỉ tiêu đề"
     assert _plan(api)["captions_refreshed"] == 0
+
+
+def test_a_page_that_asks_for_the_title_and_hashtags_only_gets_no_links_line(
+    api, db_session, organization, media_dirs
+):
+    """Owner, 2026-12-17: "only the title and hashtags" was written in the Page's settings
+    and the links line was still added. The Page's settings decide; a Page that set nothing
+    keeps the line."""
+    pages = _pages(api)
+    product = _product(api, "Áo polo", observed_price="350000")
+    _video(db_session, organization, media_dirs, product, api)
+    _plan(api)
+
+    class WritesTheLineAnyway(FakeWriter):
+        def write(self, request):
+            self.requests.append(request)
+            return CaptionResult(
+                caption=f"Tiêu đề 🐱\n{captions.DISCLOSURE_COMMENT}", hashtags=["phimAI"]
+            )
+
+    writer = WritesTheLineAnyway()
+    assert _fill(writer) == 1
+    [job] = _jobs(db_session)
+    assert writer.requests[-1].links_line is True  # nothing set on the Page: as before
+    assert captions.DISCLOSURE_COMMENT in job.caption
+
+    saved = api.patch(
+        f"/api/v1/accounts/{pages[ALPHA]['id']}",
+        json={"caption_voice": "Caption ngắn gọn. Chỉ bao gồm title và hashtags"},
+    )
+    assert saved.status_code == 200, saved.text
+    assert _plan(api)["captions_refreshed"] == 1
+    assert _fill(writer) == 1
+    request = writer.requests[-1]
+    assert request.has_links is True and request.links_line is False
+    assert '"links_line": false' in captions.user_prompt(request)
+    db_session.expire_all()
+    [job] = _jobs(db_session)
+    assert job.caption == "Tiêu đề 🐱"  # taken out even when the model writes it

@@ -91,7 +91,7 @@ DEFAULT_TEMPLATE_CAPTION = (
 DEFAULT_TEMPLATE_NO_LINK = "{title}"
 # Raise it when the built-in caption rules (autopilot.captions.SYSTEM_PROMPT) change, so that
 # captions written under the old rules are written again the next time the plan is made.
-CAPTION_RULES_VERSION = 2
+CAPTION_RULES_VERSION = 4
 
 
 def caption_settings_key(account: SocialAccount) -> str:

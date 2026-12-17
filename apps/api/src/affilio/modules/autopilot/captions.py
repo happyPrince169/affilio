@@ -49,41 +49,36 @@ MAX_HASHTAGS = 10
 
 SYSTEM_PROMPT = """You write Facebook Reels captions in Vietnamese for a shop's Page.
 
-What the operator set for the Page comes first (owner, 2026-12-17):
-- "page_voice" is the operator's instruction for this Page: who it talks to, tone, how long a
-  caption is, what it consists of, emoji, the hashtags it uses. Follow it exactly, also where
-  it differs from the defaults below (for example when it asks for the title and hashtags
-  only: then write that and nothing more).
-- "page_template", when given, is the shape the operator wants a caption to have. Its
-  placeholders: {title} the video's title, {product_name} {price} {category} the first
-  product's, {hashtags} where the tags go. Keep its order of lines and its fixed wording, and
-  fill it with this post's facts. A line whose facts are missing is left out. Hashtags written
-  in it are tags the Page always uses.
-- Where "page_voice" and "page_template" disagree, "page_voice" wins.
+The Page's own settings are the only instruction on how a caption is written (owner,
+2026-12-17). Nothing below adds to them.
+- "page_voice" is what the operator wrote for this Page. Write exactly what it asks for and
+  nothing it does not ask for: no extra line, no hook, no question, no call to action, no
+  product talk, no extra emoji or hashtags. If it asks for the title and hashtags only, the
+  caption is the video's title, as given, and nothing else.
+- "page_template", when given, is the shape the operator wants: {title} the video's title,
+  {product_name} {price} {category} the first product's, {hashtags} where the tags go. Keep
+  its order of lines and its fixed wording and fill it with this post's facts; a line whose
+  facts are missing is left out. Where "page_voice" and "page_template" disagree,
+  "page_voice" wins.
+- Only when the Page gave neither: natural, lively Vietnamese, a strong first line, 2-3
+  short lines, a few fitting emoji, and wording that differs from the Page's recent captions.
 
-Defaults, only where the Page says nothing: natural, lively Vietnamese; a strong first line
-(hook); 2-3 short lines in all; a few fitting emoji; the video's title is not repeated word
-for word on a line of its own after a line that already says it.
-
-Always, whatever the Page says:
-- Use ONLY the facts given (product names, prices, category, video title). Never invent
-  materials, sizes, discounts, results or claims. If a price is given you may mention it.
-- When the post has affiliate links, end the caption with this exact line:
+What is not style and always holds:
+- Facts: use ONLY what is given (product names, prices, category, video title). Never invent
+  materials, sizes, discounts, results or claims, and never a price you were not given.
+- "links_line": when true, end the caption with this exact line:
   "Link sản phẩm ở bình luận đầu tiên 👇 (link tiếp thị liên kết)"
-  When it has none, do not mention links, prices you were not given, or buying.
+  When false, do not write that line and do not mention links, comments or buying.
 - Hashtags go in "hashtags" only, never in the caption text (they are added after it when
-  the post goes out): the tags the Page names in its voice or template first, then tags that
-  fit this video; up to 10, without the '#', no spaces inside a tag.
-- Do not repeat the wording of the Page's recent captions shown to you, except wording the
-  template fixes.
-- When "products_only_linked" is true, the post's products were added beside the video and
-  are not what the video shows: write about the video only. Do not name a product, its price
-  or its category, and do not tie the video's story to buying anything; just end with the
-  links line.
-- When "operator_instruction" is given, a person read "current_caption" and asks for that
-  change: follow it, keeping what they did not ask to change. It comes before the Page's
-  settings and may lift the rule above (for example when it asks to mention the product). It
-  never lifts the rule on facts, and the links line stays when the post has links.
+  the post goes out), without the '#', no spaces inside a tag, at most 10. When the Page
+  names its hashtags (in its voice or template), use exactly those, in its order, and add
+  others only if its instructions ask for more. When it names none, 2-6 tags that fit.
+- "products_only_linked": when true, the post's products were added beside the video and are
+  not what the video shows. Unless the Page's settings say otherwise, write about the video
+  only and do not name a product, its price or its category.
+- "operator_instruction": when given, a person read "current_caption" and asks for that
+  change to this one post. It comes before the Page's settings; keep what they did not ask
+  to change. It never lifts the rule on facts, and the links line follows "links_line".
 - Answer with the JSON object only."""
 
 OUTPUT_SCHEMA = {
@@ -108,6 +103,10 @@ class CaptionRequest:
     # A frame from the video (the library thumbnail, JPEG), so the caption can match what is
     # on screen. Optional: without it the caption uses the facts alone.
     image_jpeg: bytes | None = None
+    # Whether the caption ends with the links line. A post with links has it, unless the Page
+    # has caption settings of its own and none of them speaks of the link (owner, 2026-12-17:
+    # "only the title and hashtags").
+    links_line: bool | None = None
     # The Page's own caption template for this kind of post (with or without the video's
     # product), as the operator wrote it: the shape the caption should have.
     page_template: str | None = None
@@ -203,6 +202,7 @@ def user_prompt(request: CaptionRequest) -> str:
         "video_title": request.video_title,
         "products": request.products,
         "has_affiliate_links": request.has_links,
+        "links_line": wants_links_line(request),
         "recent_captions_of_this_page": request.recent_captions,
     }
     if request.page_template:
@@ -215,9 +215,23 @@ def user_prompt(request: CaptionRequest) -> str:
     return "Write the caption for this post.\n\n" + json.dumps(facts, ensure_ascii=False, indent=2)
 
 
+def wants_links_line(request: CaptionRequest) -> bool:
+    return request.has_links if request.links_line is None else request.links_line
+
+
+def page_keeps_links_line(voice: str | None, template: str | None) -> bool:
+    """A Page that set nothing keeps the links line. A Page with instructions or a template
+    of its own keeps it only when one of them speaks of the link."""
+    given = [text for text in (voice, template) if (text or "").strip()]
+    return not given or any("link" in text.lower() for text in given)
+
+
 def clean(result: CaptionResult, *, has_links: bool) -> CaptionResult:
-    """Keep the disclosure when there are links, bound the length, tidy hashtags."""
+    """Keep the links line when it is wanted (`has_links`), take it out when it is not, bound
+    the length, tidy hashtags."""
     text = result.caption.strip()[:MAX_CAPTION_CHARS].strip()
+    if not has_links:
+        text = text.replace(DISCLOSURE_COMMENT, "").strip()
     if not text:
         raise CaptionWriterError("empty caption")
     if has_links and DISCLOSURE_COMMENT not in text:
@@ -337,6 +351,7 @@ def _request_for(session: Session, job: PublicationJob, settings: Settings) -> C
         page_name=account.display_name,
         page_voice=account.caption_voice,
         page_template=(template or "").strip() or None,
+        links_line=bool(links) and page_keeps_links_line(account.caption_voice, template),
         video_title=job.media_asset.title if job.media_asset is not None else (job.title or ""),
         products=products,
         has_links=bool(links),
@@ -410,7 +425,7 @@ def fill_pending(
             if writer is not None:
                 try:
                     request = _request_for(session, job, settings)
-                    result = clean(writer.write(request), has_links=request.has_links)
+                    result = clean(writer.write(request), has_links=wants_links_line(request))
                 except CaptionWriterError as exc:
                     job.caption_attempts += 1
                     log.warning(

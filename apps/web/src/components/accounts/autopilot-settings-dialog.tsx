@@ -324,11 +324,14 @@ export function AutopilotSettingsDialog({ account }: { account: SocialAccount })
               onChange={(e) => setVoice(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              What AI follows first when it writes this Page&apos;s captions: who the Page talks
-              to, tone, how long a caption is and what it consists of, emoji, the hashtags to use.
-              It comes before the templates when they disagree. Hashtags are shown under the
-              caption on Today and added after it when the post goes out. Used when AI captions
-              are on (Settings → Automation).
+              The only instruction for how AI writes this Page&apos;s captions: it writes what
+              this box asks for and nothing more. It comes before the templates when they
+              disagree. Hashtags you name here are the ones used; they are shown under the caption
+              on Today and added after it when the post goes out. A post with affiliate links ends
+              with the line &quot;Link sản phẩm ở bình luận đầu tiên…&quot; only when this box or
+              the template speaks of the link. When this box and the templates are empty, AI
+              uses a short lively style of its own. Used when AI captions are on (Settings →
+              Automation).
             </p>
           </div>
           <div className="space-y-1.5">

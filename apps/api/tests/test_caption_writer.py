@@ -103,6 +103,7 @@ def test_the_page_s_voice_and_template_lead_the_prompt() -> None:
     from affilio.modules.autopilot.captions import SYSTEM_PROMPT, clean, user_prompt
 
     assert '"page_voice" wins' in SYSTEM_PROMPT and "page_template" in SYSTEM_PROMPT
+    assert "the only instruction on how a caption is written" in SYSTEM_PROMPT
     assert "page_template" not in user_prompt(REQUEST)
     shaped = replace(REQUEST, page_template="{title}\\n{hashtags}\\n#phimAIchomeo")
     assert '"page_template": "{title}' in user_prompt(shaped)
