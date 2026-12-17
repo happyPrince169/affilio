@@ -51,6 +51,7 @@ const SIMPLE_LABEL: Record<SimpleAction, string> = {
   retry: "Retry (explicit)",
   revise: "Revise",
   revalidate: "Revalidate approval",
+  stop: "Stop publishing",
   cancel: "Cancel publication",
 };
 

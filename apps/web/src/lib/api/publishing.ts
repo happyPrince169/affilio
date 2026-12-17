@@ -105,6 +105,7 @@ export type SimpleAction =
   | "retry"
   | "revise"
   | "revalidate"
+  | "stop"
   | "cancel";
 
 export const runSimpleAction = (id: string, action: SimpleAction, body: VersionedRequest) =>

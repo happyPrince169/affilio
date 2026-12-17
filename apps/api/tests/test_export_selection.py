@@ -24,6 +24,7 @@ from affilio.modules.identity.models import AuditEvent
 from affilio.modules.media import exports
 from affilio.modules.media.fingerprint import quick_fingerprint
 from affilio.modules.media.models import MediaAsset, MediaExportJob, MediaFileVariant, MediaRoot
+from affilio.modules.media.roots import MediaRootRegistry
 from affilio.modules.publishing import engine
 from affilio.modules.publishing.media_checks import check_reel_media
 from tests.auth_helpers import sign_in
@@ -210,6 +211,17 @@ def test_pinned_file_resolution_refuses_traversal_and_foreign_roots(media_dirs) 
 
     path, stat = engine._resolve_pinned_file(registry, upload())
     assert path == media_dirs.exports / "ab" / "x.mp4" and stat.st_size == 4_000
+    # Production, 2026-12-17: a Studio final that needed no export was validated and then
+    # refused at upload ("Unknown media root 'studio'").
+    studio = media_dirs.exports.parent / "studio"
+    write_bytes(studio / "renders" / "part1.mp4", 4_000, seed=2)
+    with_studio = MediaRootRegistry.from_paths(exports=media_dirs.exports, studio=studio)
+    path, _ = engine._resolve_pinned_file(
+        with_studio, upload(file_root_key="studio", file_relative_path="renders/part1.mp4")
+    )
+    assert path == studio / "renders" / "part1.mp4"
+    with pytest.raises(engine._PermanentError):
+        engine._resolve_pinned_file(with_studio, upload(file_root_key="sources"))
     for bad in (
         upload(file_relative_path="../originals/raw.mp4"),
         upload(file_relative_path="/etc/passwd"),

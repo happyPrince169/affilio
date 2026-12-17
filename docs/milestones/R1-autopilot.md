@@ -438,3 +438,17 @@ and thrown away for its length, twelve times each (187 failed exports in a day).
   1363128 for other lengths; Meta's 2025 announcement that Reels have no length limit does
   not mention the API. Studio keeps cutting to 90 s (`REELS_MAX_DURATION_SECONDS`).
 - Tests: `test_export_profile.py`, `test_export_selection.py` (the `too long` tests).
+
+### R1.14 — a post being published can be stopped before its publish request (2026-12-17)
+
+A post that waits for its export stays "publishing" for up to four hours; nothing on the page
+could end it, and a deployment waits for uploads to end.
+
+- **Stop** (`POST /publishing/publications/{id}/stop`, editor) on the publication page and on
+  the Today card, offered while the publish request was not sent. The upload is abandoned and
+  the post becomes failed, so it can be retried or cancelled. Bytes already uploaded stay with
+  Meta as a video that was never published.
+- Once the publish request was sent nothing is stopped; while the publisher is in the middle
+  of a step on that post the answer is "try again in a moment".
+- A failed card on Today has **Skip** beside **Retry**.
+- Tests: `test_publishing_engine.py` (the two `stop` tests).

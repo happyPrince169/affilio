@@ -629,8 +629,10 @@ def _step_upload(
 
 
 # Roots the publisher may stream from: legacy finals, AFFILIO uploads (finals delivered through
-# the app) and publish-ready exports. All three are mounted read-only in the publisher.
-UPLOAD_ROOT_KEYS = frozenset({"finals", "uploads", "exports"})
+# the app), publish-ready exports, and the Studio folder, where a Studio final lives. All are
+# mounted read-only in the publisher. A Studio final that needs no export is sent as it is:
+# until 2026-12-17 the validation chose it and the upload then refused its root.
+UPLOAD_ROOT_KEYS = frozenset({"finals", "uploads", "exports", "studio"})
 
 
 def _resolve_pinned_file(

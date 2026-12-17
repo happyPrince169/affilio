@@ -17,7 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Select, Subquery, func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, object_session, selectinload
 
 from affilio.core.audit import record_audit
@@ -29,6 +29,7 @@ from affilio.core.enums import (
     HandoffStatus,
     MediaAssetKind,
     MediaAssetStatus,
+    MembershipRole,
     PlannedBy,
     Platform,
     PublicationAttemptStatus,
@@ -78,6 +79,7 @@ from affilio.modules.publishing.errors import (
 )
 from affilio.modules.publishing.models import (
     UPLOAD_ACTIVE_PHASES,
+    UPLOAD_TERMINAL_PHASES,
     Campaign,
     CampaignMedia,
     CampaignTarget,
@@ -473,7 +475,7 @@ def job_detail(job: PublicationJob, *, thumbnail_url_prefix: str, role) -> Publi
         validation=ValidationResponse(
             ok=validation.ok, errors=validation.errors, warnings=validation.warnings
         ),
-        allowed_actions=lifecycle.allowed_actions(job.status, role),
+        allowed_actions=_allowed_actions(job, role),
         capabilities=get_adapter(job.platform).capabilities().as_dict(),
         link_placement=job.link_placement,
         pin_if_supported=job.pin_if_supported,
@@ -1959,6 +1961,80 @@ def fail(
         identity=identity,
         note=data.note,
         extra={"reason": data.reason},
+    )
+
+
+def _allowed_actions(job: PublicationJob, role: MembershipRole) -> list[str]:
+    actions = lifecycle.allowed_actions(job.status, role)
+    if "fail" in actions and stoppable(job):  # who may fail a post may stop it
+        actions.append("stop")
+    return actions
+
+
+STOPPED_REASON = "Stopped by a person before the publish request was sent"
+
+
+def stoppable(job: PublicationJob) -> bool:
+    """A post being published through the API can be stopped while nothing was asked to be
+    made visible: it waits for its export, uploads, or is processed."""
+    return job.status == PublicationStatus.PUBLISHING and any(
+        u.is_live and u.publish_request_status == PublishRequestStatus.NOT_SENT for u in job.uploads
+    )
+
+
+def stop(
+    session: Session,
+    organization_id: uuid.UUID,
+    job_id: uuid.UUID,
+    *,
+    version: int,
+    note: str | None,
+    identity: Identity,
+) -> PublicationJob:
+    """A person stops a post that is being published, before the publish request (owner,
+    2026-12-17). The post becomes FAILED, so it can be retried or cancelled. Once the request
+    was sent the outcome is the provider's and nothing is stopped here. Bytes already
+    uploaded stay with the provider as a video that was never published."""
+    job = _lock_job(session, organization_id, job_id, expected_version=version)
+    lifecycle.assert_transition("fail", job.status)
+    try:
+        with session.begin_nested():
+            upload = session.scalar(
+                select(PublicationUpload)
+                .where(
+                    PublicationUpload.job_id == job.id,
+                    PublicationUpload.phase.not_in(list(UPLOAD_TERMINAL_PHASES)),
+                )
+                .with_for_update(nowait=True)
+            )
+    except OperationalError as exc:
+        # The publisher holds the row for the step it is on (an upload can take minutes).
+        raise InvalidPublicationTransitionError(
+            "The publisher is working on this post right now; try again in a moment"
+        ) from exc
+    if upload is None:
+        raise InvalidPublicationTransitionError("Nothing is being uploaded for this publication")
+    session.refresh(upload)
+    if upload.publish_request_status != PublishRequestStatus.NOT_SENT:
+        raise InvalidPublicationTransitionError(
+            "The publish request was already sent; this post can no longer be stopped",
+            details={"publish_request_status": upload.publish_request_status.value},
+        )
+    upload.phase = UploadPhase.ABANDONED
+    upload.last_error = STOPPED_REASON
+    upload.last_error_code = "stopped"
+    upload.lease_owner = None
+    upload.lease_expires_at = None
+    _finish_attempt(job, PublicationAttemptStatus.FAILED, error=STOPPED_REASON)
+    job.last_error = STOPPED_REASON
+    return _transition(
+        session,
+        organization_id,
+        job,
+        action="fail",
+        identity=identity,
+        note=note,
+        extra={"reason": STOPPED_REASON, "stopped": True, "upload_id": str(upload.id)},
     )
 
 

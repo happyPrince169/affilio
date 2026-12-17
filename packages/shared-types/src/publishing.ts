@@ -96,6 +96,7 @@ export type PublicationAction =
   | "revise"
   | "reconcile"
   | "revalidate"
+  | "stop"
   | "cancel";
 
 // ---------------------------------------------------------------- campaigns

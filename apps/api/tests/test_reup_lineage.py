@@ -1148,7 +1148,9 @@ def test_older_rows_are_untouched(schema: Engine, reup_world: Reup, db_session, 
         select(MediaFileVariant).where(MediaFileVariant.asset_id == final.id)
     )
     assert variant is not None and datetime.now(UTC) > final.created_at
-    assert {"finals", "uploads", "exports"} == engine.UPLOAD_ROOT_KEYS  # never "sources"
+    # Never "sources"; "studio" holds the finals Studio rendered (sent as they are when they
+    # need no export).
+    assert {"finals", "uploads", "exports", "studio"} == engine.UPLOAD_ROOT_KEYS
 
 
 # --------------------------------------------------------------------------- uploads

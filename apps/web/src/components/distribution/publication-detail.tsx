@@ -431,6 +431,9 @@ function ActionBar({ job }: { job: PublicationDetail }) {
       <SimpleActionButton key="revalidate" job={job} action="revalidate" variant="default" />,
     );
   if (allowed.has("reconcile")) buttons.push(<ReconcileDialog key="reconcile" job={job} />);
+  if (allowed.has("stop"))
+    // Offered while nothing was asked to be made visible (waiting for its export, uploading).
+    buttons.push(<SimpleActionButton key="stop" job={job} action="stop" variant="destructive" />);
   if (allowed.has("cancel"))
     buttons.push(<SimpleActionButton key="cancel" job={job} action="cancel" variant="ghost" />);
   if (buttons.length === 0) return null;

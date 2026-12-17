@@ -822,3 +822,42 @@ def test_the_live_finish_names_the_ai_label_only_when_asked() -> None:
     assert "is_ai_generated" not in sent[0]
     assert sent[1]["is_ai_generated"] == "true"
     assert sent[1]["upload_phase"] == "finish" and sent[1]["video_id"] == "v"
+
+
+def test_a_person_stops_a_post_before_its_publish_request_and_can_retry_it(
+    api: TestClient, world: dict, db_session: Session
+) -> None:
+    """Owner, 2026-12-17: a post that waited hours for its export could not be stopped, and a
+    deployment waits for uploads to end."""
+    job = start_job(api, _job(api, world))
+    assert job["status"] == "publishing" and "stop" in job["allowed_actions"]
+    stopped = api.post(
+        f"/api/v1/publishing/publications/{job['id']}/stop", json={"version": job["version"]}
+    )
+    assert stopped.status_code == 200, stopped.text
+    detail = stopped.json()
+    assert detail["status"] == "failed" and "Stopped by a person" in detail["last_error"]
+    assert detail["upload"]["phase"] == "abandoned"
+    assert "stop" not in detail["allowed_actions"] and "retry" in detail["allowed_actions"]
+    assert drive() == [] and MockMetaProvider.published_videos(ALPHA) == []
+    # Nothing was sent, so trying again is an ordinary retry.
+    again = act(api, detail, "retry")
+    assert again["status"] in ("ready_to_publish", "publishing")
+
+
+def test_a_post_whose_publish_request_was_sent_is_not_stopped(
+    api: TestClient, world: dict, db_session: Session
+) -> None:
+    from affilio.core.enums import PublishRequestStatus
+
+    job = start_job(api, _job(api, world))
+    upload = live_upload(db_session, job["id"])
+    upload.publish_request_status = PublishRequestStatus.SENT
+    db_session.commit()
+    detail = refresh(api, job["id"])
+    assert "stop" not in detail["allowed_actions"]
+    refused = api.post(
+        f"/api/v1/publishing/publications/{job['id']}/stop", json={"version": detail["version"]}
+    )
+    assert refused.status_code == 409, refused.text
+    assert refresh(api, job["id"])["status"] == "publishing"

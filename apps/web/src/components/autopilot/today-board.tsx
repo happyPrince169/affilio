@@ -175,6 +175,19 @@ function PostCard({
     },
     onError: fail("Could not retry"),
   });
+  // A post being published can be stopped while nothing was asked to be made visible (it
+  // waits for its export, uploads, or is processed). It becomes failed: retry it or skip it.
+  const stop = useMutation({
+    mutationFn: () =>
+      runSimpleAction(pub.id, "stop", { version: pub.version, note: "stopped on Today" }),
+    onSuccess: () => {
+      toast.success("Stopped. Retry it later, or skip it.");
+      void refresh();
+    },
+    onError: fail("Could not stop"),
+  });
+  const stoppable =
+    pub.status === "publishing" && pub.upload?.publish_request_status === "not_sent";
   const [asking, setAsking] = useState(false); // the box for what AI should change
   const [instruction, setInstruction] = useState("");
   const rewrite = useMutation({
@@ -374,8 +387,32 @@ function PostCard({
                 <Button size="sm" disabled={retry.isPending} onClick={() => retry.mutate()}>
                   {retry.isPending ? <LoaderCircle className="animate-spin" /> : null} Retry
                 </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={skip.isPending}
+                  onClick={() => skip.mutate()}
+                >
+                  <X /> Skip
+                </Button>
                 <span className="text-xs text-muted-foreground">
-                  Tries again with the same caption and links.
+                  Retry tries again with the same caption and links.
+                </span>
+              </div>
+            ) : null}
+            {stoppable && canEdit ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={stop.isPending}
+                  onClick={() => stop.mutate()}
+                >
+                  {stop.isPending ? <LoaderCircle className="animate-spin" /> : <X />} Stop
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  Nothing was published yet. Stopping makes it a failed post you can retry or
+                  skip.
                 </span>
               </div>
             ) : null}

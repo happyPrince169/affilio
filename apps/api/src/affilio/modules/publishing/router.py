@@ -798,6 +798,31 @@ def confirm_publication(
 
 
 @router.post(
+    "/publications/{job_id}/stop",
+    response_model=PublicationDetail,
+    summary="Stop a post being published, before the publish request: → FAILED (editor)",
+)
+def stop_publication(
+    job_id: uuid.UUID,
+    body: VersionedRequest,
+    identity: RequireEditor,
+    session: DbSession,
+    request: Request,
+    settings: SettingsDep,
+) -> PublicationDetail:
+    job = service.stop(
+        session,
+        identity.organization.id,
+        job_id,
+        version=body.version,
+        note=body.note,
+        identity=identity,
+    )
+    session.commit()
+    return _detail(session, identity, request, settings.api_v1_prefix, job)
+
+
+@router.post(
     "/publications/{job_id}/fail",
     response_model=PublicationDetail,
     summary="PUBLISHING → FAILED or NEEDS_RECONCILIATION (editor)",
