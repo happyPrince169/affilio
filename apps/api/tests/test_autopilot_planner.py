@@ -316,3 +316,87 @@ def test_a_caption_can_say_the_videos_own_title() -> None:
     # A template without it is what it was.
     plain, _ = planner.caption_for(_Page(template="{product_name}"), _Product(), "x")
     assert plain == "Áo sweater"
+
+
+def test_posts_whose_time_passed_unapproved_go_first_when_the_plan_is_made_again(
+    api, db_session, organization, media_dirs
+):
+    """Owner, 2026-12-17: a late post takes the earliest free time, the waiting ones follow in
+    their order, an approved post keeps its time, and new videos come after them."""
+    _pages(api)
+    for _ in range(3):
+        _video(db_session, organization, media_dirs, None, api)
+    assert len(_plan(api)["planned"]) == 3
+    first, second, third = _jobs(db_session)
+    slots = [job.scheduled_at for job in (first, second, third)]
+    # The first post's day went by without anyone approving it.
+    first.scheduled_at = datetime.now(TZ) - timedelta(days=1)
+    first.planned_for = first.scheduled_at.date()
+    db_session.commit()
+
+    again = _plan(api)
+    assert again["moved"] == 1 and again["planned"] == []
+    for job in (first, second, third):
+        db_session.refresh(job)
+    # It is back on the first free time, ahead of the two that waited; they keep their order.
+    assert [first.scheduled_at, second.scheduled_at, third.scheduled_at] == slots
+    assert first.planned_for == DAY
+    assert _plan(api)["moved"] == 0  # nothing is late now
+
+
+def test_a_late_post_does_not_take_the_time_of_an_approved_one(
+    api, db_session, organization, media_dirs
+):
+    _pages(api)
+    for _ in range(2):
+        _video(db_session, organization, media_dirs, None, api)
+    _plan(api)
+    late, approved = _jobs(db_session)
+    board = api.get("/api/v1/autopilot/today", params={"day": DAY.isoformat()}).json()
+    card = next(c for c in board["cards"] if c["publication"]["id"] == str(approved.id))
+    done = api.post(
+        "/api/v1/autopilot/today/approve",
+        json={"items": [{"id": str(approved.id), "version": card["publication"]["version"]}]},
+    )
+    assert done.status_code == 200 and done.json()[0]["ok"], done.text
+    db_session.refresh(approved)
+    kept, taken = approved.scheduled_at, late.scheduled_at
+    late.scheduled_at = datetime.now(TZ) - timedelta(hours=3)
+    late.planned_for = late.scheduled_at.date()
+    db_session.commit()
+
+    assert _plan(api, dry_run=True)["moved"] == 1
+    db_session.refresh(late)
+    assert late.scheduled_at < kept  # a dry run moves nothing
+    assert _plan(api)["moved"] == 1
+    db_session.refresh(late), db_session.refresh(approved)
+    assert approved.scheduled_at == kept
+    assert late.scheduled_at == taken and late.planned_for == DAY
+
+
+def test_a_waiting_post_that_no_longer_fits_in_the_planned_days_is_taken_off_the_plan(
+    api, db_session, organization, media_dirs
+):
+    """Owner, 2026-12-17: late posts go first; what then falls past the planned days is
+    skipped, and its video is planned again when there is room."""
+    pages = _pages(api)
+    for _ in range(2):
+        _video(db_session, organization, media_dirs, None, api)
+    assert len(_plan(api)["planned"]) == 2
+    late, last = _jobs(db_session)
+    only_time = last.scheduled_at
+    late.scheduled_at = datetime.now(TZ) - timedelta(days=1)
+    late.planned_for = late.scheduled_at.date()
+    db_session.commit()
+    # The Page now takes one post a day, so the day has room for one of the two.
+    saved = api.patch(f"/api/v1/accounts/{pages[ALPHA]['id']}", json={"daily_post_limit": 1})
+    assert saved.status_code == 200, saved.text
+
+    again = _plan(api)
+    assert (again["moved"], again["dropped"], again["planned"]) == (1, 1, [])
+    db_session.refresh(late), db_session.refresh(last)
+    assert late.scheduled_at == only_time and late.status.value != "cancelled"
+    assert last.status.value == "cancelled" and last.scheduled_at is None
+    # The next day has room: the video taken off is planned again.
+    tomorrow = _plan(api, day=(DAY + timedelta(days=1)).isoformat())
+    assert [p["media_asset_id"] for p in tomorrow["planned"]] == [str(last.media_asset_id)]

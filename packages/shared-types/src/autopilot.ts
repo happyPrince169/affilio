@@ -64,6 +64,10 @@ export interface PlanResponse {
   planned: PlannedPost[];
   skipped: SkippedVideo[];
   pages: PagePlanSummary[];
+  /** Posts whose time passed before they were approved, moved to the earliest free times. */
+  moved: number;
+  /** Waiting posts taken off the plan (skipped): the planned days had no time left for them. */
+  dropped: number;
 }
 
 export interface TodayCard {

@@ -468,6 +468,12 @@ function PlanSummary({ plan }: { plan: PlanResponse }) {
           ? `, ${plan.skipped.length} video${plan.skipped.length === 1 ? "" : "s"} not used`
           : ""}
         .
+        {plan.moved
+          ? ` ${plan.moved} post${plan.moved === 1 ? "" : "s"} whose time had passed without approval moved to the earliest free times.`
+          : ""}
+        {plan.dropped
+          ? ` ${plan.dropped} waiting post${plan.dropped === 1 ? "" : "s"} no longer fit in the planned days and ${plan.dropped === 1 ? "was" : "were"} taken off the plan; ${plan.dropped === 1 ? "its video is" : "their videos are"} planned again when there is room.`
+          : ""}
       </p>
       {groups.length ? (
         <ul className="space-y-1 text-muted-foreground">

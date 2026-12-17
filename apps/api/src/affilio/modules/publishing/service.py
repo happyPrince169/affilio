@@ -2493,6 +2493,59 @@ def set_proposed_time(
     return job
 
 
+def waiting_autopilot_jobs(
+    session: Session, organization_id: uuid.UUID, account_ids: list[uuid.UUID]
+) -> list[PublicationJob]:
+    """Autopilot posts on these Pages that have a time and still wait for approval, in the
+    order of their times."""
+    if not account_ids:
+        return []
+    return list(
+        session.scalars(
+            select(PublicationJob)
+            .where(
+                PublicationJob.organization_id == organization_id,
+                PublicationJob.social_account_id.in_(account_ids),
+                PublicationJob.planned_by == PlannedBy.AUTOPILOT,
+                PublicationJob.status.in_(
+                    [PublicationStatus.DRAFT, PublicationStatus.READY_FOR_REVIEW]
+                ),
+                PublicationJob.scheduled_at.is_not(None),
+            )
+            .order_by(PublicationJob.scheduled_at, PublicationJob.created_at)
+        )
+    )
+
+
+def move_waiting_job(
+    session: Session, job: PublicationJob, *, when: datetime, day: date, identity: Identity
+) -> None:
+    """Give a post that waits for approval another time and day, when the plan is made again
+    after its time passed. The caller hands out times that do not collide."""
+    if job.status not in (PublicationStatus.DRAFT, PublicationStatus.READY_FOR_REVIEW):
+        raise InvalidPublicationTransitionError(
+            "Only posts waiting for review are moved by the plan",
+            details={"status": job.status.value},
+        )
+    previous = job.scheduled_at
+    job.scheduled_at = when
+    job.planned_for = day
+    _bump(job)
+    record_audit(
+        session,
+        organization_id=job.organization_id,
+        identity=identity,
+        action="publication.time_proposed",
+        entity_type="publication_job",
+        entity_id=job.id,
+        data={
+            "from": previous.isoformat() if previous else None,
+            "to": when.isoformat(),
+            "reason": "its time passed before it was approved",
+        },
+    )
+
+
 def attention_jobs(
     session: Session, organization_id: uuid.UUID, *, now: datetime
 ) -> list[PublicationJob]:

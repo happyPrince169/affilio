@@ -63,6 +63,10 @@ class PlanResponse(BaseModel):
     planned: list[PlannedPostResponse]
     skipped: list[SkippedVideoResponse]
     pages: list[PageSummaryResponse]
+    # Posts whose time passed before they were approved, moved to the earliest free times.
+    moved: int = 0
+    # Waiting posts taken off the plan: the planned days had no time left for them.
+    dropped: int = 0
 
 
 # ---------------------------------------------------------------------------- Today (R1.3)

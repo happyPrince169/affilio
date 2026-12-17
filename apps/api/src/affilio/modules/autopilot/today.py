@@ -260,7 +260,7 @@ def move(
     job = publishing_service.get_job(session, organization.id, job_id)
     if job.planned_by != PlannedBy.AUTOPILOT:
         raise TodayError("Only posts planned by autopilot are moved here")
-    return publishing_service.set_proposed_time(
+    job = publishing_service.set_proposed_time(
         session,
         organization.id,
         job_id,
@@ -269,6 +269,16 @@ def move(
         min_gap=timedelta(minutes=settings.publication_min_gap_minutes),
         identity=identity,
     )
+    return _on_its_day(job, organization)
+
+
+def _on_its_day(job: PublicationJob, organization: Organization) -> PublicationJob:
+    """A post a person moved to another day is shown on Today under that day."""
+    if job.scheduled_at is not None:
+        job.planned_for = job.scheduled_at.astimezone(
+            planner.organization_zone(organization)
+        ).date()
+    return job
 
 
 def card_for(
@@ -381,4 +391,4 @@ def edit(
             min_gap=min_gap,
             identity=identity,
         )
-    return job
+    return _on_its_day(job, organization)

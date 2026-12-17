@@ -154,6 +154,10 @@ class PlanResult:
     planned: list[PlannedPost] = field(default_factory=list)
     skipped: list[SkippedVideo] = field(default_factory=list)
     pages: list[PageSummary] = field(default_factory=list)
+    # Posts whose time passed before they were approved, moved to the earliest free times.
+    moved: int = 0
+    # Waiting posts taken off the plan because the days being planned had no time left for them.
+    dropped: int = 0
 
 
 # ============================================================================ helpers
@@ -305,6 +309,15 @@ def plan_days(
     start = start or now.astimezone(tz).date()
     days = max(1, min(days or organization.plan_horizon_days or 1, 14))
     merged = PlanResult(day=start, timezone=tz.key, dry_run=dry_run)
+    merged.moved, merged.dropped = _move_late(
+        session,
+        settings,
+        organization,
+        days=[start + timedelta(days=offset) for offset in range(days)],
+        tz=tz,
+        now=now,
+        dry_run=dry_run,
+    )
     skipped: dict[uuid.UUID, SkippedVideo] = {}
     for offset in range(days):
         result = plan_day(
@@ -322,6 +335,85 @@ def plan_days(
     placed = {p.media_asset_id for p in merged.planned}
     merged.skipped = [s for asset_id, s in skipped.items() if asset_id not in placed]
     return merged
+
+
+def _move_late(
+    session: Session,
+    settings: Settings,
+    organization: Organization,
+    *,
+    days: list[date],
+    tz: ZoneInfo,
+    now: datetime,
+    dry_run: bool,
+) -> tuple[int, int]:
+    """Posts whose time passed before a person approved them go first (owner, 2026-12-17).
+
+    On each Page they take the earliest times still free in the days being planned, in the
+    order they had, and the Page's other waiting posts follow in theirs, so the parts of a
+    series stay in order. Approved posts keep their times. The posts left without a time at
+    the end of the line are taken off the plan (skipped): their videos are planned again when
+    there is room. Returns (posts that got another time, posts taken off); for a dry run,
+    what would be."""
+    org_id = organization.id
+    min_gap = timedelta(minutes=settings.publication_min_gap_minutes)
+    not_before = now + timedelta(minutes=settings.autopilot_lead_minutes)
+    accounts = [
+        a
+        for a in accounts_service.list_accounts_with_routing(session, org_id)
+        if a.autopilot_enabled and _usable(a) is None
+    ]
+    waiting = publishing_service.waiting_autopilot_jobs(session, org_id, [a.id for a in accounts])
+    identity = system_identity(organization)
+    moved = dropped = 0
+    for account in accounts:
+        mine = [j for j in waiting if j.social_account_id == account.id]
+        late = [j for j in mine if j.scheduled_at < not_before]
+        if not late:
+            continue
+        ahead = [j for j in mine if j.scheduled_at >= not_before]
+        queue = [*late, *ahead]
+        moving = {j.id for j in queue}
+        times = [j.scheduled_at for j in ahead]  # they stay in use, handed out again in order
+        for day in days:
+            day_start = datetime.combine(day, time(0), tzinfo=tz)
+            day_end = day_start + timedelta(days=1)
+            others = publishing_service.jobs_for_planning(
+                session, org_id, [account.id], start=day_start, end=day_end
+            )
+            taken = [j.scheduled_at for j in others if j.id not in moving]
+            taken += [t for t in times if day_start <= t < day_end]
+            times += slot_times(
+                day=day,
+                tz=tz,
+                account=account,
+                taken=taken,
+                min_gap=min_gap,
+                not_before=not_before,
+            )
+        times.sort()
+        for job, when in zip(queue, times, strict=False):
+            if job.scheduled_at == when:
+                continue
+            moved += 1
+            if not dry_run:
+                publishing_service.move_waiting_job(
+                    session, job, when=when, day=when.astimezone(tz).date(), identity=identity
+                )
+        for job in queue[len(times) :]:
+            dropped += 1
+            if not dry_run:
+                publishing_service.cancel(
+                    session,
+                    org_id,
+                    job.id,
+                    version=job.version,
+                    note="no time left in the planned days after late posts went first",
+                    identity=identity,
+                )
+    if (moved or dropped) and not dry_run:
+        session.flush()
+    return moved, dropped
 
 
 def week_campaign_name(day: date) -> str:
@@ -821,6 +913,8 @@ def as_dict(result: PlanResult) -> dict[str, Any]:
         "planned": [vars_(p) for p in result.planned],
         "skipped": [vars_(s) for s in result.skipped],
         "pages": [vars_(p) for p in result.pages],
+        "moved": result.moved,
+        "dropped": result.dropped,
     }
 
 

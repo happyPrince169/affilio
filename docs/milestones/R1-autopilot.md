@@ -407,3 +407,18 @@ export had just been rendered and the publisher's settle window (meant for files
 still copying into a shared folder) rejected it. Exports are written by AFFILIO (temp file,
 atomic rename, then recorded), so the settle window no longer applies to the exports root.
 Test: `test_export_selection.py::test_a_fresh_export_is_used_at_once`.
+
+### R1.12 — a post whose time passed without approval goes first (2026-12-17)
+
+On production parts 1 and 2 of a series were planned for a day that went by without anyone
+approving them. They stayed at their old times, off Today (which shows posts planned from
+today on), and the plan went on with part 3.
+
+- Each time the plan is made (**Plan now**, and the daily plan), a Page's posts that still wait
+  for approval after their time take the earliest free times, in the order they had; the
+  Page's other waiting posts follow in theirs. Then new videos are planned.
+- Approved posts keep their times. Only the days being planned are used (the horizon, three
+  days in production). Waiting posts at the end of the line that no longer fit are taken off
+  the plan (skipped); their videos are planned again when there is room.
+- A post a person moves to another day on Today is shown under that day.
+- Tests: `test_autopilot_planner.py` (the three `late` tests).
